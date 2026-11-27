@@ -471,6 +471,7 @@ class CppUniversalEngine:
                 if k_lower not in ("i", "j", "n", "capacity", "size"):
                     extra_vars[k] = v
 
+        cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
         return (
             self.get_arrays_snapshot(),
             str(desc),
@@ -478,7 +479,7 @@ class CppUniversalEngine:
             self.condition_count,
             list(self.max_indices) if self.max_indices else None,
             self.current_max_val,
-            self.temp_val,
+            cur_t,
             pair,
             self.has_capacity_size,
             self.current_capacity,
@@ -588,7 +589,7 @@ class CppUniversalEngine:
         pivot_idx = high
         pivot_val = arr[pivot_idx]
 
-        cur_temp = self.temp_val if getattr(self, "has_temp_in_code", False) else None
+        cur_temp = None
 
         steps.append((
             self.get_arrays_snapshot(),
@@ -641,6 +642,8 @@ class CppUniversalEngine:
 
         self.temp_val = None
         self.active_pair = None
+        self.loop_depth = 0
+        self.in_sorting = False
 
         self.run_quicksort_visualizer(cname, low, pi - 1, steps)
         self.run_quicksort_visualizer(cname, pi + 1, high, steps)
@@ -698,6 +701,8 @@ class CppUniversalEngine:
         self.current_max_val = None
         self.temp_val = None
         self.active_pair = None
+        self.loop_depth = 0
+        self.in_sorting = False
         self.current_capacity = None
         self.current_size = None
         self.vector_capacities = {}
@@ -983,6 +988,10 @@ class CppUniversalEngine:
             return self.iterators[expr].clone()
 
         return None
+
+    def is_in_loop_or_sorting(self):
+        """Повертає True, якщо виконання зараз відбувається всередині циклу (for/while/do-while) або сортування."""
+        return (getattr(self, "loop_depth", 0) > 0) or getattr(self, "in_sorting", False)
 
     def is_float_array(self, name):
         """Визначення, чи містить масив дійсні числа (double/float)."""
@@ -1483,7 +1492,37 @@ class CppUniversalEngine:
 
         return c_clean
 
+    def run_do_while_loop(self, body_str, cond_str, steps):
+        self.loop_depth = getattr(self, "loop_depth", 0) + 1
+        try:
+            arr_len = len(self.arrays.get(self.main_array_name, [10]))
+            max_safety = max(1500, arr_len * arr_len * 10)
+            count = 0
+            while count < max_safety:
+                self.push_scope()
+                self.execute_block(body_str, steps)
+                self.pop_scope()
+                if getattr(self, "has_break", False):
+                    self.has_break = False
+                    break
+                c_clean = self.clean_condition(cond_str)
+                try:
+                    if not eval(c_clean):
+                        break
+                except Exception:
+                    break
+                count += 1
+        finally:
+            self.loop_depth = max(0, self.loop_depth - 1)
+
     def run_while_loop(self, cond_str, body_str, steps):
+        self.loop_depth = getattr(self, "loop_depth", 0) + 1
+        try:
+            self._run_while_loop_impl(cond_str, body_str, steps)
+        finally:
+            self.loop_depth = max(0, self.loop_depth - 1)
+
+    def _run_while_loop_impl(self, cond_str, body_str, steps):
         arr_len = len(self.arrays.get(self.main_array_name, [10]))
         max_safety = max(1500, arr_len * arr_len * 10)
         count = 0
@@ -1587,6 +1626,28 @@ class CppUniversalEngine:
 
                     self.run_if_condition(condition_str, if_body, steps, else_stmt=else_body)
                     continue
+
+            if block_str[i:].startswith("do"):
+                m_do = re.match(r"do\b", block_str[i:])
+                if m_do:
+                    do_body, i = extract_sub_body(block_str, i + m_do.end())
+                    while i < n and block_str[i].isspace():
+                        i += 1
+                    if block_str[i:].startswith("while"):
+                        m_w = re.match(r"while\s*\(", block_str[i:])
+                        if m_w:
+                            start_w = i + m_w.end()
+                            depth_p = 1
+                            k_p = start_w
+                            while k_p < n and depth_p > 0:
+                                if block_str[k_p] == '(': depth_p += 1
+                                elif block_str[k_p] == ')': depth_p -= 1
+                                k_p += 1
+                            w_cond = block_str[start_w:k_p-1]
+                            semi_w = block_str.find(';', k_p)
+                            i = semi_w + 1 if semi_w != -1 else k_p
+                            self.run_do_while_loop(do_body, w_cond, steps)
+                            continue
 
             if block_str[i:].startswith("for"):
                 m_for = re.match(r"for\s*\(", block_str[i:])
@@ -1889,6 +1950,13 @@ class CppUniversalEngine:
                 ))
 
     def run_for_loop(self, header, body, steps):
+        self.loop_depth = getattr(self, "loop_depth", 0) + 1
+        try:
+            self._run_for_loop_impl(header, body, steps)
+        finally:
+            self.loop_depth = max(0, self.loop_depth - 1)
+
+    def _run_for_loop_impl(self, header, body, steps):
         if ":" in header and ";" not in header:
             var_part, cont_part = [p.strip() for p in header.split(":", 1)]
             var_name = var_part.replace("&", "").split()[-1].strip()
@@ -2280,23 +2348,32 @@ class CppUniversalEngine:
             curr_arr = list(self.arrays.get(self.main_array_name, []))
 
             if "temp" in vname.lower():
-                self.temp_val = self.parse_num(val_eval)
                 idx_m = re.search(r"\[([^\]]+)\]", rhs) or re.search(r"\.at\s*\(([^)]+)\)", rhs)
-                if idx_m:
-                    first_i = int(self.eval_expression(idx_m.group(1)))
-                    self.active_pair = [first_i, min(first_i + 1, len(curr_arr) - 1)]
-                    steps.append((self.get_arrays_snapshot(), 
-                        f"Збереження в буфер: temp = {self.main_array_name}[{first_i}] ({self.temp_val})", 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                        self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                    ))
+                if self.is_in_loop_or_sorting():
+                    # Слово temp у циклі чи сортуванні: візуалізація НЕ відображає temp
+                    self.temp_val = None
+                    if idx_m:
+                        first_i = int(self.eval_expression(idx_m.group(1)))
+                        self.active_pair = [first_i, min(first_i + 1, len(curr_arr) - 1)]
+                    return
                 else:
-                    steps.append((self.get_arrays_snapshot(), 
-                        f"Збереження в буфер: temp = {self.temp_val}", 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                        self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                    ))
-                return
+                    # temp окремо: візуалізація відображає temp
+                    self.temp_val = self.parse_num(val_eval)
+                    if idx_m:
+                        first_i = int(self.eval_expression(idx_m.group(1)))
+                        self.active_pair = [first_i, min(first_i + 1, len(curr_arr) - 1)]
+                        steps.append((self.get_arrays_snapshot(), 
+                            f"Збереження в буфер: temp = {self.main_array_name}[{first_i}] ({self.temp_val})", 
+                            self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                            self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                        ))
+                    else:
+                        steps.append((self.get_arrays_snapshot(), 
+                            f"Збереження в буфер: temp = {self.temp_val}", 
+                            self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                            self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                        ))
+                    return
 
             if vname.lower() in ("mid", "middle", "m"):
                 mid_idx = int(val_eval)
@@ -2472,7 +2549,11 @@ class CppUniversalEngine:
                         self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None, None
                     ))
 
-                    self.run_quicksort_visualizer(target_name, low_idx, high_idx, steps)
+                    self.in_sorting = True
+                    try:
+                        self.run_quicksort_visualizer(target_name, low_idx, high_idx, steps)
+                    finally:
+                        self.in_sorting = False
 
                     steps.append((
                         self.get_arrays_snapshot(),
@@ -2491,6 +2572,7 @@ class CppUniversalEngine:
                 descending = is_rev or any("greater" in a for a in args) or any("rbegin" in a for a in args)
 
                 if arr is not None and isinstance(arr, list):
+                    self.in_sorting = True
                     is_2d_rows = len(arr) > 0 and isinstance(arr[0], list)
 
                     steps.append((
@@ -2501,7 +2583,7 @@ class CppUniversalEngine:
                     ))
 
                     n_len = len(arr)
-                    cur_temp = self.temp_val if getattr(self, "has_temp_in_code", False) else None
+                    cur_temp = None
                     for step_i in range(n_len):
                         for step_j in range(0, n_len - step_i - 1):
                             self.active_pair = [step_j, step_j + 1]
@@ -2518,6 +2600,7 @@ class CppUniversalEngine:
                                     cur_temp, self.active_pair,
                                     self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
                                 ))
+                    self.in_sorting = False
                     self.temp_val = None
                     self.active_pair = None
                     steps.append((
@@ -2580,28 +2663,13 @@ class CppUniversalEngine:
                             old1, old2 = arr[idx1], arr[idx2]
                             arr[idx1], arr[idx2] = old2, old1
 
-                            if getattr(self, "has_temp_in_code", False):
-                                self.temp_val = old1
-                                steps.append((
-                                    self.get_arrays_snapshot(),
-                                    f"std::swap: збережено {cname}[{idx1}] у temp = {self.temp_val}",
-                                    self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                                ))
-                                steps.append((
-                                    self.get_arrays_snapshot(),
-                                    f"std::swap: успішно поміняно місцями [{idx1}] та [{idx2}]",
-                                    self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, None, self.active_pair,
-                                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                                ))
-                                self.temp_val = None
-                            else:
-                                steps.append((
-                                    self.get_arrays_snapshot(),
-                                    f"std::swap: успішно поміняно місцями {cname}[{idx1}] ({old2}) <-> {cname}[{idx2}] ({old1})",
-                                    self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, None, self.active_pair,
-                                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                                ))
+                            cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
+                            steps.append((
+                                self.get_arrays_snapshot(),
+                                f"std::swap: успішно поміняно місцями {cname}[{idx1}] ({old2}) <-> {cname}[{idx2}] ({old1})",
+                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, cur_t, self.active_pair,
+                                self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                            ))
                             self.active_pair = None
                             return
 
@@ -2659,27 +2727,13 @@ class CppUniversalEngine:
                         self.active_pair = [left, right]
                         old_l, old_r = arr[left], arr[right]
                         arr[left], arr[right] = old_r, old_l
-                        if getattr(self, "has_temp_in_code", False):
-                            self.temp_val = old_l
-                            steps.append((
-                                self.get_arrays_snapshot(),
-                                f"Реверс: пара [{left}] <-> [{right}]. Збережено temp = {self.temp_val}",
-                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                                self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                            ))
-                            steps.append((
-                                self.get_arrays_snapshot(),
-                                f"Реверс: {cname}[{right}] = temp ({self.temp_val}). Пара успішно обміняна!",
-                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                                self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                            ))
-                        else:
-                            steps.append((
-                                self.get_arrays_snapshot(),
-                                f"Реверс: успішно обміняно {cname}[{left}] ({old_r}) <-> {cname}[{right}] ({old_l})",
-                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, None, self.active_pair,
-                                self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                            ))
+                        cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
+                        steps.append((
+                            self.get_arrays_snapshot(),
+                            f"Реверс: успішно обміняно {cname}[{left}] ({old_r}) <-> {cname}[{right}] ({old_l})",
+                            self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, cur_t, self.active_pair,
+                            self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                        ))
                         left += 1
                         right -= 1
 
@@ -3119,37 +3173,49 @@ class CppUniversalEngine:
                 if "temp" in vname.lower():
                     val_eval = self.eval_expression(rhs)
                     self.set_var(vname, val_eval, is_decl=is_decl_flag)
-                    self.temp_val = self.parse_num(val_eval)
                     curr_arr = list(self.arrays.get(self.main_array_name, []))
-                    
-                    is_shift_start = bool(re.search(r"\[\s*0\s*\]|\.at\s*\(\s*0\s*\)", rhs))
-                    if is_shift_start:
-                        steps.append((self.get_arrays_snapshot(), 
-                            f"Циклічний зсув ліворуч: збереження {self.main_array_name}[0] у temp = {self.temp_val}", 
-                            self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, [0],
-                            self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                        ))
-                        return
 
-                    idx_match = re.search(r"\[([^\]]+)\]", rhs) or re.search(r"\.at\s*\(([^)]+)\)", rhs)
-                    if idx_match:
-                        first_i = int(self.eval_expression(idx_match.group(1)))
-                        sym_i = len(curr_arr) - 1 - first_i
-                        if 0 <= first_i < len(curr_arr) and 0 <= sym_i < len(curr_arr) and first_i != sym_i:
-                            self.active_pair = [min(first_i, sym_i), max(first_i, sym_i)]
+                    if self.is_in_loop_or_sorting():
+                        # Слово temp у циклі чи сортуванні: візуалізація НЕ відображає temp
+                        self.temp_val = None
+                        idx_match = re.search(r"\[([^\]]+)\]", rhs) or re.search(r"\.at\s*\(([^)]+)\)", rhs)
+                        if idx_match:
+                            first_i = int(self.eval_expression(idx_match.group(1)))
+                            sym_i = len(curr_arr) - 1 - first_i
+                            if 0 <= first_i < len(curr_arr) and 0 <= sym_i < len(curr_arr) and first_i != sym_i:
+                                self.active_pair = [min(first_i, sym_i), max(first_i, sym_i)]
+                        return
+                    else:
+                        # temp окремо: візуалізація відображає temp
+                        self.temp_val = self.parse_num(val_eval)
+                        is_shift_start = bool(re.search(r"\[\s*0\s*\]|\.at\s*\(\s*0\s*\)", rhs))
+                        if is_shift_start:
                             steps.append((self.get_arrays_snapshot(), 
-                                f"Реверс: Симетрична пара [{self.active_pair[0]}] та [{self.active_pair[1]}]. Збережено temp = {self.temp_val}", 
-                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                                f"Циклічний зсув ліворуч: збереження {self.main_array_name}[0] у temp = {self.temp_val}", 
+                                self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, [0],
                                 self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
                             ))
                             return
 
-                    steps.append((self.get_arrays_snapshot(), 
-                        f"Обмін / Сортування: збережено temp = {self.temp_val}", 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                        self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
-                    ))
-                    return
+                        idx_match = re.search(r"\[([^\]]+)\]", rhs) or re.search(r"\.at\s*\(([^)]+)\)", rhs)
+                        if idx_match:
+                            first_i = int(self.eval_expression(idx_match.group(1)))
+                            sym_i = len(curr_arr) - 1 - first_i
+                            if 0 <= first_i < len(curr_arr) and 0 <= sym_i < len(curr_arr) and first_i != sym_i:
+                                self.active_pair = [min(first_i, sym_i), max(first_i, sym_i)]
+                                steps.append((self.get_arrays_snapshot(), 
+                                    f"Реверс: Симетрична пара [{self.active_pair[0]}] та [{self.active_pair[1]}]. Збережено temp = {self.temp_val}", 
+                                    self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                                ))
+                                return
+
+                        steps.append((self.get_arrays_snapshot(), 
+                            f"Обмін / Сортування: збережено temp = {self.temp_val}", 
+                            self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                            self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                        ))
+                        return
 
                 it_try = self.resolve_iterator_expr(rhs)
                 if it_try:
@@ -3425,23 +3491,27 @@ class CppUniversalEngine:
                 elif is_shift_step:
                     pair = [idx, min(idx + 1, len(arr) - 1)]
                     shift_label = f"Зсув елемента праворуч: {target_name}[{idx}] = {val}" if "j" in lhs else f"Зсув елемента: {target_name}[{idx}] = {val}"
+                    cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
                     steps.append((self.get_arrays_snapshot(), 
                         shift_label, 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, pair,
+                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, cur_t, pair,
                         self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
                     ))
                 elif "temp" in rhs.lower():
+                    cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
+                    desc_s = f"Обмін / Сортування: {target_name}[{idx}] = temp ({val}). Завершено!" if not self.is_in_loop_or_sorting() else f"Обмін: {target_name}[{idx}] = {val} (завершено)"
                     steps.append((self.get_arrays_snapshot(), 
-                        f"Обмін / Сортування: {target_name}[{idx}] = temp ({val}). Завершено!", 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                        desc_s, 
+                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, cur_t, self.active_pair,
                         self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
                     ))
                     self.temp_val = None
                     self.active_pair = None
                 elif ("[" in rhs or ".at(" in rhs) and self.temp_val is not None:
+                    cur_t = None if self.is_in_loop_or_sorting() else self.temp_val
                     steps.append((self.get_arrays_snapshot(), 
                         f"Обмін / Сортування: переміщення {target_name}[{idx}] = {val}", 
-                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
+                        self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, cur_t, self.active_pair,
                         self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
                     ))
                 else:
