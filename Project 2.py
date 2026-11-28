@@ -139,7 +139,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.block_height = 40.0
         self.spacing = 8.0
         self.base_x = 75.0
-        self.base_y = 150.0
+        self.base_y = 165.0
         self.active_animation_group = None
         self.anim_duration = 300
 
@@ -187,7 +187,7 @@ class AdaptiveAnimationWidget(QWidget):
                          capacity_metric=None, size_metric=None, search_index=None, 
                          found_index=None, binary_range=None, binary_mid=None,
                          pivot_index=None, current_min_val=None, min_indices=None,
-                         extra_vars=None, precision=2):
+                         extra_vars=None, precision=2, has_sum=None, has_avg=None, active_row=None):
         self.clear_static_layer()
         self.finalize_running_animations()
         
@@ -202,12 +202,34 @@ class AdaptiveAnimationWidget(QWidget):
         else:
             arr_dict = {}
 
-        # 1. Текстовий коментар до кроку
+        # Динамічний лівий відступ (base_x) для назв масивів (запобігання накладанню на блоки)
+        max_lbl_w = 45.0
+        for aname in arr_dict.keys():
+            lbl_text = f"{aname}:"
+            calc_w = len(lbl_text) * 10.5
+            try:
+                from PyQt5.QtGui import QFontMetrics
+                fm = QFontMetrics(QFont("Consolas", 12, QFont.Bold))
+                calc_w = max(calc_w, float(fm.horizontalAdvance(lbl_text) if hasattr(fm, 'horizontalAdvance') else fm.width(lbl_text)))
+            except Exception:
+                pass
+            if calc_w > max_lbl_w:
+                max_lbl_w = calc_w
+        self.base_x = max(75.0, 15.0 + max_lbl_w + 16.0)
+
+        # 1. Текстовий коментар до кроку (автоматичне перенесення рядків та адаптація шрифту)
+        desc_h = 24.0
         if step_description:
             desc_item = self.scene.addText(str(step_description))
-            desc_item.setFont(QFont("Consolas", 13, QFont.Bold))
+            desc_item.setFont(QFont("Consolas", 11, QFont.Bold))
             desc_item.setDefaultTextColor(QColor("#2c3e50"))
-            desc_item.setPos(15.0, self.base_y - 75)
+            if hasattr(desc_item, 'setTextWidth'):
+                desc_item.setTextWidth(750.0)
+            try:
+                desc_h = float(desc_item.boundingRect().height())
+            except Exception:
+                desc_h = 24.0
+            desc_item.setPos(15.0, self.base_y - 110.0)
             self.static_items.append(desc_item)
 
         # 2. Метрики — відображаються контекстно
@@ -219,27 +241,19 @@ class AdaptiveAnimationWidget(QWidget):
             joined_cs = " | ".join(filter(None, [cap_str, sz_str]))
             metrics_parts.append(joined_cs)
 
-        if show_sum_avg:
-            # Обчислення суми та середнього по всіх рядках матриці / масивів у arr_dict (Слайди 19, 22)
-            all_vals = []
-            for v in arr_dict.values():
-                if isinstance(v, list):
-                    all_vals.extend([x for x in v if isinstance(x, (int, float))])
-            if all_vals:
-                curr_sum = sum(all_vals)
-                curr_avg = curr_sum / len(all_vals)
-                sum_str = f"{curr_sum:.{precision}f}".rstrip('0').rstrip('.') if isinstance(curr_sum, float) else f"{curr_sum}"
-                metrics_parts.append(f"Сума: {sum_str} | Сер: {curr_avg:.2f}")
-            else:
-                metrics_parts.append("Сума: 0 | Сер: 0.00")
+        effective_has_sum = has_sum if has_sum is not None else show_sum_avg
+        effective_has_avg = has_avg if has_avg is not None else False
 
-        # Conditional accumulation sums
+        # Прив'язка рядка метрик до поточних змінних суми (sum / total / mainSum тощо)
+        sum_metrics = []
+        avg_metrics = []
         if extra_vars:
-            cond_sums = []
             for k, v in extra_vars.items():
                 k_lower = k.lower()
-                if "sum" in k_lower and k_lower not in ("sum", "curr_sum", "sum_val"):
-                    v_str = f"{v:.{precision}f}".rstrip('0').rstrip('.') if isinstance(v, float) else f"{v}"
+                v_str = f"{v:.{precision}f}".rstrip('0').rstrip('.') if isinstance(v, float) else f"{v}"
+                if k_lower in ("sum", "total"):
+                    sum_metrics.append(f"Поточна сума ({k}): {v_str}")
+                elif "sum" in k_lower or "total" in k_lower:
                     if "positive" in k_lower or "pos" in k_lower:
                         label = f"Сума додатних ({k})"
                     elif "negative" in k_lower or "neg" in k_lower:
@@ -250,9 +264,15 @@ class AdaptiveAnimationWidget(QWidget):
                         label = f"Сума непарних ({k})"
                     else:
                         label = k
-                    cond_sums.append(f"{label}: {v_str}")
-            if cond_sums:
-                metrics_parts.append(" | ".join(cond_sums))
+                    sum_metrics.append(f"{label}: {v_str}")
+                elif "avg" in k_lower or "mean" in k_lower or "average" in k_lower:
+                    avg_metrics.append(f"Сер ({k}): {v_str}")
+
+        if sum_metrics:
+            metrics_parts.append(" | ".join(sum_metrics))
+
+        if avg_metrics:
+            metrics_parts.append(" | ".join(avg_metrics))
 
         # Counters / Лічильники
         active_cnts = []
@@ -283,12 +303,19 @@ class AdaptiveAnimationWidget(QWidget):
 
         if metrics_parts:
             metrics_str = "   |   ".join(metrics_parts)
+            metrics_y = max(self.base_y - 42.0, (self.base_y - 110.0) + desc_h + 8.0)
             if not self.metrics_item:
                 self.metrics_item = self.scene.addText(metrics_str)
-                self.metrics_item.setFont(QFont("Consolas", 11, QFont.Bold))
+                self.metrics_item.setFont(QFont("Consolas", 10, QFont.Bold))
                 self.metrics_item.setDefaultTextColor(QColor("#16a085"))
-                self.metrics_item.setPos(15.0, self.base_y - 35)
+                if hasattr(self.metrics_item, 'setTextWidth'):
+                    self.metrics_item.setTextWidth(780.0)
+                self.metrics_item.setPos(15.0, metrics_y)
             else:
+                self.metrics_item.setFont(QFont("Consolas", 10, QFont.Bold))
+                if hasattr(self.metrics_item, 'setTextWidth'):
+                    self.metrics_item.setTextWidth(780.0)
+                self.metrics_item.setPos(15.0, metrics_y)
                 self.metrics_item.setPlainText(metrics_str)
                 self.metrics_item.setVisible(True)
         else:
@@ -297,12 +324,12 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 3. Блок буферної змінної temp
         if temp_val is not None:
-            temp_pos = QPointF(self.base_x + 40, self.base_y - 125)
+            temp_pos = QPointF(self.base_x + 40, self.base_y - 150)
             if not self.temp_block:
                 self.temp_label = self.scene.addText("temp:")
                 self.temp_label.setFont(QFont("Consolas", 11, QFont.Bold))
                 self.temp_label.setDefaultTextColor(QColor("#8e44ad"))
-                self.temp_label.setPos(self.base_x - 15, self.base_y - 117)
+                self.temp_label.setPos(self.base_x - 15, self.base_y - 142)
 
                 self.temp_block = AnimatedArrayBlock(
                     text=temp_val, width=self.block_width, height=self.block_height,
@@ -323,13 +350,14 @@ class AdaptiveAnimationWidget(QWidget):
                 self.scene.removeItem(self.temp_label)
                 self.temp_label = None
 
-        # Identify active target array if mentioned in description (Слайд 28)
-        active_target_arr = None
-        for aname in arr_dict:
-            # aname e.g. "matrix[1]"
-            if aname in step_description or f"{aname}[" in step_description or f"{aname}." in step_description or f"({aname})" in step_description:
-                active_target_arr = aname
-                break
+        # Identify active target array if explicitly passed or mentioned in description
+        active_target_arr = active_row
+        if not active_target_arr:
+            for aname in sorted(arr_dict.keys(), key=len, reverse=True):
+                # aname e.g. "matrix[1]"
+                if aname in step_description or f"{aname}[" in step_description or f"{aname}." in step_description or f"({aname})" in step_description or f"[{aname}]" in step_description:
+                    active_target_arr = aname
+                    break
 
         # Remove rows for arrays no longer present
         existing_names = list(self.array_rows.keys())
@@ -344,6 +372,37 @@ class AdaptiveAnimationWidget(QWidget):
 
         max_idx_set = set(max_indices) if max_indices else set()
         pair_idx_set = set(pair_indices) if pair_indices else set()
+
+        def compute_cell_color(col_idx, active_flag):
+            if active_flag and pivot_index is not None and col_idx == pivot_index:
+                return "#e74c3c"  # Pivot (Red)
+            elif active_flag and found_index is not None and col_idx == found_index:
+                return "#2ecc71"  # Match (Green)
+            elif active_flag and binary_mid is not None and col_idx == binary_mid:
+                return "#e67e22"  # Mid (Orange)
+            elif active_flag and binary_range is not None:
+                if binary_range[0] <= col_idx <= binary_range[1]:
+                    return "#3498db"  # Range (Blue)
+                else:
+                    return "#bdc3c7"  # Out of range (Gray)
+            elif active_flag and search_index is not None and col_idx == search_index:
+                return "#f1c40f"  # Scanning (Yellow)
+            elif active_flag and col_idx in pair_idx_set:
+                desc_lower = step_description.lower()
+                if ("головн" in desc_lower or "main" in desc_lower) and "secondary" not in desc_lower and "above" not in desc_lower and "below" not in desc_lower and "побічн" not in desc_lower:
+                    return "#1abc9c"  # Головна діагональ (Смарагдово-бірюзовий / Emerald Turquoise)
+                elif "побічн" in desc_lower or "secondary" in desc_lower:
+                    return "#e67e22"  # Побічна діагональ (Яскравий бурштиново-помаранчевий / Amber Orange)
+                elif "над головн" in desc_lower or "above" in desc_lower:
+                    return "#3498db"  # Над головною діагоналлю (Синій / Bright Blue)
+                elif "під головн" in desc_lower or "below" in desc_lower:
+                    return "#9b59b6"  # Під головною діагоналлю (Аметистовий / Purple)
+                else:
+                    return "#e056fd"  # Звичайний обмін / пара порівняння (Пурпуровий)
+            elif active_flag and col_idx in max_idx_set:
+                return "#f39c12"  # Max (Gold)
+            else:
+                return "#33ccff"  # Standard (Cyan)
 
         # Render rows for each array
         for row_idx, (arr_name, vals) in enumerate(arr_dict.items()):
@@ -373,26 +432,7 @@ class AdaptiveAnimationWidget(QWidget):
                 old_val = block_data['value']
                 new_val = vals[i]
 
-                # Highlight rules
-                if is_active_row and pivot_index is not None and i == pivot_index:
-                    target_color = "#e74c3c"  # Pivot (Red)
-                elif is_active_row and found_index is not None and i == found_index:
-                    target_color = "#2ecc71"  # Match (Green)
-                elif is_active_row and binary_mid is not None and i == binary_mid:
-                    target_color = "#e67e22"  # Mid (Orange)
-                elif is_active_row and binary_range is not None:
-                    if binary_range[0] <= i <= binary_range[1]:
-                        target_color = "#3498db"  # Range (Blue)
-                    else:
-                        target_color = "#bdc3c7"  # Out of range (Gray)
-                elif is_active_row and search_index is not None and i == search_index:
-                    target_color = "#f1c40f"  # Scanning (Yellow)
-                elif is_active_row and i in pair_idx_set:
-                    target_color = "#e056fd"  # Swap pair (Purple)
-                elif is_active_row and i in max_idx_set:
-                    target_color = "#f39c12"  # Max (Gold)
-                else:
-                    target_color = "#33ccff"  # Standard (Cyan)
+                target_color = compute_cell_color(i, is_active_row)
 
                 if old_val != new_val:
                     block_data['value'] = new_val
@@ -405,7 +445,7 @@ class AdaptiveAnimationWidget(QWidget):
                 for i in range(old_count, new_count):
                     val = vals[i]
                     target_pos = self.get_target_pos(i, row_idx=row_idx)
-                    color = "#2ecc71" if (is_active_row and found_index == i) else ("#e056fd" if (is_active_row and i in pair_idx_set) else ("#f39c12" if (is_active_row and i in max_idx_set) else "#99ff99"))
+                    color = compute_cell_color(i, is_active_row)
                     new_block = AnimatedArrayBlock(text=val, width=self.block_width, height=self.block_height, bg_color=color)
                     self.scene.addItem(new_block)
                     bounce_anim = CartoonAnimationHandler.animate_push_back(new_block, target_pos, duration=self.anim_duration)
@@ -463,11 +503,11 @@ class CppUniversalEngine:
         return res
 
 
-    def make_step(self, desc, pair=None, search_idx=None, found_idx=None, bin_range=None, bin_mid=None, pivot_idx=None):
+    def make_step(self, desc, pair=None, search_idx=None, found_idx=None, bin_range=None, bin_mid=None, pivot_idx=None, active_row=None):
         extra_vars = {}
         for k, v in self.variables.items():
             k_lower = k.lower()
-            if any(kw in k_lower for kw in ("count", "counter", "matched", "num_")) or ("sum" in k_lower and k_lower not in ("sum", "curr_sum", "sum_val")):
+            if any(kw in k_lower for kw in ("count", "counter", "matched", "num_")) or (("sum" in k_lower or "total" in k_lower or "avg" in k_lower or "mean" in k_lower or "average" in k_lower) and k_lower not in ("curr_sum", "sum_val")):
                 if k_lower not in ("i", "j", "n", "capacity", "size"):
                     extra_vars[k] = v
 
@@ -492,7 +532,10 @@ class CppUniversalEngine:
             self.current_min_val,
             list(self.min_indices) if self.min_indices else None,
             extra_vars,
-            getattr(self, "precision", 2)
+            getattr(self, "precision", 2),
+            self.has_sum,
+            self.has_avg,
+            active_row
         )
 
 
@@ -690,6 +733,8 @@ class CppUniversalEngine:
         self.random_min = 1
         self.random_max = 100
         self.is_real_dist = False
+        self.has_sum = False
+        self.has_avg = False
         self.has_sum_avg = False
         self.has_count = False
         self.has_max_search = False
@@ -913,7 +958,9 @@ class CppUniversalEngine:
         code_lower = code.lower()
         self.has_temp_in_code = bool(re.search(r"\btemp\b", code_lower))
         self.is_sorting_context = bool(re.search(r"\b(pass|swapped|indexmin|index_min|sort)\b", code_lower))
-        self.has_sum_avg = bool(re.search(r"\b(sum|avg|average|mean|accumulate)\b", code_lower))
+        self.has_sum = bool(re.search(r"\b(sum|total|accumulate)\b|\b\w*sum\w*\b", code_lower))
+        self.has_avg = bool(re.search(r"\b(avg|average|mean)\b", code_lower))
+        self.has_sum_avg = self.has_sum or self.has_avg
         self.has_count = bool(re.search(r"\b(count|counter|matched|count_if)\b", code_lower))
         self.has_max_search = bool(re.search(r"\b(max|maxval|max_val|max_element|maximum)\b", code_lower))
         self.has_capacity_size = bool(re.search(r"\b(capacity|cap|actual_size|vector|push_back|pop_back|reserve|resize|shrink_to_fit)\b", code_lower))
@@ -1311,6 +1358,8 @@ class CppUniversalEngine:
         self.main_array_name = "arr"
         self.random_min, self.random_max = 1, 100
         self.is_real_dist = False
+        self.has_sum = False
+        self.has_avg = False
         self.condition_count = None
         self.max_indices = []
         self.current_max_val = None
@@ -1411,6 +1460,43 @@ class CppUniversalEngine:
                 self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, None, None,
                 self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
             ))
+
+        # Фінальний крок обчисленого середнього значення (mean / avg)
+        avg_var = None
+        for vk, vv in self.variables.items():
+            if any(aw in vk.lower() for aw in ("avg", "mean", "average")) and vk.lower() not in ("avg_vals", "all_vals"):
+                avg_var = (vk, vv)
+                break
+
+        sum_val = None
+        cnt_val = None
+        for sk, sv in self.variables.items():
+            if sk.lower() in ("sum", "total") or "sum" in sk.lower():
+                sum_val = sv
+                break
+        for ck, cv in self.variables.items():
+            if ck.lower() in ("count", "counter", "cnt", "matched", "k") or "count" in ck.lower():
+                cnt_val = cv
+                break
+
+        if avg_var is not None:
+            vk, vv = avg_var
+            v_flt = f"{vv:.{getattr(self, 'precision', 2)}f}".rstrip('0').rstrip('.') if isinstance(vv, float) else f"{vv}"
+            info_parts = []
+            if sum_val is not None:
+                info_parts.append(f"сума = {sum_val}")
+            if cnt_val is not None:
+                info_parts.append(f"кількість = {cnt_val}")
+            info_str = f" ({', '.join(info_parts)})" if info_parts else ""
+            final_desc = f"Обчислено середнє значення ({vk}): {v_flt}{info_str}"
+            if not steps or steps[-1][1] != final_desc:
+                steps.append(self.make_step(final_desc))
+        elif getattr(self, "has_avg", False) and sum_val is not None and cnt_val is not None and cnt_val > 0:
+            calc_mean = round(sum_val / cnt_val, getattr(self, 'precision', 2))
+            self.set_var("mean", calc_mean)
+            v_flt = f"{calc_mean:.{getattr(self, 'precision', 2)}f}".rstrip('0').rstrip('.') if isinstance(calc_mean, float) else f"{calc_mean}"
+            final_desc = f"Обчислено середнє значення (mean): {v_flt} (сума = {sum_val}, кількість = {cnt_val})"
+            steps.append(self.make_step(final_desc))
 
         if len(steps) == 1 and self.variables:
             def fmt_val(v):
@@ -1728,20 +1814,33 @@ class CppUniversalEngine:
             self.search_index = curr_i
 
         comp_pair = None
-        # 1. 2D array row comparison e.g. matrix[0][j] > matrix[0][j+1] або matrix.at(0).at(j) > matrix.at(0).at(j+1) (Слайд 28)
+        active_step_row = None
+        # 1. 2D array row comparison / extremum search
         m2_matches = re.findall(r"(\w+)\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))", cond_expr)
-        if len(m2_matches) >= 2 and m2_matches[0][0] == m2_matches[1][0]:
-            try:
-                r1 = int(self.eval_expression(m2_matches[0][1] or m2_matches[0][2]))
-                r2 = int(self.eval_expression(m2_matches[1][1] or m2_matches[1][2]))
-                if r1 == r2:
-                    c1 = int(self.eval_expression(m2_matches[0][3] or m2_matches[0][4]))
-                    c2 = int(self.eval_expression(m2_matches[1][3] or m2_matches[1][4]))
-                    target_arr_name = f"{m2_matches[0][0]}[{r1}]"
-                    comp_pair = [c1, c2]
-                    curr_arr = list(self.arrays[m2_matches[0][0]][r1]) if (m2_matches[0][0] in self.arrays and 0 <= r1 < len(self.arrays[m2_matches[0][0]])) else curr_arr
-            except Exception:
-                pass
+        if m2_matches:
+            aname0 = m2_matches[0][0]
+            if aname0 in self.arrays and isinstance(self.arrays[aname0], list):
+                try:
+                    r0 = int(self.eval_expression(m2_matches[0][1] or m2_matches[0][2]))
+                    c0 = int(self.eval_expression(m2_matches[0][3] or m2_matches[0][4]))
+                    if 0 <= r0 < len(self.arrays[aname0]):
+                        target_arr_name = f"{aname0}[{r0}]"
+                        active_step_row = target_arr_name
+                        curr_arr = list(self.arrays[aname0][r0])
+                        comp_pair = [c0, c0]
+                        if len(m2_matches) >= 2 and m2_matches[0][0] == m2_matches[1][0]:
+                            r1 = r0
+                            r2 = int(self.eval_expression(m2_matches[1][1] or m2_matches[1][2]))
+                            c1 = c0
+                            c2 = int(self.eval_expression(m2_matches[1][3] or m2_matches[1][4]))
+                            if r1 == r2:
+                                comp_pair = [c1, c2]
+                            elif c1 == c2:
+                                # Column comparison: both rows participate
+                                comp_pair = [c1, c1]
+                                active_step_row = None
+                except Exception:
+                    pass
 
         # 2. 1D comparison e.g. a[j] > a[j+1], a.at(j) > a.at(j+1), a[j] < a[indexMin]
         if comp_pair is None:
@@ -1764,6 +1863,8 @@ class CppUniversalEngine:
                             idx2 = int(self.get_var(v_cand))
                             comp_pair = [idx1, idx2]
                             break
+                    if comp_pair is None:
+                        comp_pair = [idx1, idx1]
                 except Exception:
                     pass
 
@@ -1812,16 +1913,18 @@ class CppUniversalEngine:
                     p1, p2 = self.active_pair[0], self.active_pair[1]
                     v1 = curr_arr[p1] if 0 <= p1 < len(curr_arr) else "?"
                     v2 = curr_arr[p2] if 0 <= p2 < len(curr_arr) else "?"
-                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})"
-                steps.append(self.make_step(f"Порівняння пари{pair_val_desc}: ({cond_expr}) -> ТАК. Знайдено менший елемент!", pair=self.active_pair))
+                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})" if p1 != p2 else f" [{p1}]({v1})"
+                row_label = f" ({active_step_row})" if active_step_row else (f" ({target_arr_name})" if target_arr_name != self.main_array_name else "")
+                steps.append(self.make_step(f"Порівняння{pair_val_desc}{row_label}: ({cond_expr}) -> ТАК. Знайдено менший елемент!", pair=self.active_pair, active_row=active_step_row))
             elif is_max_cond:
                 pair_val_desc = ""
                 if self.active_pair and len(self.active_pair) == 2:
                     p1, p2 = self.active_pair[0], self.active_pair[1]
                     v1 = curr_arr[p1] if 0 <= p1 < len(curr_arr) else "?"
                     v2 = curr_arr[p2] if 0 <= p2 < len(curr_arr) else "?"
-                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})"
-                steps.append(self.make_step(f"Порівняння пари{pair_val_desc}: ({cond_expr}) -> ТАК. Знайдено більший елемент!", pair=self.active_pair))
+                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})" if p1 != p2 else f" [{p1}]({v1})"
+                row_label = f" ({active_step_row})" if active_step_row else (f" ({target_arr_name})" if target_arr_name != self.main_array_name else "")
+                steps.append(self.make_step(f"Порівняння{pair_val_desc}{row_label}: ({cond_expr}) -> ТАК. Знайдено більший елемент!", pair=self.active_pair, active_row=active_step_row))
             
             self.push_scope()
             self.execute_block(body_stmt, steps)
@@ -1843,7 +1946,8 @@ class CppUniversalEngine:
                         if isinstance(arr, list) and 0 <= min_r < len(arr) and isinstance(arr[min_r], list) and 0 <= min_c < len(arr[min_r]):
                             self.current_min_val = arr[min_r][min_c]
                             self.min_indices = [min_c]
-                            steps.append(self.make_step(f"Знайдено новий мінімум у {aname}[{min_r}][{min_c}]: {self.current_min_val} [рядок {min_r}, стовпець {min_c}]", search_idx=min_c))
+                            row_tag = f"{aname}[{min_r}]"
+                            steps.append(self.make_step(f"Знайдено новий мінімум у {aname}[{min_r}][{min_c}]: {self.current_min_val} [рядок {min_r}, стовпець {min_c}]", search_idx=min_c, pair=[min_c], active_row=row_tag))
                             found_2d = True
                             break
 
@@ -1860,7 +1964,11 @@ class CppUniversalEngine:
                                 self.current_min_val = val
                                 self.min_indices = [i for i, x in enumerate(curr_arr) if x == self.current_min_val]
                             break
-                    steps.append(self.make_step(f"Знайдено новий мінімум: {self.current_min_val} [індекс(и): {', '.join(map(str, self.min_indices))}]"))
+                    if active_step_row and self.active_pair:
+                        col_idx = self.active_pair[0]
+                        steps.append(self.make_step(f"Знайдено новий мінімум у {active_step_row}[{col_idx}]: {self.current_min_val}", search_idx=col_idx, pair=[col_idx], active_row=active_step_row))
+                    else:
+                        steps.append(self.make_step(f"Знайдено новий мінімум: {self.current_min_val} [індекс(и): {', '.join(map(str, self.min_indices))}]"))
 
             elif is_max_cond:
                 max_r, max_c = None, None
@@ -1875,7 +1983,8 @@ class CppUniversalEngine:
                         if isinstance(arr, list) and 0 <= max_r < len(arr) and isinstance(arr[max_r], list) and 0 <= max_c < len(arr[max_r]):
                             self.current_max_val = arr[max_r][max_c]
                             self.max_indices = [max_c]
-                            steps.append(self.make_step(f"Знайдено новий максимум у {aname}[{max_r}][{max_c}]: {self.current_max_val} [рядок {max_r}, стовпець {max_c}]", search_idx=max_c))
+                            row_tag = f"{aname}[{max_r}]"
+                            steps.append(self.make_step(f"Знайдено новий максимум у {aname}[{max_r}][{max_c}]: {self.current_max_val} [рядок {max_r}, стовпець {max_c}]", search_idx=max_c, pair=[max_c], active_row=row_tag))
                             found_2d = True
                             break
 
@@ -1892,14 +2001,17 @@ class CppUniversalEngine:
                                 self.current_max_val = val
                                 self.max_indices = [i for i, x in enumerate(curr_arr) if x == self.current_max_val]
                             break
-                    steps.append(self.make_step(f"Знайдено новий максимум: {self.current_max_val} [індекс(и): {', '.join(map(str, self.max_indices))}]"))
+                    if active_step_row and self.active_pair:
+                        col_idx = self.active_pair[0]
+                        steps.append(self.make_step(f"Знайдено новий максимум у {active_step_row}[{col_idx}]: {self.current_max_val}", search_idx=col_idx, pair=[col_idx], active_row=active_step_row))
+                    else:
+                        steps.append(self.make_step(f"Знайдено новий максимум: {self.current_max_val} [індекс(и): {', '.join(map(str, self.max_indices))}]"))
             elif is_filter_cond:
                 cnt_val = self.get_var("count", self.get_var("size", self.condition_count))
                 self.current_size = cnt_val
-                steps.append((self.get_arrays_snapshot(), 
-                    f"Відбір: Умова ({cond_expr}) -> ПІДХОДИТЬ. Елемент відібрано! Кількість: {cnt_val}", 
-                    self.has_sum_avg, cnt_val, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                steps.append(self.make_step(
+                    f"Відбір: Умова ({cond_expr}) -> ПІДХОДИТЬ. Елемент відібрано! Кількість: {cnt_val}",
+                    pair=self.active_pair, active_row=active_step_row
                 ))
         else:
             if is_binary_match:
@@ -1931,10 +2043,24 @@ class CppUniversalEngine:
                 ))
                 self.active_pair = None
             elif is_min_cond:
-                steps.append(self.make_step(f"Порівняння: ({cond_expr}) -> Ні (поточний мінімум: {self.current_min_val})", pair=self.active_pair))
+                pair_val_desc = ""
+                if self.active_pair and len(self.active_pair) == 2:
+                    p1, p2 = self.active_pair[0], self.active_pair[1]
+                    v1 = curr_arr[p1] if 0 <= p1 < len(curr_arr) else "?"
+                    v2 = curr_arr[p2] if 0 <= p2 < len(curr_arr) else "?"
+                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})" if p1 != p2 else f" [{p1}]({v1})"
+                row_label = f" ({active_step_row})" if active_step_row else (f" ({target_arr_name})" if target_arr_name != self.main_array_name else "")
+                steps.append(self.make_step(f"Порівняння{pair_val_desc}{row_label}: ({cond_expr}) -> Ні (поточний мінімум: {self.current_min_val})", pair=self.active_pair, active_row=active_step_row))
                 self.active_pair = None
             elif is_max_cond:
-                steps.append(self.make_step(f"Порівняння: ({cond_expr}) -> Ні (поточний максимум: {self.current_max_val})", pair=self.active_pair))
+                pair_val_desc = ""
+                if self.active_pair and len(self.active_pair) == 2:
+                    p1, p2 = self.active_pair[0], self.active_pair[1]
+                    v1 = curr_arr[p1] if 0 <= p1 < len(curr_arr) else "?"
+                    v2 = curr_arr[p2] if 0 <= p2 < len(curr_arr) else "?"
+                    pair_val_desc = f" [{p1}]({v1}) та [{p2}]({v2})" if p1 != p2 else f" [{p1}]({v1})"
+                row_label = f" ({active_step_row})" if active_step_row else (f" ({target_arr_name})" if target_arr_name != self.main_array_name else "")
+                steps.append(self.make_step(f"Порівняння{pair_val_desc}{row_label}: ({cond_expr}) -> Ні (поточний максимум: {self.current_max_val})", pair=self.active_pair, active_row=active_step_row))
                 self.active_pair = None
 
             if else_stmt:
@@ -1943,10 +2069,9 @@ class CppUniversalEngine:
                 self.pop_scope()
             elif is_filter_cond:
                 cnt_val = self.get_var("count", self.get_var("size", self.condition_count))
-                steps.append((self.get_arrays_snapshot(), 
-                    f"Відбір: Умова ({cond_expr}) -> НЕ підходить (пропущено).", 
-                    self.has_sum_avg, cnt_val, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair,
-                    self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None
+                steps.append(self.make_step(
+                    f"Відбір: Умова ({cond_expr}) -> НЕ підходить (пропущено).",
+                    pair=self.active_pair, active_row=active_step_row
                 ))
 
     def run_for_loop(self, header, body, steps):
@@ -2191,11 +2316,11 @@ class CppUniversalEngine:
         # --- 2D/3D Оголошення багатовимірних масивів ---
         # Nested std::array declaration e.g. std::array<std::array<double, 4>, 3> a{};
         if "array" in s and ("<" in s):
-            m_std_arr = re.search(r"^((?:std\s*::\s*)?array\s*<.+>)\s+([a-zA-Z_]\w*)\s*(?:=\s*|\{\s*)(.*)$", s)
+            m_std_arr = re.search(r"^((?:std\s*::\s*)?array\s*<.+>)\s+([a-zA-Z_]\w*)(?:\s*(?:=\s*|\{\s*)(.*))?;?$", s)
             if m_std_arr:
                 type_part = m_std_arr.group(1)
                 name = m_std_arr.group(2)
-                rest_init = m_std_arr.group(3)
+                rest_init = m_std_arr.group(3) or ""
                 dims, elem_type = self.parse_std_array_type(type_part)
                 if dims and len(dims) >= 2:
                     self.main_array_name = name
@@ -2305,12 +2430,61 @@ class CppUniversalEngine:
         if plus_minus_m and plus_minus_m.group(1) not in self.arrays:
             vname = plus_minus_m.group(1)
             op = plus_minus_m.group(2)
-            val_add = self.eval_expression(plus_minus_m.group(3))
+            rhs_str = plus_minus_m.group(3).strip()
+            val_add = self.eval_expression(rhs_str)
             curr = self.get_var(vname, 0)
             new_val = self.parse_num(curr + val_add if op == "+=" else curr - val_add)
             self.set_var(vname, new_val)
             v_lower = vname.lower()
-            if "sum" in v_lower:
+            if "sum" in v_lower or "total" in v_lower:
+                m2_diag = re.search(r"([a-zA-Z_]\w*)\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))", rhs_str)
+                pair = None
+                active_row = None
+                diag_lbl = ""
+                if m2_diag:
+                    mat_name = m2_diag.group(1)
+                    r_raw = (m2_diag.group(2) or m2_diag.group(3)).strip()
+                    c_raw = (m2_diag.group(4) or m2_diag.group(5)).strip()
+                    if mat_name in self.arrays and isinstance(self.arrays[mat_name], list):
+                        try:
+                            r = int(self.eval_expression(r_raw))
+                            c = int(self.eval_expression(c_raw))
+                            num_rows = len(self.arrays[mat_name])
+                            if 0 <= r < num_rows and isinstance(self.arrays[mat_name][r], list) and 0 <= c < len(self.arrays[mat_name][r]):
+                                active_row = f"{mat_name}[{r}]"
+                                pair = [c, c]
+                                num_cols = len(self.arrays[mat_name][r])
+                                is_square = (num_rows == num_cols and num_rows > 1)
+
+                                # Тільки для квадратних матриць і тільки коли в коді справді робота з діагоналями
+                                is_above = ("above" in v_lower) or ("над" in v_lower)
+                                is_below = ("below" in v_lower) or ("під" in v_lower)
+
+                                if is_above:
+                                    diag_lbl = "над головною діагоналлю"
+                                elif is_below:
+                                    diag_lbl = "під головною діагоналлю"
+                                elif is_square:
+                                    # Діагональ тільки при квадратності та явному діагональному зверненні/змінній
+                                    is_main_var = any(mw in v_lower for mw in ("mainsum", "main_sum", "maindiag", "main_diag", "diagmain", "primarydiag")) or ("main" in v_lower and "diag" in v_lower)
+                                    is_sec_var = any(sw in v_lower for sw in ("secondarysum", "secondary_sum", "secsum", "sec_sum", "secdiag", "sec_diag", "pobich", "pobichna")) or ("sec" in v_lower and "diag" in v_lower)
+                                    
+                                    # Пряме звернення matrix[i][i] або matrix.at(i).at(i)
+                                    is_exact_main_index = (r_raw == c_raw)
+                                    # Звернення matrix[i][N - 1 - i]
+                                    is_exact_sec_index = bool(re.search(r"-\s*" + re.escape(r_raw) + r"\b", c_raw)) or bool(re.search(r"-\s*" + re.escape(c_raw) + r"\b", r_raw))
+
+                                    if (is_main_var or is_exact_main_index) and (r == c):
+                                        diag_lbl = "головної діагоналі"
+                                    elif (is_sec_var or is_exact_sec_index) and (c == num_cols - 1 - r):
+                                        diag_lbl = "побічної діагоналі"
+                                    elif "diag" in v_lower and (r == c):
+                                        diag_lbl = "головної діагоналі"
+                                    elif "diag" in v_lower and (c == num_cols - 1 - r):
+                                        diag_lbl = "побічної діагоналі"
+                        except Exception:
+                            pass
+
                 if "positive" in v_lower or "pos" in v_lower:
                     msg = f"Умовне накопичення (додатні): {vname} = {new_val} (+{val_add})"
                 elif "negative" in v_lower or "neg" in v_lower:
@@ -2319,9 +2493,13 @@ class CppUniversalEngine:
                     msg = f"Умовне накопичення (парні): {vname} = {new_val} (+{val_add})"
                 elif "odd" in v_lower:
                     msg = f"Умовне накопичення (непарні): {vname} = {new_val} (+{val_add})"
+                elif "total" in v_lower:
+                    msg = f"Накопичення загальної суми: {vname} = {new_val} ({'+' if val_add >= 0 else ''}{val_add})"
+                elif diag_lbl:
+                    msg = f"Накопичення суми {diag_lbl} ({vname}): {vname} = {new_val} ({'+' if val_add >= 0 else ''}{val_add})"
                 else:
                     msg = f"Накопичення суми: {vname} = {new_val} ({'+' if val_add >= 0 else ''}{val_add})"
-                steps.append(self.make_step(msg))
+                steps.append(self.make_step(msg, pair=pair, search_idx=(pair[0] if pair else None), active_row=active_row))
                 return
             elif any(cw in v_lower for cw in ("count", "counter", "matched", "size", "actual_size")):
                 self.condition_count = new_val
@@ -2426,10 +2604,49 @@ class CppUniversalEngine:
                 ))
                 return
 
-            if not is_decl_flag:
-                if "sum" in vname.lower():
-                    steps.append(self.make_step(f"Накопичення суми: {vname} = {val_eval}"))
+            if any(aw in vname.lower() for aw in ("avg", "mean", "average")):
+                v_flt = f"{val_eval:.{getattr(self, 'precision', 2)}f}".rstrip('0').rstrip('.') if isinstance(val_eval, float) else f"{val_eval}"
+                steps.append(self.make_step(f"Обчислено середнє ({vname}): {v_flt}"))
+                return
+
+            if any(sw in vname.lower() for sw in ("sum", "total")):
+                if not is_decl_flag or ("=" in s and rhs not in ("0", "0.0", "{}", "{0}")):
+                    label_s = "Обчислено загальну суму" if "total" in vname.lower() else "Накопичення суми"
+                    m2_diag = re.search(r"([a-zA-Z_]\w*)\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))\s*(?:\[([^\]]+)\]|\.at\s*\(([^)]+)\))", rhs)
+                    pair = None
+                    active_row = None
+                    diag_lbl = ""
+                    if m2_diag:
+                        mat_name = m2_diag.group(1)
+                        r_raw = (m2_diag.group(2) or m2_diag.group(3)).strip()
+                        c_raw = (m2_diag.group(4) or m2_diag.group(5)).strip()
+                        if mat_name in self.arrays and isinstance(self.arrays[mat_name], list):
+                            try:
+                                r = int(self.eval_expression(r_raw))
+                                c = int(self.eval_expression(c_raw))
+                                num_rows = len(self.arrays[mat_name])
+                                if 0 <= r < num_rows and isinstance(self.arrays[mat_name][r], list) and 0 <= c < len(self.arrays[mat_name][r]):
+                                    active_row = f"{mat_name}[{r}]"
+                                    pair = [c, c]
+                                    num_cols = len(self.arrays[mat_name][r])
+                                    is_square = (num_rows == num_cols and num_rows > 1)
+                                    if is_square:
+                                        is_main_var = any(mw in vname.lower() for mw in ("mainsum", "main_sum", "maindiag", "main_diag", "diagmain", "primarydiag")) or ("main" in vname.lower() and "diag" in vname.lower())
+                                        is_sec_var = any(sw in vname.lower() for sw in ("secondarysum", "secondary_sum", "secsum", "sec_sum", "secdiag", "sec_diag", "pobich", "pobichna")) or ("sec" in vname.lower() and "diag" in vname.lower())
+                                        is_exact_main_index = (r_raw == c_raw)
+                                        is_exact_sec_index = bool(re.search(r"-\s*" + re.escape(r_raw) + r"\b", c_raw)) or bool(re.search(r"-\s*" + re.escape(c_raw) + r"\b", r_raw))
+
+                                        if (is_main_var or is_exact_main_index) and (r == c):
+                                            diag_lbl = "головної діагоналі"
+                                        elif (is_sec_var or is_exact_sec_index) and (c == num_cols - 1 - r):
+                                            diag_lbl = "побічної діагоналі"
+                            except Exception:
+                                pass
+                    msg = f"Накопичення суми {diag_lbl} ({vname}): {vname} = {val_eval}" if diag_lbl else f"{label_s}: {vname} = {val_eval}"
+                    steps.append(self.make_step(msg, pair=pair, search_idx=(pair[0] if pair else None), active_row=active_row))
                     return
+
+            if not is_decl_flag:
                 if "symmetric" in vname.lower() or "flag" in vname.lower():
                     b_str = "true" if val_eval in (True, 1, "true", "True") else "false"
                     steps.append(self.make_step(f"Встановлено прапорець: {vname} = {b_str}"))
@@ -3082,7 +3299,7 @@ class CppUniversalEngine:
             new_val = self.parse_num(curr + val_add if op == "+=" else curr - val_add)
             self.set_var(vname, new_val)
             v_lower = vname.lower()
-            if "sum" in v_lower:
+            if "sum" in v_lower or "total" in v_lower:
                 if "positive" in v_lower or "pos" in v_lower:
                     msg = f"Умовне накопичення (додатні): {vname} = {new_val} (+{val_add})"
                 elif "negative" in v_lower or "neg" in v_lower:
@@ -3091,6 +3308,8 @@ class CppUniversalEngine:
                     msg = f"Умовне накопичення (парні): {vname} = {new_val} (+{val_add})"
                 elif "odd" in v_lower:
                     msg = f"Умовне накопичення (непарні): {vname} = {new_val} (+{val_add})"
+                elif "total" in v_lower:
+                    msg = f"Накопичення загальної суми: {vname} = {new_val} ({'+' if val_add >= 0 else ''}{val_add})"
                 else:
                     msg = f"Накопичення суми: {vname} = {new_val} ({'+' if val_add >= 0 else ''}{val_add})"
                 steps.append(self.make_step(msg))
@@ -3245,8 +3464,9 @@ class CppUniversalEngine:
                         self.condition_count = int(val_eval)
                         self.current_size = int(val_eval)
                         steps.append((self.get_arrays_snapshot(), f"Кількість елементів: {vname} = {self.current_size}", self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair, self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None))
-                    elif "sum" in vname.lower():
-                        steps.append((self.get_arrays_snapshot(), f"Обчислено суму: {vname} = {val_eval}", self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair, self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None))
+                    elif "sum" in vname.lower() or "total" in vname.lower():
+                        label_s = "Обчислено загальну суму" if "total" in vname.lower() else "Обчислено суму"
+                        steps.append((self.get_arrays_snapshot(), f"{label_s}: {vname} = {val_eval}", self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair, self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None))
                     elif "avg" in vname.lower() or "mean" in vname.lower():
                         steps.append((self.get_arrays_snapshot(), f"Середнє арифметичне: {vname} = {val_eval:.2f}", self.has_sum_avg, self.condition_count, list(self.max_indices), self.current_max_val, self.temp_val, self.active_pair, self.has_capacity_size, self.current_capacity, self.current_size, None, None, None, None))
             return
@@ -3654,7 +3874,10 @@ class CodeVisualizer(QWidget):
                 min_indices = step_data[17] if len(step_data) > 17 else None
                 extra_vars = step_data[18] if len(step_data) > 18 else None
                 precision = step_data[19] if len(step_data) > 19 else 2
+                step_has_sum = step_data[20] if len(step_data) > 20 else getattr(self.engine, 'has_sum', False)
+                step_has_avg = step_data[21] if len(step_data) > 21 else getattr(self.engine, 'has_avg', False)
 
+            active_row = step_data[22] if len(step_data) > 22 else None
             self.anim_widget.update_variables(
                 arr_state, 
                 step_description=desc, 
@@ -3675,7 +3898,10 @@ class CodeVisualizer(QWidget):
                 current_min_val=min_val,
                 min_indices=min_indices,
                 extra_vars=extra_vars,
-                precision=precision
+                precision=precision,
+                has_sum=step_has_sum,
+                has_avg=step_has_avg,
+                active_row=active_row
             )
             self.current_step += 1
 
