@@ -12,6 +12,7 @@ import traceback
 import queue
 import threading
 import subprocess
+import venv
 
 # --- Налаштування контексту до створення QApplication ---
 from PyQt6.QtCore import Qt, QCoreApplication
@@ -30,7 +31,7 @@ from PyQt6.QtWidgets import (
     QGraphicsObject, QDialog, QCheckBox, QGroupBox, QFormLayout, QFrame, QComboBox, QStackedWidget
 )
 from PyQt6.QtGui import (
-    QAction, QFont, QColor, QPainter, QPainterPath, QPolygonF, QTextCursor, QTextCharFormat, QSyntaxHighlighter,
+    QAction, QFont, QFontMetrics, QColor, QPainter, QPainterPath, QPolygonF, QTextCursor, QTextCharFormat, QSyntaxHighlighter,
     QPixmap, QPen, QBrush, QPalette,
     QFileSystemModel, QWheelEvent, QKeyEvent, QIcon
 )
@@ -535,11 +536,13 @@ class CodeRunner(QThread):
                 test_vars = [n.id for n in ast.walk(node.test) if isinstance(n, ast.Name) and n.id not in ("True", "False", "None", "len", "range", "int", "float", "str")]
                 target_var = test_vars[0] if test_vars else "i"
 
+                body_lines = [getattr(s, "lineno", -1) for s in node.body]
                 self.meta_info["loops"].append({
                     "type": "while",
                     "test": test_str,
                     "target": target_var,
                     "test_vars": test_vars,
+                    "body_lines": body_lines,
                     "body": body_strs,
                     "orelse": orelse_strs,
                     "is_while_true": is_while_true,
@@ -808,8 +811,9 @@ class CodeRunner(QThread):
                 time.sleep(0.05)
 
             user_vars = {}
-            for k, v in loc.items():
-                if not k.startswith("__"):
+            combined = {**glob, **loc}
+            for k, v in combined.items():
+                if not k.startswith("__") and k not in ("universal_step_hook", "custom_input", "input"):
                     if isinstance(v, list):
                         user_vars[k] = copy.deepcopy(v)
                     else:
@@ -886,6 +890,12 @@ class CodeRunner(QThread):
         except Exception:
             self.output_signal.emit("❌ Помилка виконання:\n" + traceback.format_exc())
         finally:
+            self.meta_info["is_finished"] = True
+            self.meta_info["last_executed_line"] = 999999
+            try:
+                self.variable_update_signal.emit(user_vars, self.meta_info)
+            except Exception:
+                pass
             sys.stdout = original_stdout
             sys.stderr = original_stderr
             self.finished_signal.emit()
@@ -964,6 +974,22 @@ class AnimatedArrayBlock(QGraphicsObject):
 
 # --- Адаптивний віджет візуалізації ---
 class AdaptiveAnimationWidget(QWidget):
+    @staticmethod
+    def _safe_eval(expr: str, variables: dict, default=None):
+        """Безпечне обчислення умов без доступу до небезпечних builtins."""
+        if not expr or not isinstance(expr, str):
+            return default
+        try:
+            safe_builtins = {
+                "len": len, "range": range, "int": int, "str": str, "float": float,
+                "bool": bool, "abs": abs, "min": min, "max": max, "sum": sum,
+                "round": round, "True": True, "False": False, "None": None
+            }
+            safe_globals = {"__builtins__": safe_builtins}
+            return eval(expr, safe_globals, variables)
+        except Exception:
+            return default
+
     VARIABLE_TERMS = {
         "i": "Зовнішній лічильник",
         "j": "Внутрішній лічильник",
@@ -1070,24 +1096,31 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(diamond)
         self.static_items.append(diamond)
 
-    def _draw_diamond(self, cx, cy, w, h, text_str, bg_color="#FEFCBF", border_color="#B7791F"):
-        p_top = QPointF(cx, cy - h / 2)
-        p_right = QPointF(cx + w / 2, cy)
-        p_bottom = QPointF(cx, cy + h / 2)
-        p_left = QPointF(cx - w / 2, cy)
+    def _draw_diamond(self, cx, cy, w, h, text_str, bg_color="#FEFCBF", border_color="#B7791F", border_width=2):
+        font = QFont("Consolas", 10, QFont.Weight.Bold)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(text_str)
+        actual_w = max(w, text_w + 44)
+        actual_h = max(h, 60)
+
+        p_top = QPointF(cx, cy - actual_h / 2)
+        p_right = QPointF(cx + actual_w / 2, cy)
+        p_bottom = QPointF(cx, cy + actual_h / 2)
+        p_left = QPointF(cx - actual_w / 2, cy)
 
         diamond = QGraphicsPolygonItem(QPolygonF([p_top, p_right, p_bottom, p_left]))
         diamond.setBrush(QBrush(QColor(bg_color)))
-        diamond.setPen(QPen(QColor(border_color), 2))
+        diamond.setPen(QPen(QColor(border_color), border_width))
         self.scene.addItem(diamond)
         self.static_items.append(diamond)
 
         text = QGraphicsTextItem(text_str)
         text.setDefaultTextColor(QColor("#000000"))
-        text.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+        text.setFont(font)
         text.setPos(cx - text.boundingRect().width() / 2, cy - text.boundingRect().height() / 2)
         self.scene.addItem(text)
         self.static_items.append(text)
+        return actual_w, actual_h
 
     def _draw_parallelogram(self, x, y, w, h, text_str, bg_color="#EDF2F7", border_color="#718096"):
         skew = 16
@@ -1911,7 +1944,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(out_lbl)
         self.static_items.append(out_lbl)
 
-    def _draw_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int):
+    def _draw_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 1: Загальний цикл for по колекції."""
         title = QGraphicsTextItem("🔄 Блок-схема: Цикл for (по колекції)")
         title.setDefaultTextColor(QColor("#004085"))
@@ -1924,9 +1957,18 @@ class AdaptiveAnimationWidget(QWidget):
         loop_var = loop_info.get("target", "item")
         iter_expr = loop_info.get("iter", "sequence")
         loop_val = variables.get(loop_var, "")
-        
-        # Перевірка чи активна ітерація
-        is_iterating = (loop_var in variables)
+
+        last_line = meta_info.get("last_executed_line", -1) if meta_info else -1
+        is_finished = meta_info.get("is_finished", False) if meta_info else False
+        body_lines = loop_info.get("body_lines", []) if loop_info else []
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_iterating = False
+        elif last_line in body_lines:
+            is_iterating = True
+        else:
+            is_iterating = (loop_var in variables)
 
         # 1. Блок ініціалізації / початку
         b1_w, b1_h = 220, 42
@@ -1949,8 +1991,11 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 2. Ромб умови циклу
         d_cy = y + 35
-        d_w, d_h = 180, 68
-        self._draw_diamond(cx, d_cy, d_w, d_h, f"Є наступний {loop_var}?", 
+        d_text = f"Є наступний {loop_var}?"
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        d_w = max(180, fm.horizontalAdvance(d_text) + 48)
+        d_h = 68
+        self._draw_diamond(cx, d_cy, d_w, d_h, d_text,
                            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
                            border_color="#B7791F" if is_iterating else "#718096")
 
@@ -1958,26 +2003,48 @@ class AdaptiveAnimationWidget(QWidget):
         lbl_yes = QGraphicsTextItem("Так (True)")
         lbl_yes.setDefaultTextColor(QColor("#276749"))
         lbl_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 4)
+        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 6)
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): червоний
-        lbl_no = QGraphicsTextItem("Ні (False)")
+        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        para_w, para_h = 160, 42
+        exit_x = cx + d_w / 2 + 90
+        para_x = exit_x - para_w / 2
+        para_y = d_cy + 30
+        exit_pen_w = 2.5 if not is_iterating else 1.8
+
+        l_no_h = self.scene.addLine(cx + d_w / 2, d_cy, exit_x, d_cy, QPen(QColor("#C53030"), exit_pen_w))
+        self.static_items.append(l_no_h)
+
+        self._draw_arrow(exit_x, d_cy, exit_x, para_y, color="#C53030", width=exit_pen_w)
+
+        lbl_no = QGraphicsTextItem("ні")
         lbl_no.setDefaultTextColor(QColor("#C53030"))
         lbl_no.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_no.setPos(cx + d_w / 2 + 8, d_cy - 24)
+        lbl_no_x = (cx + d_w / 2 + exit_x) / 2 - lbl_no.boundingRect().width() / 2
+        lbl_no_y = d_cy - lbl_no.boundingRect().height() - 5
+        lbl_no.setPos(lbl_no_x, lbl_no_y)
         self.scene.addItem(lbl_no)
         self.static_items.append(lbl_no)
 
-        exit_x = cx + d_w / 2 + 110
-        self._draw_arrow(cx + d_w / 2, d_cy, exit_x, d_cy, color="#C53030", width=2)
-        self._draw_arrow(exit_x, d_cy, exit_x, d_cy + 25, color="#C53030", width=2)
-        self._draw_parallelogram(exit_x - 70, d_cy + 25, 145, 40, f"Кінець for {loop_var}")
+        self._draw_parallelogram(para_x, para_y, para_w, para_h, f"Кінець for {loop_var}",
+                                bg_color="#FED7D7" if not is_iterating else "#EDF2F7",
+                                border_color="#C53030" if not is_iterating else "#718096")
 
-        # 3. Тіло циклу (вниз) - Так (True) зелена стрілка
+        if not is_iterating and loop_var in variables:
+            exit_tag = QGraphicsTextItem("✓ ЗАВЕРШЕНО")
+            exit_tag.setDefaultTextColor(QColor("#C53030"))
+            exit_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            exit_tag.setPos(exit_x - exit_tag.boundingRect().width() / 2, para_y + para_h + 6)
+            self.scene.addItem(exit_tag)
+            self.static_items.append(exit_tag)
+
+        # 3. Тіло циклу (вниз)
         body_y = d_cy + d_h / 2 + 35
-        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y, color="#2F855A", width=2)
+        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y,
+                         color="#2F855A" if is_iterating else "#CBD5E0",
+                         width=2.5 if is_iterating else 1.4)
 
         b3_w, b3_h = 220, 42
         b3_x = cx - b3_w / 2
@@ -1993,7 +2060,7 @@ class AdaptiveAnimationWidget(QWidget):
         t3 = QGraphicsTextItem(f"Тіло: {loop_var} = {val_repr}")
         t3.setDefaultTextColor(QColor("#22543D" if is_iterating else "#1A202C"))
         t3.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        t3.setPos(b3_x + 14, body_y + 10)
+        t3.setPos(b3_x + (b3_w - t3.boundingRect().width()) / 2, body_y + 9)
         self.scene.addItem(t3)
         self.static_items.append(t3)
 
@@ -2005,14 +2072,16 @@ class AdaptiveAnimationWidget(QWidget):
             self.scene.addItem(tag)
             self.static_items.append(tag)
 
-        # 4. Блок модифікованих змінних
-        b4_y = body_y + b3_h + 25
-        self._draw_arrow(cx, body_y + b3_h, cx, b4_y)
+        # 4. Блок модифікованих змінних / фінішного стану
+        b4_y = body_y + b3_h + 26
+        self._draw_arrow(cx, body_y + b3_h, cx, b4_y,
+                         color="#2F855A" if is_iterating else "#CBD5E0",
+                         width=2 if is_iterating else 1.4)
         b4_w, b4_h = 240, 42
         b4_x = cx - b4_w / 2
         rect4 = QGraphicsRectItem(b4_x, b4_y, b4_w, b4_h)
-        rect4.setBrush(QBrush(QColor("#E2E8F0")))
-        rect4.setPen(QPen(QColor("#4A5568"), 1.8))
+        rect4.setBrush(QBrush(QColor("#C6F6D5" if is_iterating else "#F7FAFC")))
+        rect4.setPen(QPen(QColor("#2F855A" if is_iterating else "#CBD5E0"), 1.8 if is_iterating else 1.4))
         self.scene.addItem(rect4)
         self.static_items.append(rect4)
 
@@ -2020,24 +2089,44 @@ class AdaptiveAnimationWidget(QWidget):
         sub_text = ", ".join(other_vars) if other_vars else f"Елемент: {val_repr}"
         if len(sub_text) > 28:
             sub_text = sub_text[:26] + "..."
-        t4 = QGraphicsTextItem(f"Стан: {sub_text}")
-        t4.setDefaultTextColor(QColor("#000000"))
+        b4_title = f"Стан: {sub_text}" if is_iterating else f"Фініш: {loop_var} (завершено)"
+        t4 = QGraphicsTextItem(b4_title)
+        t4.setDefaultTextColor(QColor("#000000" if is_iterating else "#4A5568"))
         t4.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
-        t4.setPos(b4_x + 10, b4_y + 10)
+        t4.setPos(b4_x + (b4_w - t4.boundingRect().width()) / 2, b4_y + 9)
         self.scene.addItem(t4)
         self.static_items.append(t4)
 
-        # 5. Зворотна дуга зліва назад напряму ДО РОМБА (cx - d_w / 2, d_cy)
-        loop_left_x = cx - 160
-        pen_loop = QPen(QColor("#000000"), 2)
-        l_lp1 = self.scene.addLine(cx, b4_y + b4_h, cx, b4_y + b4_h + 18, pen_loop)
-        l_lp2 = self.scene.addLine(cx, b4_y + b4_h + 18, loop_left_x, b4_y + b4_h + 18, pen_loop)
-        l_lp3 = self.scene.addLine(loop_left_x, b4_y + b4_h + 18, loop_left_x, d_cy, pen_loop)
-        self.static_items.extend([l_lp1, l_lp2, l_lp3])
+        # 5. Зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
+        loop_left_x = cx - 170
+        pen_loop = QPen(QColor("#2B6CB0" if is_iterating else "#CBD5E0"), 2 if is_iterating else 1.2)
+        loop_color = "#2B6CB0" if is_iterating else "#CBD5E0"
 
-        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color="#000000", width=2)
+        l_lp1 = self.scene.addLine(b4_x, b4_y + b4_h / 2, loop_left_x, b4_y + b4_h / 2, pen_loop)
+        l_lp2 = self.scene.addLine(loop_left_x, b4_y + b4_h / 2, loop_left_x, d_cy, pen_loop)
+        self.static_items.extend([l_lp1, l_lp2])
 
-        return b4_y + b4_h + 40
+        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color=loop_color, width=2 if is_iterating else 1.2)
+
+        if not is_iterating and loop_var in variables:
+            info_w, info_h = 280, 28
+            info_x = cx - info_w / 2
+            info_y = b4_y + b4_h + 14
+            r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
+            r_info.setBrush(QBrush(QColor("#FEFCBF")))
+            r_info.setPen(QPen(QColor("#B7791F"), 1.2))
+            self.scene.addItem(r_info)
+            self.static_items.append(r_info)
+
+            t_info = QGraphicsTextItem("ℹ️ Елементи вичерпано ➔ перехід до завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            self.scene.addItem(t_info)
+            self.static_items.append(t_info)
+            return info_y + info_h + 30
+        else:
+            return b4_y + b4_h + 35
 
     def _draw_conditional_flowchart(self, cond_chain: list, variables: dict, cx: int, y: int):
         """Побудова 1-в-1 діаграми розгалуження (if / elif / else) за макетом."""
@@ -2090,7 +2179,7 @@ class AdaptiveAnimationWidget(QWidget):
         for idx, branch in enumerate(cond_chain):
             if branch["type"] == "if_elif":
                 try:
-                    res = eval(branch["test"], {}, variables)
+                    res = self._safe_eval(branch["test"], variables, default=False)
                     if bool(res):
                         active_idx = idx
                         break
@@ -2112,15 +2201,15 @@ class AdaptiveAnimationWidget(QWidget):
             is_evaluated_false = (not is_diamond_active and i < active_idx)
             bg_d = "#FEFCBF" if is_diamond_active else "#FFFFFF"
             border_d = "#B7791F" if is_diamond_active else ("#C53030" if is_evaluated_false else "#718096")
-            self._draw_diamond(cd_x, cd_y, d_w, d_h, f"{b['test']} ?", bg_color=bg_d, border_color=border_d)
+            cur_dw, cur_dh = self._draw_diamond(cd_x, cd_y, d_w, d_h, f"{b['test']} ?", bg_color=bg_d, border_color=border_d)
 
-            left_turn_x = cd_x - d_w / 2 - 40
+            left_turn_x = cd_x - cur_dw / 2 - 40
             box_x = left_turn_x
             box_y = cd_y + 40
             box_data.append((box_x, box_y, b, i == active_idx, False))
 
             tak_color = "#2F855A" if is_diamond_active else "#CBD5E0"
-            l_tak = self.scene.addLine(cd_x - d_w / 2, cd_y, left_turn_x, cd_y, QPen(QColor(tak_color), 2 if is_diamond_active else 1.5))
+            l_tak = self.scene.addLine(cd_x - cur_dw / 2, cd_y, left_turn_x, cd_y, QPen(QColor(tak_color), 2 if is_diamond_active else 1.5))
             self.static_items.append(l_tak)
 
             self._draw_arrow(left_turn_x, cd_y, left_turn_x, box_y, color=tak_color, width=2 if is_diamond_active else 1.5)
@@ -2128,42 +2217,62 @@ class AdaptiveAnimationWidget(QWidget):
             lbl_tak = QGraphicsTextItem("так")
             lbl_tak.setDefaultTextColor(QColor("#276749"))
             lbl_tak.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-            tak_mid_x = (cd_x - d_w / 2 + left_turn_x) / 2
+            tak_mid_x = (cd_x - cur_dw / 2 + left_turn_x) / 2
             lbl_tak.setPos(tak_mid_x - lbl_tak.boundingRect().width() / 2, cd_y - 20)
             self.scene.addItem(lbl_tak)
             self.static_items.append(lbl_tak)
 
             if i < num_if - 1:
+                next_b = if_elif_branches[i + 1]
                 next_cd_x = start_d_x + (i + 1) * dx
                 next_cd_y = start_d_y + (i + 1) * dy
-                # Стрілка Ні (False) - завжди яскраво червона
-                self._draw_arrow(cd_x + d_w / 2, cd_y, next_cd_x, cd_y, color="#C53030", width=2.5 if is_evaluated_false else 2)
-                self._draw_arrow(next_cd_x, cd_y, next_cd_x, next_cd_y - d_h / 2, color="#C53030", width=2.5 if is_evaluated_false else 2)
+
+                next_font = QFont("Consolas", 10, QFont.Weight.Bold)
+                next_fm = QFontMetrics(next_font)
+                next_text = f"{next_b['test']} ?"
+                next_dw = max(d_w, next_fm.horizontalAdvance(next_text) + 48)
+                next_dh = max(d_h, next_fm.height() + 30)
+
+                # Ламана лінія переходу «ні»: горизонтально вбік (без стрілки), потім вертикально вниз зі стрілкою
+                ni_pen_w = 2.5 if is_evaluated_false else 2
+                l_ni_h = self.scene.addLine(cd_x + cur_dw / 2, cd_y, next_cd_x, cd_y, QPen(QColor("#C53030"), ni_pen_w))
+                self.static_items.append(l_ni_h)
+
+                self._draw_arrow(
+                    next_cd_x, cd_y,
+                    next_cd_x, next_cd_y - next_dh / 2,
+                    color="#C53030", width=ni_pen_w
+                )
 
                 lbl_ni = QGraphicsTextItem("ні")
                 lbl_ni.setDefaultTextColor(QColor("#C53030"))
                 lbl_ni.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-                ni_mid_x = (cd_x + d_w / 2 + next_cd_x) / 2
-                lbl_ni.setPos(ni_mid_x - lbl_ni.boundingRect().width() / 2, cd_y - 20)
+                ni_mid_x = (cd_x + cur_dw / 2 + next_cd_x) / 2
+                lbl_ni_y = cd_y - lbl_ni.boundingRect().height() - 5
+                lbl_ni.setPos(ni_mid_x - lbl_ni.boundingRect().width() / 2, lbl_ni_y)
                 self.scene.addItem(lbl_ni)
                 self.static_items.append(lbl_ni)
             else:
                 if else_branch:
-                    right_turn_x = cd_x + d_w / 2 + 40
+                    right_turn_x = cd_x + cur_dw / 2 + 65
                     else_box_x = right_turn_x
                     else_box_y = cd_y + 40
                     is_else_active = (active_idx == num_if)
                     box_data.append((else_box_x, else_box_y, else_branch, is_else_active, True))
 
-                    # Стрілка Ні (False) у блок else - завжди яскраво червона
-                    self._draw_arrow(cd_x + d_w / 2, cd_y, right_turn_x, cd_y, color="#C53030", width=2.5 if is_else_active else 2)
-                    self._draw_arrow(right_turn_x, cd_y, right_turn_x, else_box_y, color="#C53030", width=2.5 if is_else_active else 2)
+                    # Ламана лінія переходу «ні» у блок else: горизонтально без стрілки, потім вертикально зі стрілкою
+                    else_pen_w = 2.5 if is_else_active else 2
+                    l_else_h = self.scene.addLine(cd_x + cur_dw / 2, cd_y, right_turn_x, cd_y, QPen(QColor("#C53030"), else_pen_w))
+                    self.static_items.append(l_else_h)
+
+                    self._draw_arrow(right_turn_x, cd_y, right_turn_x, else_box_y, color="#C53030", width=else_pen_w)
 
                     lbl_ni = QGraphicsTextItem("ні")
                     lbl_ni.setDefaultTextColor(QColor("#C53030"))
                     lbl_ni.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-                    ni_mid_x = (cd_x + d_w / 2 + right_turn_x) / 2
-                    lbl_ni.setPos(ni_mid_x - lbl_ni.boundingRect().width() / 2, cd_y - 20)
+                    ni_mid_x = (cd_x + cur_dw / 2 + right_turn_x) / 2
+                    lbl_ni_y = cd_y - lbl_ni.boundingRect().height() - 5
+                    lbl_ni.setPos(ni_mid_x - lbl_ni.boundingRect().width() / 2, lbl_ni_y)
                     self.scene.addItem(lbl_ni)
                     self.static_items.append(lbl_ni)
 
@@ -2229,7 +2338,12 @@ class AdaptiveAnimationWidget(QWidget):
                 curr_mid_x = (bx_x + curr_mid_x) / 2
                 curr_m_y = next_m_y
 
-    def _draw_while_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int):
+            return curr_m_y + 35
+        elif box_bottom_coords:
+            return max(c[1] for c in box_bottom_coords) + 35
+        return y + 80
+
+    def _draw_while_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 3: Класичний цикл із передумовою (while)."""
         title = QGraphicsTextItem("🔄 Блок-схема: Цикл із передумовою (while)")
         title.setDefaultTextColor(QColor("#004085"))
@@ -2240,9 +2354,7 @@ class AdaptiveAnimationWidget(QWidget):
         y += 40
 
         test_expr = loop_info.get("test", "умова") if loop_info else "умова"
-        
-        # Динамічне визначення змінної циклу з виразу умови
-        tokens = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", test_expr)
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", test_expr)
         candidates = [t for t in tokens if t in variables and t not in ("True", "False", "None", "len", "range", "int", "float", "str")]
         if candidates:
             loop_var = candidates[0]
@@ -2252,12 +2364,20 @@ class AdaptiveAnimationWidget(QWidget):
 
         loop_val = variables.get(loop_var, 0)
 
-        # Оцінка умови в реальному часі
-        is_cond_true = True
-        try:
-            is_cond_true = bool(eval(test_expr, {}, variables))
-        except Exception:
-            pass
+        last_line = meta_info.get("last_executed_line", -1) if meta_info else -1
+        is_finished = meta_info.get("is_finished", False) if meta_info else False
+        body_lines = loop_info.get("body_lines", []) if loop_info else []
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_cond_true = False
+        elif last_line in body_lines:
+            is_cond_true = True
+        else:
+            try:
+                is_cond_true = bool(self._safe_eval(test_expr, variables, default=True))
+            except Exception:
+                is_cond_true = True
 
         # 1. Початок / Ініціалізація
         b1_w, b1_h = 200, 42
@@ -2279,8 +2399,11 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 2. Ромб перевірки передумови
         d_cy = y + b1_h + 30 + 35
-        d_w, d_h = 170, 70
-        self._draw_diamond(cx, d_cy, d_w, d_h, f"while {test_expr} ?",
+        d_text = f"while {test_expr} ?"
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        d_w = max(170, fm.horizontalAdvance(d_text) + 48)
+        d_h = 70
+        self._draw_diamond(cx, d_cy, d_w, d_h, d_text,
                            bg_color="#FEFCBF" if is_cond_true else "#FFFFFF",
                            border_color="#B7791F" if is_cond_true else "#C53030")
 
@@ -2288,23 +2411,32 @@ class AdaptiveAnimationWidget(QWidget):
         lbl_yes = QGraphicsTextItem("Так (True)")
         lbl_yes.setDefaultTextColor(QColor("#276749"))
         lbl_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 4)
+        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 6)
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): червоний
-        lbl_no = QGraphicsTextItem("Ні (False)")
+        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        para_w, para_h = 160, 42
+        exit_x = cx + d_w / 2 + 90
+        para_x = exit_x - para_w / 2
+        para_y = d_cy + 30
+        exit_pen_w = 2.5 if not is_cond_true else 1.8
+
+        l_no_h = self.scene.addLine(cx + d_w / 2, d_cy, exit_x, d_cy, QPen(QColor("#C53030"), exit_pen_w))
+        self.static_items.append(l_no_h)
+
+        self._draw_arrow(exit_x, d_cy, exit_x, para_y, color="#C53030", width=exit_pen_w)
+
+        lbl_no = QGraphicsTextItem("ні")
         lbl_no.setDefaultTextColor(QColor("#C53030"))
         lbl_no.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_no.setPos(cx + d_w / 2 + 8, d_cy - 24)
+        lbl_no_x = (cx + d_w / 2 + exit_x) / 2 - lbl_no.boundingRect().width() / 2
+        lbl_no_y = d_cy - lbl_no.boundingRect().height() - 5
+        lbl_no.setPos(lbl_no_x, lbl_no_y)
         self.scene.addItem(lbl_no)
         self.static_items.append(lbl_no)
 
-        # Гілка False (Вихід) - ЧЕРВОНА
-        exit_x = cx + d_w / 2 + 110
-        self._draw_arrow(cx + d_w / 2, d_cy, exit_x, d_cy, color="#C53030", width=2.5 if not is_cond_true else 2)
-        self._draw_arrow(exit_x, d_cy, exit_x, d_cy + 25, color="#C53030", width=2.5 if not is_cond_true else 2)
-        self._draw_parallelogram(exit_x - 70, d_cy + 25, 150, 40, "Вихід з циклу while",
+        self._draw_parallelogram(para_x, para_y, para_w, para_h, "Вихід з циклу while",
                                 bg_color="#FED7D7" if not is_cond_true else "#EDF2F7",
                                 border_color="#C53030" if not is_cond_true else "#718096")
 
@@ -2312,13 +2444,15 @@ class AdaptiveAnimationWidget(QWidget):
             exit_tag = QGraphicsTextItem("✓ ЗАВЕРШЕНО")
             exit_tag.setDefaultTextColor(QColor("#C53030"))
             exit_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            exit_tag.setPos(exit_x + 85, d_cy + 35)
+            exit_tag.setPos(exit_x - exit_tag.boundingRect().width() / 2, para_y + para_h + 6)
             self.scene.addItem(exit_tag)
             self.static_items.append(exit_tag)
 
-        # 3. Виконання операторів (тіло циклу) - ЗЕЛЕНА стрілка
+        # 3. Виконання операторів (тіло циклу)
         body_y = d_cy + d_h / 2 + 35
-        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y, color="#2F855A", width=2.5 if is_cond_true else 1.5)
+        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y,
+                         color="#2F855A" if is_cond_true else "#CBD5E0",
+                         width=2.5 if is_cond_true else 1.4)
 
         b3_w, b3_h = 200, 42
         b3_x = cx - b3_w / 2
@@ -2331,7 +2465,7 @@ class AdaptiveAnimationWidget(QWidget):
         t3 = QGraphicsTextItem(f"Тіло: {loop_var} = {loop_val}")
         t3.setDefaultTextColor(QColor("#22543D" if is_cond_true else "#1A202C"))
         t3.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        t3.setPos(b3_x + 18, body_y + 10)
+        t3.setPos(b3_x + (b3_w - t3.boundingRect().width()) / 2, body_y + 9)
         self.scene.addItem(t3)
         self.static_items.append(t3)
 
@@ -2343,15 +2477,17 @@ class AdaptiveAnimationWidget(QWidget):
             self.scene.addItem(tag3)
             self.static_items.append(tag3)
 
-        self._draw_arrow(cx, body_y + b3_h, cx, body_y + b3_h + 25)
+        # 4. Модифікація параметрів / стан
+        b4_y = body_y + b3_h + 26
+        self._draw_arrow(cx, body_y + b3_h, cx, b4_y,
+                         color="#2F855A" if is_cond_true else "#CBD5E0",
+                         width=2 if is_cond_true else 1.4)
 
-        # 4. Модифікація параметрів
-        b4_y = body_y + b3_h + 25
         b4_w, b4_h = 240, 42
         b4_x = cx - b4_w / 2
         rect4 = QGraphicsRectItem(b4_x, b4_y, b4_w, b4_h)
-        rect4.setBrush(QBrush(QColor("#E2E8F0")))
-        rect4.setPen(QPen(QColor("#4A5568"), 1.8))
+        rect4.setBrush(QBrush(QColor("#C6F6D5" if is_cond_true else "#F7FAFC")))
+        rect4.setPen(QPen(QColor("#2F855A" if is_cond_true else "#CBD5E0"), 1.8 if is_cond_true else 1.4))
         self.scene.addItem(rect4)
         self.static_items.append(rect4)
 
@@ -2359,27 +2495,46 @@ class AdaptiveAnimationWidget(QWidget):
         sub_text = ", ".join(other_vars) if other_vars else f"Поточний {loop_var} = {loop_val}"
         if len(sub_text) > 28:
             sub_text = sub_text[:26] + "..."
-        t4 = QGraphicsTextItem(f"Стан: {sub_text}")
-        t4.setDefaultTextColor(QColor("#000000"))
+        b4_title = f"Стан: {sub_text}" if is_cond_true else f"Фініш: {loop_var} (завершено)"
+        t4 = QGraphicsTextItem(b4_title)
+        t4.setDefaultTextColor(QColor("#000000" if is_cond_true else "#4A5568"))
         t4.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
-        t4.setPos(b4_x + 10, b4_y + 10)
+        t4.setPos(b4_x + (b4_w - t4.boundingRect().width()) / 2, b4_y + 9)
         self.scene.addItem(t4)
         self.static_items.append(t4)
 
-        # 5. Повторення процесу: зворотна дуга зліва вгору ДО РОМБА (cx - d_w / 2, d_cy)
-        loop_left_x = cx - 160
-        pen_loop = QPen(QColor("#000000"), 2)
-        l_lp1 = self.scene.addLine(cx, b4_y + b4_h, cx, b4_y + b4_h + 18, pen_loop)
-        l_lp2 = self.scene.addLine(cx, b4_y + b4_h + 18, loop_left_x, b4_y + b4_h + 18, pen_loop)
-        l_lp3 = self.scene.addLine(loop_left_x, b4_y + b4_h + 18, loop_left_x, d_cy, pen_loop)
-        self.static_items.extend([l_lp1, l_lp2, l_lp3])
+        # 5. Зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
+        loop_left_x = cx - 170
+        pen_loop = QPen(QColor("#2B6CB0" if is_cond_true else "#CBD5E0"), 2 if is_cond_true else 1.2)
+        loop_color = "#2B6CB0" if is_cond_true else "#CBD5E0"
 
-        # Стрілочка від лівої лінії з'єднується напряму з ромбом у точці (cx - d_w / 2, d_cy)
-        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color="#000000", width=2)
+        l_lp1 = self.scene.addLine(b4_x, b4_y + b4_h / 2, loop_left_x, b4_y + b4_h / 2, pen_loop)
+        l_lp2 = self.scene.addLine(loop_left_x, b4_y + b4_h / 2, loop_left_x, d_cy, pen_loop)
+        self.static_items.extend([l_lp1, l_lp2])
 
-        return b4_y + b4_h + 40
+        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color=loop_color, width=2 if is_cond_true else 1.2)
 
-    def _draw_while_true_break_continue_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int):
+        if not is_cond_true:
+            info_w, info_h = 280, 28
+            info_x = cx - info_w / 2
+            info_y = b4_y + b4_h + 14
+            r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
+            r_info.setBrush(QBrush(QColor("#FEFCBF")))
+            r_info.setPen(QPen(QColor("#B7791F"), 1.2))
+            self.scene.addItem(r_info)
+            self.static_items.append(r_info)
+
+            t_info = QGraphicsTextItem(f"ℹ️ Умова while {test_expr} є False ➔ завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            self.scene.addItem(t_info)
+            self.static_items.append(t_info)
+            return info_y + info_h + 30
+        else:
+            return b4_y + b4_h + 35
+
+    def _draw_while_true_break_continue_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 4: Цикл з післяумовою / while True (з break та continue)."""
         title = QGraphicsTextItem("🔄 Блок-схема: Цикл з післяумовою / while True (break & continue)")
         title.setDefaultTextColor(QColor("#004085"))
@@ -2395,20 +2550,42 @@ class AdaptiveAnimationWidget(QWidget):
 
         continue_cond = loop_info.get("continue_cond") if loop_info else None
 
-        # Оцінка умов в реальному часі
-        is_break_active = False
-        if break_cond and break_cond != "умова_виходу":
-            try:
-                is_break_active = bool(eval(break_cond, {}, variables))
-            except Exception:
-                pass
+        last_line = meta_info.get("last_executed_line", -1) if meta_info else -1
+        is_finished = meta_info.get("is_finished", False) if meta_info else False
+        body_lines = loop_info.get("body_lines", []) if loop_info else []
+        break_lines = loop_info.get("break_lines", []) if loop_info else []
+        continue_lines = loop_info.get("continue_lines", []) if loop_info else []
+        end_line = max(body_lines) if body_lines else 999999
 
-        is_continue_active = False
-        if continue_cond and not is_break_active:
-            try:
-                is_continue_active = bool(eval(continue_cond, {}, variables))
-            except Exception:
-                pass
+        # Оцінка умов та визначення стану завершення
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_break_active = True
+            is_continue_active = False
+            is_normal_active = False
+        elif last_line in break_lines:
+            is_break_active = True
+            is_continue_active = False
+            is_normal_active = False
+        elif last_line in continue_lines:
+            is_break_active = False
+            is_continue_active = True
+            is_normal_active = False
+        else:
+            is_break_active = False
+            if break_cond and break_cond != "умова_виходу":
+                try:
+                    is_break_active = bool(self._safe_eval(break_cond, variables, default=False))
+                except Exception:
+                    pass
+
+            is_continue_active = False
+            if continue_cond and not is_break_active:
+                try:
+                    is_continue_active = bool(self._safe_eval(continue_cond, variables, default=False))
+                except Exception:
+                    pass
+
+            is_normal_active = (not is_break_active and not is_continue_active)
 
         # 1. Початок циклу
         b1_w, b1_h = 220, 42
@@ -2433,8 +2610,8 @@ class AdaptiveAnimationWidget(QWidget):
         b2_w, b2_h = 220, 40
         b2_x = cx - b2_w / 2
         rect2 = QGraphicsRectItem(b2_x, y, b2_w, b2_h)
-        rect2.setBrush(QBrush(QColor("#EBF8FF")))
-        rect2.setPen(QPen(QColor("#3182CE"), 1.8))
+        rect2.setBrush(QBrush(QColor("#C6F6D5" if is_normal_active else "#EBF8FF")))
+        rect2.setPen(QPen(QColor("#2F855A" if is_normal_active else "#3182CE"), 1.8))
         self.scene.addItem(rect2)
         self.static_items.append(rect2)
 
@@ -2455,57 +2632,51 @@ class AdaptiveAnimationWidget(QWidget):
                            bg_color="#FEFCBF" if is_break_active else "#FFFFFF",
                            border_color="#B7791F" if is_break_active else "#CBD5E0")
 
-        # Гілка виходу (праворуч) - Так (True) зелена лінія для виходу через break
-        lbl_br_yes = QGraphicsTextItem("Так (True)")
-        lbl_br_yes.setDefaultTextColor(QColor("#276749"))
-        lbl_br_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_br_yes.setPos(cx + d1_w / 2 + 8, d1_cy - 24)
-        self.scene.addItem(lbl_br_yes)
-        self.static_items.append(lbl_br_yes)
+        # Гілка виходу (праворуч): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        para_w, para_h = 160, 40
+        exit_x = cx + d1_w / 2 + 100
+        para_x = exit_x - para_w / 2
+        para_y = d1_cy + 30
+        br_color = "#C53030" if is_break_active else "#718096"
+        br_pen_w = 2.5 if is_break_active else 1.8
 
-        exit_x = cx + d1_w / 2 + 120
-        l_br = self.scene.addLine(cx + d1_w / 2, d1_cy, exit_x, d1_cy, QPen(QColor("#2F855A" if is_break_active else "#CBD5E0"), 2 if is_break_active else 1.5))
+        l_br = self.scene.addLine(cx + d1_w / 2, d1_cy, exit_x, d1_cy, QPen(QColor(br_color), br_pen_w))
         self.static_items.append(l_br)
 
-        rect_br = QGraphicsRectItem(exit_x - 40, d1_cy + 25, 80, 32)
-        rect_br.setBrush(QBrush(QColor("#C6F6D5" if is_break_active else "#F7FAFC")))
-        rect_br.setPen(QPen(QColor("#2F855A" if is_break_active else "#CBD5E0"), 2 if is_break_active else 1.4))
-        self.scene.addItem(rect_br)
-        self.static_items.append(rect_br)
+        self._draw_arrow(exit_x, d1_cy, exit_x, para_y, color=br_color, width=br_pen_w)
 
-        t_br = QGraphicsTextItem("break")
-        t_br.setDefaultTextColor(QColor("#22543D" if is_break_active else "#718096"))
-        t_br.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        t_br.setPos(exit_x - 22, d1_cy + 29)
-        self.scene.addItem(t_br)
-        self.static_items.append(t_br)
-
-        self._draw_arrow(exit_x, d1_cy, exit_x, d1_cy + 25, color="#2F855A" if is_break_active else "#CBD5E0", width=2 if is_break_active else 1.5)
-        self._draw_arrow(exit_x, d1_cy + 25 + 32, exit_x, d1_cy + 25 + 32 + 25, color="#2F855A" if is_break_active else "#CBD5E0", width=2 if is_break_active else 1.5)
-
-        self._draw_parallelogram(exit_x - 80, d1_cy + 25 + 32 + 25, 160, 40, "Вихід з циклу (break)",
-                                bg_color="#C6F6D5" if is_break_active else "#EDF2F7",
-                                border_color="#2F855A" if is_break_active else "#718096")
-
-        if is_break_active:
-            br_tag = QGraphicsTextItem("✓ СПРАЦЮВАВ BREAK")
-            br_tag.setDefaultTextColor(QColor("#276749"))
-            br_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            br_tag.setPos(exit_x + 85, d1_cy + 25 + 32 + 35)
-            self.scene.addItem(br_tag)
-            self.static_items.append(br_tag)
-
-        # Гілка продовження (вниз) - Ні (False) червона
-        lbl_br_no = QGraphicsTextItem("Ні (False)")
+        lbl_br_no = QGraphicsTextItem("ні")
         lbl_br_no.setDefaultTextColor(QColor("#C53030"))
         lbl_br_no.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_br_no.setPos(cx + 6, d1_cy + d1_h / 2 + 4)
+        lbl_br_no_x = (cx + d1_w / 2 + exit_x) / 2 - lbl_br_no.boundingRect().width() / 2
+        lbl_br_no_y = d1_cy - lbl_br_no.boundingRect().height() - 5
+        lbl_br_no.setPos(lbl_br_no_x, lbl_br_no_y)
         self.scene.addItem(lbl_br_no)
         self.static_items.append(lbl_br_no)
 
+        self._draw_parallelogram(para_x, para_y, para_w, para_h, "Вихід з циклу (break)",
+                                bg_color="#FED7D7" if is_break_active else "#EDF2F7",
+                                border_color="#C53030" if is_break_active else "#718096")
+
+        if is_break_active:
+            status_text = "✓ ЗАВЕРШЕНО" if (is_finished or (last_line > 0 and last_line > end_line)) else "✓ СПРАЦЮВАВ BREAK"
+            br_tag = QGraphicsTextItem(status_text)
+            br_tag.setDefaultTextColor(QColor("#C53030"))
+            br_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            br_tag.setPos(exit_x - br_tag.boundingRect().width() / 2, para_y + para_h + 6)
+            self.scene.addItem(br_tag)
+            self.static_items.append(br_tag)
+
+        # Гілка продовження (вниз) - Так (True) зелена лінія продовження циклу
+        lbl_br_yes = QGraphicsTextItem("Так (True)")
+        lbl_br_yes.setDefaultTextColor(QColor("#276749"))
+        lbl_br_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_br_yes.setPos(cx + 6, d1_cy + d1_h / 2 + 6)
+        self.scene.addItem(lbl_br_yes)
+        self.static_items.append(lbl_br_yes)
+
         y_next = d1_cy + d1_h / 2 + 35
-        # Стрілка Ні (False) продовження циклу вниз - завжди червона
-        self._draw_arrow(cx, d1_cy + d1_h / 2, cx, y_next, color="#C53030", width=2.5 if not is_break_active else 2)
+        self._draw_arrow(cx, d1_cy + d1_h / 2, cx, y_next, color="#2F855A" if not is_break_active else "#CBD5E0", width=2.5 if not is_break_active else 1.5)
 
         if continue_cond:
             d2_cy = y_next + 35
@@ -2556,26 +2727,30 @@ class AdaptiveAnimationWidget(QWidget):
         sub_text = ", ".join(other_vars) if other_vars else "ітерація триває"
         if len(sub_text) > 26:
             sub_text = sub_text[:24] + "..."
-        t5 = QGraphicsTextItem(f"Стан: {sub_text}")
+        if is_finished or (last_line > 0 and last_line > end_line):
+            t5_title = "Стан: цикл завершено (вихід)"
+        else:
+            t5_title = f"Стан: {sub_text}"
+        t5 = QGraphicsTextItem(t5_title)
         t5.setDefaultTextColor(QColor("#2D3748"))
         t5.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
         t5.setPos(b5_x + 10, y_next + 8)
         self.scene.addItem(t5)
         self.static_items.append(t5)
 
+        # Вихід з лівого боку b5, щоб під блоком не було зайвих ліній
         loop_left_x = cx - 170
-        pen_loop = QPen(QColor("#000000" if is_normal_active else "#CBD5E0"), 2)
-        l_lp1 = self.scene.addLine(cx, y_next + b5_h, cx, y_next + b5_h + 20, pen_loop)
-        l_lp2 = self.scene.addLine(cx, y_next + b5_h + 20, loop_left_x, y_next + b5_h + 20, pen_loop)
-        l_lp3 = self.scene.addLine(loop_left_x, y_next + b5_h + 20, loop_left_x, d1_cy, pen_loop)
-        self.static_items.extend([l_lp1, l_lp2, l_lp3])
+        pen_loop = QPen(QColor("#2B6CB0" if is_normal_active else "#CBD5E0"), 2 if is_normal_active else 1.2)
+        loop_color = "#2B6CB0" if is_normal_active else "#CBD5E0"
+        l_lp1 = self.scene.addLine(b5_x, y_next + b5_h / 2, loop_left_x, y_next + b5_h / 2, pen_loop)
+        l_lp2 = self.scene.addLine(loop_left_x, y_next + b5_h / 2, loop_left_x, d1_cy, pen_loop)
+        self.static_items.extend([l_lp1, l_lp2])
 
-        # З'єднання лівої стрілочки безпосередньо з ромбом у точці (cx - d1_w / 2, d1_cy)
-        self._draw_arrow(loop_left_x, d1_cy, cx - d1_w / 2, d1_cy, color="#000000" if is_normal_active else "#CBD5E0", width=2)
+        self._draw_arrow(loop_left_x, d1_cy, cx - d1_w / 2, d1_cy, color=loop_color, width=2 if is_normal_active else 1.2)
 
-        return y_next + b5_h + 40
+        return y_next + b5_h + 35
 
-    def _draw_for_range_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int):
+    def _draw_for_range_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 5: Цикл із лічильником (for var in range(start, end, step))."""
         title = QGraphicsTextItem("🔢 Блок-схема: Цикл із лічильником (for in range)")
         title.setDefaultTextColor(QColor("#004085"))
@@ -2599,13 +2774,28 @@ class AdaptiveAnimationWidget(QWidget):
             start_str, end_str, step_str = "0", "10", "1"
 
         try:
-            step_val = eval(step_str, {}, variables)
-            end_val = eval(end_str, {}, variables)
+            step_val = self._safe_eval(step_str, variables, default=1)
+            end_val = self._safe_eval(end_str, variables, default=10)
+            if not isinstance(step_val, (int, float)):
+                step_val = 1
+            if not isinstance(end_val, (int, float)):
+                end_val = 10
         except Exception:
             step_val = 1
             end_val = 10
 
-        if step_val > 0:
+        last_line = meta_info.get("last_executed_line", -1) if meta_info else -1
+        is_finished = meta_info.get("is_finished", False) if meta_info else False
+        body_lines = loop_info.get("body_lines", []) if loop_info else []
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_active_iter = False
+            comp_sym = "<" if step_val > 0 else ">"
+        elif last_line in body_lines:
+            is_active_iter = True
+            comp_sym = "<" if step_val > 0 else ">"
+        elif step_val > 0:
             is_active_iter = (var_name in variables and var_val < end_val)
             comp_sym = "<"
         else:
@@ -2632,8 +2822,11 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 2. Ромб перевірки лічильника
         d_cy = y + b1_h + 30 + 35
-        d_w, d_h = 170, 70
-        self._draw_diamond(cx, d_cy, d_w, d_h, f"{var_name} {comp_sym} {end_str} ?",
+        d_text = f"{var_name} {comp_sym} {end_str} ?"
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        d_w = max(170, fm.horizontalAdvance(d_text) + 48)
+        d_h = 70
+        self._draw_diamond(cx, d_cy, d_w, d_h, d_text,
                            bg_color="#FEFCBF" if is_active_iter else "#FFFFFF",
                            border_color="#B7791F" if is_active_iter else "#CBD5E0")
 
@@ -2641,31 +2834,51 @@ class AdaptiveAnimationWidget(QWidget):
         lbl_yes = QGraphicsTextItem("Так (True)")
         lbl_yes.setDefaultTextColor(QColor("#276749"))
         lbl_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 4)
+        lbl_yes.setPos(cx + 6, d_cy + d_h / 2 + 6)
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): червоний
-        lbl_no = QGraphicsTextItem("Ні (False)")
+        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        para_w, para_h = 160, 42
+        exit_x = cx + d_w / 2 + 90
+        para_x = exit_x - para_w / 2
+        para_y = d_cy + 30
+        exit_pen_w = 2.5 if not is_active_iter else 1.8
+
+        l_no_h = self.scene.addLine(cx + d_w / 2, d_cy, exit_x, d_cy, QPen(QColor("#C53030"), exit_pen_w))
+        self.static_items.append(l_no_h)
+
+        self._draw_arrow(exit_x, d_cy, exit_x, para_y, color="#C53030", width=exit_pen_w)
+
+        lbl_no = QGraphicsTextItem("ні")
         lbl_no.setDefaultTextColor(QColor("#C53030"))
         lbl_no.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_no.setPos(cx + d_w / 2 + 8, d_cy - 24)
+        lbl_no_x = (cx + d_w / 2 + exit_x) / 2 - lbl_no.boundingRect().width() / 2
+        lbl_no_y = d_cy - lbl_no.boundingRect().height() - 5
+        lbl_no.setPos(lbl_no_x, lbl_no_y)
         self.scene.addItem(lbl_no)
         self.static_items.append(lbl_no)
 
-        # Гілка False (Вихід) - ЧЕРВОНА
-        exit_x = cx + d_w / 2 + 110
-        self._draw_arrow(cx + d_w / 2, d_cy, exit_x, d_cy, color="#C53030", width=2.5 if not is_active_iter else 2)
-        self._draw_arrow(exit_x, d_cy, exit_x, d_cy + 25, color="#C53030", width=2.5 if not is_active_iter else 2)
-        self._draw_parallelogram(exit_x - 70, d_cy + 25, 150, 40, "Завершення range",
+        # Паралелограм завершення range
+        self._draw_parallelogram(para_x, para_y, para_w, para_h, "Завершення range",
                                 bg_color="#FED7D7" if not is_active_iter and var_name in variables else "#EDF2F7",
                                 border_color="#C53030" if not is_active_iter and var_name in variables else "#718096")
 
+        if not is_active_iter and var_name in variables:
+            exit_tag = QGraphicsTextItem("✓ ЗАВЕРШЕНО")
+            exit_tag.setDefaultTextColor(QColor("#C53030"))
+            exit_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            exit_tag.setPos(exit_x - exit_tag.boundingRect().width() / 2, para_y + para_h + 6)
+            self.scene.addItem(exit_tag)
+            self.static_items.append(exit_tag)
+
         # 3. Виконання дій тіла циклу - ЗЕЛЕНА стрілка
         body_y = d_cy + d_h / 2 + 35
-        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y, color="#2F855A", width=2.5 if is_active_iter else 1.5)
+        self._draw_arrow(cx, d_cy + d_h / 2, cx, body_y,
+                         color="#2F855A" if is_active_iter else "#CBD5E0",
+                         width=2.5 if is_active_iter else 1.4)
 
-        b3_w, b3_h = 220, 40
+        b3_w, b3_h = 220, 42
         b3_x = cx - b3_w / 2
         rect3 = QGraphicsRectItem(b3_x, body_y, b3_w, b3_h)
         rect3.setBrush(QBrush(QColor("#C6F6D5" if is_active_iter else "#F7FAFC")))
@@ -2676,7 +2889,7 @@ class AdaptiveAnimationWidget(QWidget):
         t3 = QGraphicsTextItem(f"Тіло: {var_name} = {var_val}")
         t3.setDefaultTextColor(QColor("#22543D" if is_active_iter else "#1A202C"))
         t3.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        t3.setPos(b3_x + 18, body_y + 8)
+        t3.setPos(b3_x + (b3_w - t3.boundingRect().width()) / 2, body_y + 9)
         self.scene.addItem(t3)
         self.static_items.append(t3)
 
@@ -2684,15 +2897,17 @@ class AdaptiveAnimationWidget(QWidget):
             tag3 = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
             tag3.setDefaultTextColor(QColor("#276749"))
             tag3.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            tag3.setPos(b3_x + b3_w + 8, body_y + 10)
+            tag3.setPos(b3_x + b3_w + 8, body_y + 11)
             self.scene.addItem(tag3)
             self.static_items.append(tag3)
 
-        self._draw_arrow(cx, body_y + b3_h, cx, body_y + b3_h + 25)
+        # 4. Приріст лічильника (var += step) або фінішний стан
+        b4_y = body_y + b3_h + 26
+        self._draw_arrow(cx, body_y + b3_h, cx, b4_y,
+                         color="#2F855A" if is_active_iter else "#CBD5E0",
+                         width=2 if is_active_iter else 1.4)
 
-        # 4. Приріст лічильника (var += step)
-        b4_y = body_y + b3_h + 25
-        b4_w, b4_h = 220, 42
+        b4_w, b4_h = 240, 42
         b4_x = cx - b4_w / 2
         rect4 = QGraphicsRectItem(b4_x, b4_y, b4_w, b4_h)
         rect4.setBrush(QBrush(QColor("#C6F6D5" if is_active_iter else "#F7FAFC")))
@@ -2700,25 +2915,52 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(rect4)
         self.static_items.append(rect4)
 
-        t4 = QGraphicsTextItem(f"Приріст: {var_name} += {step_str}")
-        t4.setDefaultTextColor(QColor("#22543D" if is_active_iter else "#1A202C"))
+        if is_active_iter:
+            b4_text = f"Приріст: {var_name} += {step_str}"
+        else:
+            b4_text = f"Фініш: {var_name} = {var_val} (завершено)"
+
+        t4 = QGraphicsTextItem(b4_text)
+        t4.setDefaultTextColor(QColor("#22543D" if is_active_iter else "#4A5568"))
         t4.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-        t4.setPos(b4_x + 16, b4_y + 9)
+        t4.setPos(b4_x + (b4_w - t4.boundingRect().width()) / 2, b4_y + 9)
         self.scene.addItem(t4)
         self.static_items.append(t4)
 
-        # 5. Зворотна дуга зліва напряму ДО РОМБА (cx - d_w / 2, d_cy)
-        loop_left_x = cx - 160
-        pen_loop = QPen(QColor("#000000"), 2)
-        l_lp1 = self.scene.addLine(cx, b4_y + b4_h, cx, b4_y + b4_h + 18, pen_loop)
-        l_lp2 = self.scene.addLine(cx, b4_y + b4_h + 18, loop_left_x, b4_y + b4_h + 18, pen_loop)
-        l_lp3 = self.scene.addLine(loop_left_x, b4_y + b4_h + 18, loop_left_x, d_cy, pen_loop)
-        self.static_items.extend([l_lp1, l_lp2, l_lp3])
+        # 5. Акуратна зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
+        # БЕЗ виходу під блок b4, що усуває будь-які недомальовані хвости в зоні фінішного стану
+        loop_left_x = cx - 170
+        pen_loop = QPen(QColor("#2B6CB0" if is_active_iter else "#CBD5E0"), 2 if is_active_iter else 1.2)
+        loop_color = "#2B6CB0" if is_active_iter else "#CBD5E0"
 
-        # Стрілочка від лівої лінії з'єднується напряму з ромбом у точці (cx - d_w / 2, d_cy)
-        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color="#000000", width=2)
+        l_lp1 = self.scene.addLine(b4_x, b4_y + b4_h / 2, loop_left_x, b4_y + b4_h / 2, pen_loop)
+        l_lp2 = self.scene.addLine(loop_left_x, b4_y + b4_h / 2, loop_left_x, d_cy, pen_loop)
+        self.static_items.extend([l_lp1, l_lp2])
 
-        return b4_y + b4_h + 40
+        # Стрілочка до лівого кута ромба
+        self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy,
+                         color=loop_color, width=2 if is_active_iter else 1.2)
+
+        # 6. Зона пояснення / фінішного стану під блоком (чиста, без сторонніх ліній чи кутів)
+        if not is_active_iter and var_name in variables:
+            info_w, info_h = 280, 28
+            info_x = cx - info_w / 2
+            info_y = b4_y + b4_h + 14
+            r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
+            r_info.setBrush(QBrush(QColor("#FEFCBF")))
+            r_info.setPen(QPen(QColor("#B7791F"), 1.2))
+            self.scene.addItem(r_info)
+            self.static_items.append(r_info)
+
+            t_info = QGraphicsTextItem(f"ℹ️ Умова {var_name} {comp_sym} {end_str} є False ➔ перехід до завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            self.scene.addItem(t_info)
+            self.static_items.append(t_info)
+            return info_y + info_h + 30
+        else:
+            return b4_y + b4_h + 35
 
     def _draw_nested_conditional_flowchart(self, cond_chain: list, variables: dict, cx: int, y: int):
         """Блок-схема 6: Вкладені умовні розгалуження (Nested If / Multilevel Elif)."""
@@ -2739,14 +2981,14 @@ class AdaptiveAnimationWidget(QWidget):
 
         # Оцінка умов в реальному часі на основі змінних!
         try:
-            outer_val = bool(eval(outer_test, {}, variables))
+            outer_val = bool(self._safe_eval(outer_test, variables, default=True))
         except Exception:
             outer_val = True
 
         inner_val = None
         if outer_val:
             try:
-                inner_val = bool(eval(inner_test, {}, variables))
+                inner_val = bool(self._safe_eval(inner_test, variables, default=True))
             except Exception:
                 inner_val = True
 
@@ -2848,16 +3090,19 @@ class AdaptiveAnimationWidget(QWidget):
             self.scene.addItem(tag1)
             self.static_items.append(tag1)
 
-        # Вкладений False / else (праворуч від вкладеного ромба) - ЧЕРВОНИЙ
+        # Вкладений False / else (праворуч від вкладеного ромба) - ламана лінія (горизонтально без стрілки, вниз зі стрілкою)
         in_false_x = outer_true_x + d2_w / 2 + 80
-        # Стрілка Ні (False) для вкладеного ромба - завжди червона
-        self._draw_arrow(outer_true_x + d2_w / 2, d2_cy, in_false_x, d2_cy, color="#C53030", width=2.5 if active_block == "in_false" else 2)
-        self._draw_arrow(in_false_x, d2_cy, in_false_x, in_true_y, color="#C53030", width=2.5 if active_block == "in_false" else 2)
+        in_f_pen_w = 2.5 if active_block == "in_false" else 2
+        l_in_f_h = self.scene.addLine(outer_true_x + d2_w / 2, d2_cy, in_false_x, d2_cy, QPen(QColor("#C53030"), in_f_pen_w))
+        self.static_items.append(l_in_f_h)
+        self._draw_arrow(in_false_x, d2_cy, in_false_x, in_true_y, color="#C53030", width=in_f_pen_w)
 
-        lbl_if = QGraphicsTextItem("Ні (False)")
+        lbl_if = QGraphicsTextItem("ні")
         lbl_if.setDefaultTextColor(QColor("#C53030"))
         lbl_if.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_if.setPos((outer_true_x + d2_w / 2 + in_false_x) / 2 - 20, d2_cy - 20)
+        lbl_if_x = (outer_true_x + d2_w / 2 + in_false_x) / 2 - lbl_if.boundingRect().width() / 2
+        lbl_if_y = d2_cy - lbl_if.boundingRect().height() - 5
+        lbl_if.setPos(lbl_if_x, lbl_if_y)
         self.scene.addItem(lbl_if)
         self.static_items.append(lbl_if)
 
@@ -2884,19 +3129,22 @@ class AdaptiveAnimationWidget(QWidget):
             self.scene.addItem(tag2)
             self.static_items.append(tag2)
 
-        # 4. Гілка Зовнішній False (праворуч від зовнішнього ромба) - ЧЕРВОНА
+        # 4. Гілка Зовнішній False (праворуч від зовнішнього ромба) - ламана лінія (горизонтально без стрілки, вниз зі стрілкою)
         outer_false_x = cx + d1_w / 2 + 130
-        # Стрілка Ні (False) для зовнішнього ромба - завжди червона
-        self._draw_arrow(cx + d1_w / 2, d1_cy, outer_false_x, d1_cy, color="#C53030", width=2.5 if active_block == "out_false" else 2)
+        out_f_pen_w = 2.5 if active_block == "out_false" else 2
+        l_out_f_h = self.scene.addLine(cx + d1_w / 2, d1_cy, outer_false_x, d1_cy, QPen(QColor("#C53030"), out_f_pen_w))
+        self.static_items.append(l_out_f_h)
 
-        lbl_of = QGraphicsTextItem("Ні (False)")
+        self._draw_arrow(outer_false_x, d1_cy, outer_false_x, in_true_y, color="#C53030", width=out_f_pen_w)
+
+        lbl_of = QGraphicsTextItem("ні")
         lbl_of.setDefaultTextColor(QColor("#C53030"))
         lbl_of.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_of.setPos((cx + d1_w / 2 + outer_false_x) / 2 - 25, d1_cy - 20)
+        lbl_of_x = (cx + d1_w / 2 + outer_false_x) / 2 - lbl_of.boundingRect().width() / 2
+        lbl_of_y = d1_cy - lbl_of.boundingRect().height() - 5
+        lbl_of.setPos(lbl_of_x, lbl_of_y)
         self.scene.addItem(lbl_of)
         self.static_items.append(lbl_of)
-
-        self._draw_arrow(outer_false_x, d1_cy, outer_false_x, in_true_y, color="#C53030", width=2.5 if active_block == "out_false" else 2)
 
         rect_out_f = QGraphicsRectItem(outer_false_x - b_in_t_w / 2, in_true_y, b_in_t_w, b_in_t_h)
         rect_out_f.setBrush(QBrush(QColor("#C6F6D5" if active_block == "out_false" else "#F7FAFC")))
@@ -2996,13 +3244,13 @@ class AdaptiveAnimationWidget(QWidget):
 
             # Точне розрізнення 4 типів циклів:
             if loop_info.get("type") == "while" and (loop_info.get("is_while_true") or loop_info.get("has_break") or loop_info.get("has_continue")):
-                self._draw_while_true_break_continue_flowchart(loop_info, variables, cx, y)
+                self._draw_while_true_break_continue_flowchart(loop_info, variables, cx, y, meta_info)
             elif loop_info.get("type") == "while":
-                self._draw_while_loop_flowchart(loop_info, variables, cx, y)
+                self._draw_while_loop_flowchart(loop_info, variables, cx, y, meta_info)
             elif loop_info.get("type") == "for" and loop_info.get("is_range"):
-                self._draw_for_range_flowchart(loop_info, variables, cx, y)
+                self._draw_for_range_flowchart(loop_info, variables, cx, y, meta_info)
             else:
-                self._draw_loop_flowchart(loop_info, variables, cx, y)
+                self._draw_loop_flowchart(loop_info, variables, cx, y, meta_info)
 
         elif has_conditionals:
             cond_chains = meta_info.get("conditionals", [])
@@ -3060,6 +3308,12 @@ class AdaptiveAnimationWidget(QWidget):
 
                 prev_center = (vx + var_w / 2, y + var_h)
                 y += var_h + spacing
+
+        # Автопідстроювання сцени під всі згенеровані елементи без зрізання
+        rect_items = self.scene.itemsBoundingRect()
+        if not rect_items.isNull():
+            self.scene.setSceneRect(rect_items.adjusted(-50, -40, 70, 50))
+            self.view.ensureVisible(rect_items, 30, 30)
 
 class OutputTextEdit(QPlainTextEdit):
     input_submitted = pyqtSignal(str)
@@ -3593,16 +3847,20 @@ class PyCharmWelcomeWindow(QWidget):
 
                 if data["create_venv"]:
                     venv_dir = os.path.join(project_dir, "venv")
-                    scripts_dir = os.path.join(venv_dir, "Scripts" if sys.platform == "win32" else "bin")
-                    lib_dir = os.path.join(venv_dir, "Lib", "site-packages") if sys.platform == "win32" else os.path.join(venv_dir, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
-                    
-                    os.makedirs(scripts_dir, exist_ok=True)
-                    os.makedirs(lib_dir, exist_ok=True)
-
-                    pyvenv_cfg = os.path.join(venv_dir, "pyvenv.cfg")
-                    if not os.path.exists(pyvenv_cfg):
-                        with open(pyvenv_cfg, "w", encoding="utf-8") as f:
-                            f.write(f"home = {os.path.dirname(sys.executable)}\ninclude-system-site-packages = false\nversion = 3.10\n")
+                    try:
+                        venv.create(venv_dir, with_pip=True)
+                    except Exception:
+                        try:
+                            venv.create(venv_dir, with_pip=False)
+                        except Exception:
+                            scripts_dir = os.path.join(venv_dir, "Scripts" if sys.platform == "win32" else "bin")
+                            lib_dir = os.path.join(venv_dir, "Lib", "site-packages") if sys.platform == "win32" else os.path.join(venv_dir, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
+                            os.makedirs(scripts_dir, exist_ok=True)
+                            os.makedirs(lib_dir, exist_ok=True)
+                            pyvenv_cfg = os.path.join(venv_dir, "pyvenv.cfg")
+                            if not os.path.exists(pyvenv_cfg):
+                                with open(pyvenv_cfg, "w", encoding="utf-8") as f:
+                                    f.write(f"home = {os.path.dirname(sys.executable)}\ninclude-system-site-packages = false\nversion = 3.10\n")
 
                 # Створення чистого main.py БЕЗ будь-якого коду
                 if data["create_main"]:
@@ -3625,6 +3883,35 @@ class PyCharmWelcomeWindow(QWidget):
 
 
 # --- Головне вікно додатку ---
+class PipInstallWorker(QThread):
+    output_signal = pyqtSignal(str)
+    finished_signal = pyqtSignal(bool, str)
+
+    def __init__(self, venv_python: str, lib_name: str, parent=None):
+        super().__init__(parent)
+        self.venv_python = venv_python
+        self.lib_name = lib_name
+
+    def run(self):
+        try:
+            proc = subprocess.Popen(
+                [self.venv_python, "-m", "pip", "install", self.lib_name],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True
+            )
+            stdout, stderr = proc.communicate()
+            if proc.returncode == 0:
+                self.output_signal.emit(f"\n✅ Бібліотеку '{self.lib_name}' успішно встановлено!\n\n")
+                self.finished_signal.emit(True, self.lib_name)
+            else:
+                self.output_signal.emit(f"\n❌ Помилка встановлення '{self.lib_name}':\n{stderr}\n")
+                self.finished_signal.emit(False, self.lib_name)
+        except Exception as e:
+            self.output_signal.emit(f"\n❌ Помилка: {str(e)}\n")
+            self.finished_signal.emit(False, self.lib_name)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, initial_project_path=None):
         super().__init__()
@@ -3675,8 +3962,12 @@ class MainWindow(QMainWindow):
         self.run_button = QPushButton("▶")
         self.pause_button = QPushButton("⏸")
         self.resume_button = QPushButton("⏯")
+        self.stop_button = QPushButton("⏹")
         self.pause_button.setEnabled(False)
         self.resume_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+        self.runner = None
+        self.pip_worker = None
 
         # Панель інструментів (з випадаючим списком файлів .py як у PyCharm)
         toolbar = QToolBar("Головна панель")
@@ -3706,6 +3997,7 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.run_button)
         toolbar.addWidget(self.pause_button)
         toolbar.addWidget(self.resume_button)
+        toolbar.addWidget(self.stop_button)
         toolbar.addSeparator()
         self.addToolBar(toolbar)
 
@@ -3735,6 +4027,7 @@ class MainWindow(QMainWindow):
         self.run_button.clicked.connect(self.run_code)
         self.pause_button.clicked.connect(self.pause_code)
         self.resume_button.clicked.connect(self.resume_code)
+        self.stop_button.clicked.connect(self.stop_code)
 
         self.apply_mdpu_theme()
 
@@ -4043,10 +4336,16 @@ class MainWindow(QMainWindow):
                 os.makedirs(project_dir, exist_ok=True)
                 if data["create_venv"]:
                     venv_dir = os.path.join(project_dir, "venv")
-                    scripts_dir = os.path.join(venv_dir, "Scripts" if sys.platform == "win32" else "bin")
-                    lib_dir = os.path.join(venv_dir, "Lib", "site-packages") if sys.platform == "win32" else os.path.join(venv_dir, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
-                    os.makedirs(scripts_dir, exist_ok=True)
-                    os.makedirs(lib_dir, exist_ok=True)
+                    try:
+                        venv.create(venv_dir, with_pip=True)
+                    except Exception:
+                        try:
+                            venv.create(venv_dir, with_pip=False)
+                        except Exception:
+                            scripts_dir = os.path.join(venv_dir, "Scripts" if sys.platform == "win32" else "bin")
+                            lib_dir = os.path.join(venv_dir, "Lib", "site-packages") if sys.platform == "win32" else os.path.join(venv_dir, "lib", f"python{sys.version_info.major}.{sys.version_info.minor}", "site-packages")
+                            os.makedirs(scripts_dir, exist_ok=True)
+                            os.makedirs(lib_dir, exist_ok=True)
                 if data["create_main"]:
                     main_file_path = os.path.join(project_dir, "main.py")
                     if not os.path.exists(main_file_path):
@@ -4137,7 +4436,6 @@ class MainWindow(QMainWindow):
     def new_tab(self, content="", filepath=None):
         editor = CodeEditor()
         editor.setFont(QFont("Consolas", 11))
-        PythonHighlighter(editor.document())
         editor.setStyleSheet("background-color: #2b2b2b; color: #f0f0f0;")
         editor.textChanged.connect(self.mark_tab_as_modified)
         index = self.tab_widget.addTab(editor, "Новий файл")
@@ -4261,6 +4559,12 @@ class MainWindow(QMainWindow):
         editor = self.current_editor()
         if not editor:
             return
+
+        # Безпечна зупинка попереднього потоку виконання перед новим запуском
+        if hasattr(self, "runner") and self.runner is not None and self.runner.isRunning():
+            self.runner.stop()
+            self.runner.wait(1000)
+
         code = editor.toPlainText()
         self.output.clear()
         self.output.stop_input_session()
@@ -4268,6 +4572,7 @@ class MainWindow(QMainWindow):
         self.run_button.setEnabled(False)
         self.pause_button.setEnabled(True)
         self.resume_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
 
         self.runner = CodeRunner(code, project_dir=self.project_path, step_delay=0.45)
         self.runner.output_signal.connect(self.output.append_output)
@@ -4299,34 +4604,35 @@ class MainWindow(QMainWindow):
             if os.path.exists(custom_python):
                 venv_python = custom_python
 
-        def run_pip():
-            try:
-                proc = subprocess.Popen(
-                    [venv_python, "-m", "pip", "install", lib_name],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True
-                )
-                stdout, stderr = proc.communicate()
-                if proc.returncode == 0:
-                    self.output.append_output(f"✅ Бібліотеку '{lib_name}' успішно встановлено!\n\n")
-                else:
-                    self.output.append_output(f"❌ Помилка встановлення '{lib_name}':\n{stderr}\n")
-            except Exception as e:
-                self.output.append_output(f"❌ Помилка: {str(e)}\n")
-
-        thread = threading.Thread(target=run_pip)
-        thread.daemon = True
-        thread.start()
+        self.pip_worker = PipInstallWorker(venv_python, lib_name, self)
+        self.pip_worker.output_signal.connect(self.output.append_output)
+        self.pip_worker.start()
 
     def handle_direct_user_input(self, user_val: str):
         if hasattr(self, "runner") and self.runner.isRunning():
             self.runner.provide_input(user_val)
 
+    def stop_code(self):
+        """Безпечна зупинка виконання скрипту користувачем."""
+        if hasattr(self, "runner") and self.runner is not None and self.runner.isRunning():
+            self.runner.stop()
+            self.runner.wait(1000)
+        self.run_finished()
+
+    def closeEvent(self, event):
+        """Коректне очищення потоків при закритті вікна IDE."""
+        if hasattr(self, "runner") and self.runner is not None and self.runner.isRunning():
+            self.runner.stop()
+            self.runner.wait(1000)
+        if hasattr(self, "pip_worker") and self.pip_worker is not None and self.pip_worker.isRunning():
+            self.pip_worker.wait(1000)
+        event.accept()
+
     def run_finished(self):
         self.run_button.setEnabled(True)
         self.pause_button.setEnabled(False)
         self.resume_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
         self.progress_bar.setVisible(False)
         self.progress_bar.setValue(0)
         self.output.stop_input_session()
