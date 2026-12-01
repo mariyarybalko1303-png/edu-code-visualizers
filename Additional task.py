@@ -32,6 +32,7 @@ from PyQt6.QtWidgets import (
     QListWidget, QListWidgetItem, QMenu, QRadioButton, QButtonGroup, QToolButton, QMenuBar
 )
 from PyQt6.QtGui import (
+    QTextBlockFormat,
     QAction, QFont, QFontMetrics, QColor, QPainter, QPainterPath, QPolygonF, QTextCursor, QTextCharFormat, QSyntaxHighlighter,
     QPixmap, QPen, QBrush, QPalette,
     QFileSystemModel, QWheelEvent, QKeyEvent, QIcon, QKeySequence, QDesktopServices, QTextDocument, QCursor
@@ -68,43 +69,205 @@ try:
 except ImportError:
     jedi = None
 
+# --- Підсвічування синтаксису Python у стилі сучасної темної теми PyCharm ---
 class PythonHighlighter(QSyntaxHighlighter):
+    STATE_NORMAL = 0
+    STATE_TRIPLE_DOUBLE = 1
+    STATE_TRIPLE_SINGLE = 2
+
     def __init__(self, document):
         super().__init__(document)
         self.rules = []
 
-        keyword_format = QTextCharFormat()
-        keyword_format.setForeground(QColor("#CC7832"))
-        keyword_format.setFontWeight(QFont.Weight.Bold)
+        # Семантична палітра сучасної темної теми PyCharm:
+        # 1. Ключові слова керування потоком та визначеннями (#cf8e6d)
+        self.fmt_keyword = QTextCharFormat()
+        self.fmt_keyword.setForeground(QColor("#cf8e6d"))
+        self.fmt_keyword.setFontWeight(QFont.Weight.Bold)
+
+        # 2. Константи True, False, None (#cf8e6d)
+        self.fmt_constant = QTextCharFormat()
+        self.fmt_constant.setForeground(QColor("#cf8e6d"))
+        self.fmt_constant.setFontWeight(QFont.Weight.Bold)
+
+        # 3. self, cls (#c77dbb)
+        self.fmt_self_cls = QTextCharFormat()
+        self.fmt_self_cls.setForeground(QColor("#c77dbb"))
+        self.fmt_self_cls.setFontWeight(QFont.Weight.Bold)
+
+        # 4. Імена функцій / методів при визначенні (#56a8f5 bold)
+        self.fmt_func_def = QTextCharFormat()
+        self.fmt_func_def.setForeground(QColor("#56a8f5"))
+        self.fmt_func_def.setFontWeight(QFont.Weight.Bold)
+
+        # 5. Імена функцій / методів при виклику (#56a8f5)
+        self.fmt_func_call = QTextCharFormat()
+        self.fmt_func_call.setForeground(QColor("#56a8f5"))
+
+        # 6. Імена класів при визначенні (#56a8f5 bold)
+        self.fmt_class_def = QTextCharFormat()
+        self.fmt_class_def.setForeground(QColor("#56a8f5"))
+        self.fmt_class_def.setFontWeight(QFont.Weight.Bold)
+
+        # 7. Іменовані аргументи / параметри (endpoint=, group=, filters=, message:) (#c77dbb)
+        self.fmt_kwarg = QTextCharFormat()
+        self.fmt_kwarg.setForeground(QColor("#c77dbb"))
+
+        # 8. Декоратори (@app.route) (#b3ae60)
+        self.fmt_decorator = QTextCharFormat()
+        self.fmt_decorator.setForeground(QColor("#b3ae60"))
+
+        # 9. Числа (цілі, дробові, 0x, 0b) (#2aacb8)
+        self.fmt_number = QTextCharFormat()
+        self.fmt_number.setForeground(QColor("#2aacb8"))
+
+        # 10. Рядкові літерали ("...", '...') (#6aab73)
+        self.fmt_string = QTextCharFormat()
+        self.fmt_string.setForeground(QColor("#6aab73"))
+
+        # 11. Підстановки / форматувальники всередині рядків (%s, {...}, \n) (#2aacb8)
+        self.fmt_placeholder = QTextCharFormat()
+        self.fmt_placeholder.setForeground(QColor("#2aacb8"))
+
+        # 12. Коментарі (# ...) (#7a7e85 курсивом)
+        self.fmt_comment = QTextCharFormat()
+        self.fmt_comment.setForeground(QColor("#7a7e85"))
+        self.fmt_comment.setFontItalic(True)
+
+        # 13. Розділювачі та оператори (#bcbec4)
+        self.fmt_delimiter = QTextCharFormat()
+        self.fmt_delimiter.setForeground(QColor("#bcbec4"))
+
         keywords = [
-            "def", "class", "import", "from", "as", "if", "elif", "else", "while",
-            "for", "try", "except", "finally", "return", "pass", "raise", "in",
-            "not", "and", "or", "is", "with", "lambda", "yield",
-            "True", "False", "None"
+            "def", "class", "if", "elif", "else", "try", "except", "finally", "return",
+            "for", "while", "with", "as", "from", "import", "pass", "raise", "break",
+            "continue", "in", "not", "and", "or", "is", "lambda", "yield",
+            "async", "await", "global", "nonlocal", "del", "assert"
         ]
+        self.keyword_set = set(keywords)
+
+        constants = ["True", "False", "None"]
+
+        # Побудова правил у порядку пріоритетів:
+        # Розділювачі
+        self.rules.append((QRegularExpression(r'[()\[\]{},;:]'), self.fmt_delimiter, 0))
+
+        # Числа (десяткові, дробові, 0x, 0b, 0o)
+        self.rules.append((QRegularExpression(r'\b(0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(\.\d+)?([eE][+-]?\d+)?)\b'), self.fmt_number, 0))
+
+        # self, cls
+        self.rules.append((QRegularExpression(r'\b(self|cls)\b'), self.fmt_self_cls, 0))
+
+        # Іменовані аргументи (endpoint=, group=, g=, filters=)
+        self.rules.append((QRegularExpression(r'\b([a-zA-Z_]\w*)\s*(?==[^=])'), self.fmt_kwarg, 1))
+        # Параметри після коми чи дужки перед двокрапкою (name: str або endpoint: 'admin')
+        self.rules.append((QRegularExpression(r'([(,]\s*)([a-zA-Z_]\w*)\s*(?=:)'), self.fmt_kwarg, 2))
+
+        # Виклики функцій / методів: func_name(...)
+        self.rules.append((QRegularExpression(r'\b([a-zA-Z_]\w*)\s*(?=\()'), self.fmt_func_call, 1))
+
+        # Оголошення функцій: def func_name(...)
+        self.rules.append((QRegularExpression(r'\bdef\s+([a-zA-Z_]\w*)'), self.fmt_func_def, 1))
+
+        # Оголошення класів: class ClassName(...)
+        self.rules.append((QRegularExpression(r'\bclass\s+([a-zA-Z_]\w*)'), self.fmt_class_def, 1))
+
+        # Декоратори (@app.route, @staticmethod)
+        self.rules.append((QRegularExpression(r'@[a-zA-Z_]\w*(\.[a-zA-Z_]\w*)*'), self.fmt_decorator, 0))
+
+        # Константи True, False, None
+        for c in constants:
+            self.rules.append((QRegularExpression(r'\b' + c + r'\b'), self.fmt_constant, 0))
+
+        # Ключові слова (мають пріоритет над викликами на випадок if (cond))
         for kw in keywords:
-            pattern = QRegularExpression(r'\b' + kw + r'\b')
-            self.rules.append((pattern, keyword_format))
+            self.rules.append((QRegularExpression(r'\b' + kw + r'\b'), self.fmt_keyword, 0))
 
-        comment_format = QTextCharFormat()
-        comment_format.setForeground(QColor("#6A9955"))
-        comment_pattern = QRegularExpression(r"#.*")
-        self.rules.append((comment_pattern, comment_format))
+        # Однорядкові рядкові літерали
+        self.single_str_rx = QRegularExpression(r'([brufBRUF]*(?:\"[^\"\n\\]*(?:\\.[^\"\n\\]*)*\"|\'[^\'\n\\]*(?:\\.[^\'\n\\]*)*\'))')
 
-        string_format = QTextCharFormat()
-        string_format.setForeground(QColor("#CE9178"))
-        self.rules.append((QRegularExpression(r'"[^"\n]*"'), string_format))
-        self.rules.append((QRegularExpression(r"'[^'\n]*'"), string_format))
+        # Підстановки та форматувальники (%s, {...}, \n) всередині рядків
+        self.placeholder_rx = QRegularExpression(r'(%[0-9]*\.?[0-9]*[sdifoxXegcr%]|(?<={)[a-zA-Z_0-9!:.+-]+(?=})|\\[nrtbfav0\'\"\\]|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4})')
+
+        # Багаторядкові рядкові літерали (docstrings)
+        self.triple_double_rx = QRegularExpression(r'"""')
+        self.triple_single_rx = QRegularExpression(r"'" * 3)
+
+        # Коментарі (# ...)
+        self.comment_rx = QRegularExpression(r'#[^\n]*')
 
     def highlightBlock(self, text):
-        for pattern, fmt in self.rules:
-            it = pattern.globalMatch(text)
+        # 1. Застосування базових семантичних правил
+        for regex, fmt, group_idx in self.rules:
+            it = regex.globalMatch(text)
             while it.hasNext():
                 match = it.next()
-                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+                if group_idx == 0:
+                    self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+                else:
+                    if group_idx <= match.lastCapturedIndex():
+                        # Якщо це виклик, але ім'я є ключовим словом (наприклад, if (...)), пропускаємо
+                        if group_idx == 1 and regex.pattern().endswith(r'(?=\()') and match.captured(1) in self.keyword_set:
+                            continue
+                        self.setFormat(match.capturedStart(group_idx), match.capturedLength(group_idx), fmt)
+
+        # 2. Однорядкові рядки
+        it_str = self.single_str_rx.globalMatch(text)
+        while it_str.hasNext():
+            m_str = it_str.next()
+            s_start = m_str.capturedStart()
+            s_len = m_str.capturedLength()
+            self.setFormat(s_start, s_len, self.fmt_string)
+
+            # Форматувальники (%s, {...}) та escape-послідовності всередині рядка
+            str_content = m_str.captured()
+            it_ph = self.placeholder_rx.globalMatch(str_content)
+            while it_ph.hasNext():
+                m_ph = it_ph.next()
+                self.setFormat(s_start + m_ph.capturedStart(), m_ph.capturedLength(), self.fmt_placeholder)
+
+        # 3. Багаторядкові рядки (docstrings)
+        self.setCurrentBlockState(self.STATE_NORMAL)
+        self._highlight_multiline_strings(text, self.triple_double_rx, self.STATE_TRIPLE_DOUBLE)
+        if self.currentBlockState() == self.STATE_NORMAL:
+            self._highlight_multiline_strings(text, self.triple_single_rx, self.STATE_TRIPLE_SINGLE)
+
+        # 4. Коментарі (# ...) - мають найвищий пріоритет для коду на тому ж рядку
+        it_com = self.comment_rx.globalMatch(text)
+        while it_com.hasNext():
+            m_com = it_com.next()
+            if self.currentBlockState() == self.STATE_NORMAL:
+                self.setFormat(m_com.capturedStart(), m_com.capturedLength(), self.fmt_comment)
+
+    def _highlight_multiline_strings(self, text, rx, state_val):
+        start_index = 0
+        if self.previousBlockState() == state_val:
+            m = rx.match(text)
+            if not m.hasMatch():
+                self.setCurrentBlockState(state_val)
+                self.setFormat(0, len(text), self.fmt_string)
+                return
+            else:
+                length = m.capturedStart() + m.capturedLength()
+                self.setFormat(0, length, self.fmt_string)
+                start_index = length
+
+        it = rx.globalMatch(text, start_index)
+        while it.hasNext():
+            m_start = it.next()
+            s_pos = m_start.capturedStart()
+            m_end = rx.match(text, s_pos + m_start.capturedLength())
+            if m_end.hasMatch():
+                length = m_end.capturedStart() + m_end.capturedLength() - s_pos
+                self.setFormat(s_pos, length, self.fmt_string)
+                it = rx.globalMatch(text, m_end.capturedStart() + m_end.capturedLength())
+            else:
+                self.setCurrentBlockState(state_val)
+                self.setFormat(s_pos, len(text) - s_pos, self.fmt_string)
+                break
 
 
-# --- Область номерів рядків та точок зупинки ---
+# --- Область номерів рядків та точок зупинки (Line Number Area) ---
 class LineNumberArea(QWidget):
     def __init__(self, editor):
         super().__init__(editor)
@@ -116,11 +279,11 @@ class LineNumberArea(QWidget):
     def paintEvent(self, event):
         self.code_editor.lineNumberAreaPaintEvent(event)
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.code_editor.handle_line_number_click(event.pos().y())
+        super().mousePressEvent(event)
 
-# --- Головний редактор коду ---
-
-import os
-import json
 
 # --- Управління останніми проєктами (JSON у домашній директорії) ---
 RECENT_PROJECTS_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_recent_projects.json")
@@ -441,19 +604,74 @@ class EmptyEditorPlaceholder(QWidget):
         else:
             super().contextMenuEvent(event)
 
+
+def create_code_editor_font():
+    """Створює м'який моноширинний шрифт JetBrains Mono / Fira Code / Cascadia Code / Consolas 11pt."""
+    font = QFont("JetBrains Mono", 11)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    try:
+        font.setFamilies(["JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", "Courier New", "monospace"])
+    except Exception:
+        pass
+    font.setWeight(QFont.Weight.Normal)
+    try:
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    except Exception:
+        pass
+    return font
+
 # --- Головний редактор коду з розширеними функціями IDE ---
+
+def create_code_editor_font():
+    """Створює м'який моноширинний шрифт JetBrains Mono / Fira Code / Cascadia Code / Consolas 11pt."""
+    font = QFont("JetBrains Mono", 11)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    try:
+        font.setFamilies(["JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", "Courier New", "monospace"])
+    except Exception:
+        pass
+    font.setWeight(QFont.Weight.Normal)
+    try:
+        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    except Exception:
+        pass
+    return font
+
+# --- Головний редактор коду з розширеними функціями IDE та темною темою PyCharm ---
 class CodeEditor(QPlainTextEdit):
     breakpointToggled = pyqtSignal(int)
 
     def __init__(self):
         super().__init__()
         self.main_window = None
-        self.setStyleSheet("background-color: #2b2b2b; color: #eeeeee; font: 11pt Consolas;")
+
+        # 1. М'який моноширинний шрифт (JetBrains Mono / Fira Code / Cascadia Code / Consolas) 11pt
+        font = create_code_editor_font()
+        self.setFont(font)
+
+        # 2. Комфортний міжрядковий інтервал (135% ProportionalHeight) та внутрішній відступ документа
+        self.apply_editor_typography()
+
+        # 3. Глибокий графітовий фон редактора (#1e1f22) та чистий світло-сірий текст (#bcbec4)
+        self.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                selection-background-color: #214283;
+                selection-color: #ffffff;
+                border: none;
+                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+                font-size: 11pt;
+            }
+        """)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * 4)
         self.line_number_area = LineNumberArea(self)
+        self.line_number_area.setFont(font)
 
         self.breakpoint_lines = set()
-        self.highlight_current_line_color = QColor("#3c3f41")
+        self.highlight_current_line_color = QColor("#2b2d30")
         self.ghost_text = ""
         self.ghost_active = False
         self.next_line_suggestions = {
@@ -480,12 +698,67 @@ class CodeEditor(QPlainTextEdit):
         self.setup_completer()
         self.setMouseTracking(True)
 
+    def apply_editor_typography(self):
+        """Задає комфортний міжрядковий інтервал (135% ProportionalHeight) та відступи документа."""
+        doc = self.document()
+        if not doc:
+            return
+        doc.setDefaultFont(self.font())
+        doc.setDocumentMargin(6)
+
+        cursor = QTextCursor(doc)
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        bf = cursor.blockFormat()
+        try:
+            bf.setLineHeight(135, int(QTextBlockFormat.LineHeightTypes.ProportionalHeight))
+        except Exception:
+            try:
+                bf.setLineHeight(135, 1)
+            except Exception:
+                pass
+        cursor.setBlockFormat(bf)
+        cursor.clearSelection()
+        cursor.endEditBlock()
+
+    def setPlainText(self, text):
+        super().setPlainText(text)
+        self.apply_editor_typography()
+
     def setup_completer(self):
         self.completer = QListView()
-        self.completer.setWindowFlags(Qt.WindowType.Popup)
+        self.completer.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.completer.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.completer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.completer.setEditTriggers(QListView.EditTrigger.NoEditTriggers)
         self.completer.setUniformItemSizes(True)
+        self.completer.setFont(self.font())
+        self.completer.setStyleSheet("""
+            QListView {
+                background-color: #2b2d30;
+                color: #dfdfdf;
+                border: 1px solid #393b40;
+                border-radius: 8px;
+                padding: 4px;
+                outline: none;
+                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
+                font-size: 10pt;
+            }
+            QListView::item {
+                border-radius: 6px;
+                padding: 5px 10px;
+                margin: 1px 2px;
+                color: #dfdfdf;
+            }
+            QListView::item:hover {
+                background-color: #3c3f41;
+            }
+            QListView::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+                font-weight: bold;
+            }
+        """)
         self.completer_model = QStringListModel()
         self.completer.setModel(self.completer_model)
         self.completer.clicked.connect(self.complete_text)
@@ -560,49 +833,58 @@ class CodeEditor(QPlainTextEdit):
     def toggle_comment(self):
         cursor = self.textCursor()
         cursor.beginEditBlock()
-        start = cursor.selectionStart()
-        end = cursor.selectionEnd()
-
-        cursor.setPosition(start)
-        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-        start_block = cursor.blockNumber()
-
-        cursor.setPosition(end)
-        if cursor.atBlockStart() and end > start:
-            cursor.movePosition(QTextCursor.MoveOperation.PreviousBlock)
-        end_block = cursor.blockNumber()
-
-        cursor.setPosition(start)
-        cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-
-        lines_to_toggle = []
-        all_commented = True
-        for b_idx in range(start_block, end_block + 1):
-            text = cursor.block().text()
-            stripped = text.lstrip()
-            if stripped:
-                if not stripped.startswith("#"):
-                    all_commented = False
-            lines_to_toggle.append(cursor.block())
-            cursor.movePosition(QTextCursor.MoveOperation.NextBlock)
-
-        for blk in lines_to_toggle:
-            c = QTextCursor(blk)
-            text = blk.text()
-            if all_commented:
-                # Remove comment
-                idx = text.find("#")
-                if idx != -1:
-                    c.setPosition(blk.position() + idx)
-                    chars_to_remove = 2 if text[idx:idx+2] == "# " else 1
-                    c.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, chars_to_remove)
-                    c.removeSelectedText()
+        if not cursor.hasSelection():
+            cursor.movePosition(QTextCursor.MoveOperation.StartOfLine)
+            line_text = cursor.block().text()
+            stripped = line_text.lstrip()
+            if stripped.startswith("#"):
+                indent = len(line_text) - len(stripped)
+                cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.MoveAnchor, indent)
+                if line_text[indent:indent+2] == "# ":
+                    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 2)
+                else:
+                    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 1)
+                cursor.removeSelectedText()
             else:
-                # Add comment
-                indent_len = len(text) - len(text.lstrip())
-                c.setPosition(blk.position() + indent_len)
-                c.insertText("# ")
+                indent = len(line_text) - len(stripped)
+                cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.MoveAnchor, indent)
+                cursor.insertText("# ")
+        else:
+            start_pos = cursor.selectionStart()
+            end_pos = cursor.selectionEnd()
+            cursor.setPosition(start_pos)
+            start_block = cursor.blockNumber()
+            cursor.setPosition(end_pos, QTextCursor.MoveMode.KeepAnchor)
+            end_block = cursor.blockNumber()
 
+            cursor.setPosition(start_pos)
+            all_commented = True
+            for b_idx in range(start_block, end_block + 1):
+                block = self.document().findBlockByNumber(b_idx)
+                b_text = block.text().strip()
+                if b_text and not b_text.startswith("#"):
+                    all_commented = False
+                    break
+
+            for b_idx in range(start_block, end_block + 1):
+                block = self.document().findBlockByNumber(b_idx)
+                cursor.setPosition(block.position())
+                line_str = block.text()
+                stripped = line_str.lstrip()
+                if all_commented:
+                    if stripped.startswith("#"):
+                        indent = len(line_str) - len(stripped)
+                        cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.MoveAnchor, indent)
+                        if line_str[indent:indent+2] == "# ":
+                            cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 2)
+                        else:
+                            cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 1)
+                        cursor.removeSelectedText()
+                else:
+                    if line_str.strip():
+                        indent = len(line_str) - len(stripped)
+                        cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.MoveAnchor, indent)
+                        cursor.insertText("# ")
         cursor.endEditBlock()
 
     def duplicate_line(self):
@@ -610,14 +892,12 @@ class CodeEditor(QPlainTextEdit):
         cursor.beginEditBlock()
         if cursor.hasSelection():
             sel = cursor.selectedText()
-            pos = cursor.selectionEnd()
-            cursor.setPosition(pos)
+            cursor.setPosition(cursor.selectionEnd())
             cursor.insertText(sel)
         else:
-            cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
-            line_text = cursor.selectedText()
-            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+            cursor.movePosition(QTextCursor.MoveOperation.StartOfLine)
+            line_text = cursor.block().text()
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfLine)
             cursor.insertText("\n" + line_text)
         cursor.endEditBlock()
 
@@ -634,7 +914,7 @@ class CodeEditor(QPlainTextEdit):
                 return
 
         # 2. Робота з Completer
-        if self.completer.isVisible():
+        if self.completer and self.completer.isVisible():
             if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Tab):
                 self.complete_text(self.completer.currentIndex())
                 event.accept()
@@ -651,7 +931,8 @@ class CodeEditor(QPlainTextEdit):
             cursor.insertText(self.ghost_text)
             self.ghost_text = ""
             self.ghost_active = False
-            self.completer.hide()
+            if self.completer:
+                self.completer.hide()
             return
 
         # 4. Автоматичне закриття парних дужок та лапок
@@ -703,7 +984,6 @@ class CodeEditor(QPlainTextEdit):
                         cursor.deletePreviousChar()
                         event.accept()
                         return
-            # Видалення 4 пробілів відступу
             cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock, QTextCursor.MoveMode.KeepAnchor)
             before_text = cursor.selectedText()
             cursor.setPosition(pos)
@@ -748,25 +1028,19 @@ class CodeEditor(QPlainTextEdit):
         if not cursor.selectedText().strip():
             cursor.insertText("pass")
 
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.ghost_active and self.ghost_text:
-            painter = QPainter(self.viewport())
-            painter.setPen(QColor(150, 150, 150, 120))
-            font = self.font()
-            font.setItalic(True)
-            painter.setFont(font)
-            rect = self.cursorRect(self.textCursor())
-            painter.drawText(rect.topRight() + QPoint(5, self.fontMetrics().ascent()), self.ghost_text)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        cr = self.contentsRect()
-        self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
+    def handle_line_number_click(self, pos_y):
+        cursor = self.cursorForPosition(QPoint(int(self.contentOffset().x() + 10), int(pos_y)))
+        line = cursor.blockNumber()
+        if line in self.breakpoint_lines:
+            self.breakpoint_lines.remove(line)
+        else:
+            self.breakpoint_lines.add(line)
+        self.line_number_area.update()
+        self.breakpointToggled.emit(line)
 
     def lineNumberAreaWidth(self):
         digits = len(str(max(1, self.blockCount())))
-        space = 16 + self.fontMetrics().horizontalAdvance('9') * digits
+        space = 20 + self.fontMetrics().horizontalAdvance('9') * digits
         return space
 
     def updateLineNumberAreaWidth(self, _):
@@ -777,29 +1051,51 @@ class CodeEditor(QPlainTextEdit):
             self.line_number_area.scroll(0, dy)
         else:
             self.line_number_area.update(0, rect.y(), self.line_number_area.width(), rect.height())
-
         if rect.contains(self.viewport().rect()):
             self.updateLineNumberAreaWidth(0)
 
     def lineNumberAreaPaintEvent(self, event):
         painter = QPainter(self.line_number_area)
-        painter.fillRect(event.rect(), QColor("#313335"))
+        painter.fillRect(event.rect(), QColor("#1e1f22"))
+
+        # Тонка вертикальна межа між номерами рядків і кодом (#2b2d30)
+        painter.setPen(QPen(QColor("#2b2d30"), 1))
+        painter.drawLine(self.line_number_area.width() - 1, event.rect().top(),
+                         self.line_number_area.width() - 1, event.rect().bottom())
+
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
         top = self.blockBoundingGeometry(block).translated(self.contentOffset()).y()
         bottom = top + self.blockBoundingRect(block).height()
-        height = self.fontMetrics().height()
+
+        current_block_number = self.textCursor().blockNumber()
 
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(block_number + 1)
+                block_h = int(self.blockBoundingRect(block).height())
+
+                # Точка зупинки (breakpoint: акуратне червоне коло)
                 if block_number in self.breakpoint_lines:
-                    painter.setBrush(QColor("#FF5555"))
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.drawEllipse(0, int(top + 4), 8, 8)
-                painter.setPen(QColor("#888"))
-                painter.drawText(0, int(top), self.line_number_area.width() - 4, int(height),
-                                 Qt.AlignmentFlag.AlignRight, number)
+                    painter.setBrush(QBrush(QColor("#e55353")))
+                    painter.setPen(QPen(QColor("#b73a3a"), 1))
+                    dot_y = int(top + (block_h - 10) / 2)
+                    painter.drawEllipse(4, dot_y, 10, 10)
+
+                # Підсвічування номера поточного активного рядка (#bcbec4 bold vs #4e5157)
+                if block_number == current_block_number:
+                    font = self.font()
+                    font.setBold(True)
+                    painter.setFont(font)
+                    painter.setPen(QColor("#bcbec4"))
+                else:
+                    font = self.font()
+                    font.setBold(False)
+                    painter.setFont(font)
+                    painter.setPen(QColor("#4e5157"))
+
+                painter.drawText(0, int(top), self.line_number_area.width() - 8, block_h,
+                                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, number)
             block = block.next()
             top = bottom
             bottom = top + self.blockBoundingRect(block).height()
@@ -814,17 +1110,119 @@ class CodeEditor(QPlainTextEdit):
             selection.cursor = self.textCursor()
             selection.cursor.clearSelection()
             extra_selections.append(selection)
+
+        # М'яке підсвічування парних дужок (), [], {} при наведенні курсора
+        doc_text = self.toPlainText()
+        cursor_pos = self.textCursor().position()
+        b_pos1, b_pos2 = self._match_brackets(doc_text, cursor_pos)
+        if b_pos1 is not None and b_pos2 is not None:
+            bracket_format = QTextCharFormat()
+            bracket_format.setBackground(QColor("#3b514d"))
+            bracket_format.setForeground(QColor("#ffffff"))
+            bracket_format.setFontWeight(QFont.Weight.Bold)
+            for p in (b_pos1, b_pos2):
+                sel = QTextEdit.ExtraSelection()
+                sel.format = bracket_format
+                c = self.textCursor()
+                c.setPosition(p)
+                c.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+                sel.cursor = c
+                extra_selections.append(sel)
+
         self.setExtraSelections(extra_selections)
+
+    def _match_brackets(self, text, pos):
+        if not text:
+            return None, None
+
+        char = ''
+        bracket_pos = -1
+        if pos > 0 and pos - 1 < len(text) and text[pos - 1] in '()[]{}':
+            char = text[pos - 1]
+            bracket_pos = pos - 1
+        elif pos < len(text) and text[pos] in '()[]{}':
+            char = text[pos]
+            bracket_pos = pos
+
+        if bracket_pos == -1:
+            return None, None
+
+        open_to_close = {'(': ')', '[': ']', '{': '}'}
+        close_to_open = {')': '(', ']': '[', '}': '{'}
+
+        if char in open_to_close:
+            target = open_to_close[char]
+            depth = 0
+            for i in range(bracket_pos, len(text)):
+                c = text[i]
+                if c == char:
+                    depth += 1
+                elif c == target:
+                    depth -= 1
+                    if depth == 0:
+                        return bracket_pos, i
+        elif char in close_to_open:
+            target = close_to_open[char]
+            depth = 0
+            for i in range(bracket_pos, -1, -1):
+                c = text[i]
+                if c == char:
+                    depth += 1
+                elif c == target:
+                    depth -= 1
+                    if depth == 0:
+                        return bracket_pos, i
+
+        return bracket_pos, None
+
+    def paintEvent(self, event):
+        # 1. Тонкі вертикальні лінії напрямних відступів (indent guides кольору #2f3136: кожні 4 пробіли)
+        painter_indent = QPainter(self.viewport())
+        painter_indent.setPen(QPen(QColor("#2f3136"), 1, Qt.PenStyle.SolidLine))
+
+        space_w = self.fontMetrics().horizontalAdvance(' ')
+        indent_step = space_w * 4
+
+        block = self.firstVisibleBlock()
+        top = self.blockBoundingGeometry(block).translated(self.contentOffset()).y()
+        bottom = top + self.blockBoundingRect(block).height()
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                line_str = block.text()
+                if line_str:
+                    leading_spaces = len(line_str) - len(line_str.lstrip(' '))
+                    num_guides = leading_spaces // 4
+                    for g in range(1, num_guides + 1):
+                        x = int(self.contentOffset().x() + g * indent_step)
+                        painter_indent.drawLine(x, int(top), x, int(bottom))
+            block = block.next()
+            top = bottom
+            bottom = top + self.blockBoundingRect(block).height()
+        painter_indent.end()
+
+        # 2. Рендеринг тексту стандартним віджетом
+        super().paintEvent(event)
+
+        # 3. Примарний текст автодоповнення (Ghost Text)
+        if self.ghost_active and self.ghost_text:
+            painter_ghost = QPainter(self.viewport())
+            painter_ghost.setPen(QColor(150, 150, 150, 140))
+            font = self.font()
+            font.setItalic(True)
+            painter_ghost.setFont(font)
+            rect = self.cursorRect(self.textCursor())
+            painter_ghost.drawText(rect.topRight() + QPoint(5, self.fontMetrics().ascent()), self.ghost_text)
+            painter_ghost.end()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
 
     def mousePressEvent(self, event):
         if event.pos().x() < self.lineNumberAreaWidth():
-            line = self.cursorForPosition(event.pos()).blockNumber()
-            if line in self.breakpoint_lines:
-                self.breakpoint_lines.remove(line)
-            else:
-                self.breakpoint_lines.add(line)
-            self.line_number_area.update()
-            self.breakpointToggled.emit(line)
+            self.handle_line_number_click(event.pos().y())
         super().mousePressEvent(event)
 
     def show_function_tooltip(self):
@@ -860,7 +1258,6 @@ class CodeEditor(QPlainTextEdit):
             menu = self.createStandardContextMenu()
             menu.setStyleSheet(self.main_window.get_menu_stylesheet() if hasattr(self, 'main_window') and self.main_window else "")
             menu.exec(event.globalPos())
-
 class CodeRunner(QThread):
     output_signal = pyqtSignal(str)
     progress_signal = pyqtSignal(int)
@@ -5589,12 +5986,20 @@ class MainWindow(QMainWindow):
                 return
         super().mouseDoubleClickEvent(event)
 
+    def create_styled_menu(self, title=""):
+        m = QMenu(title, self) if title else QMenu(self)
+        m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        m.setStyleSheet(self.get_menu_stylesheet())
+        return m
+
     def get_menu_stylesheet(self):
         return """
             QMenu {
                 background-color: #2b2d30;
                 color: #dfdfdf;
                 border: 1px solid #393b40;
+                border-radius: 8px;
                 padding: 4px;
                 font-family: 'Segoe UI';
                 font-size: 9.5pt;
@@ -5602,8 +6007,9 @@ class MainWindow(QMainWindow):
             QMenu::item {
                 background-color: transparent;
                 color: #dfdfdf;
-                padding: 5px 24px 5px 14px;
-                border-radius: 4px;
+                padding: 6px 24px 6px 14px;
+                border-radius: 6px;
+                margin: 1px 2px;
             }
             QMenu::item:selected {
                 background-color: #3c3f41;
@@ -5625,8 +6031,7 @@ class MainWindow(QMainWindow):
         self.btn_tool_project.setChecked(visible)
 
     def open_project_management_menu(self):
-        m = QMenu(self)
-        m.setStyleSheet(self.get_menu_stylesheet())
+        m = self.create_styled_menu()
         m.addAction("New Project...", self.open_new_project_dialog)
         m.addAction("Open...", self.open_project_dialog)
         recents = load_recent_projects()
@@ -5644,8 +6049,7 @@ class MainWindow(QMainWindow):
         m.exec(self.proj_icon_btn.mapToGlobal(QPoint(0, self.proj_icon_btn.height())))
 
     def open_project_py_files_menu(self):
-        m = QMenu(self)
-        m.setStyleSheet(self.get_menu_stylesheet())
+        m = self.create_styled_menu()
         if self.project_path and os.path.exists(self.project_path):
             py_files = []
             for root, dirs, files in os.walk(self.project_path):
@@ -5684,8 +6088,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error", str(e))
 
     def open_git_branches_menu(self):
-        m = QMenu(self)
-        m.setStyleSheet(self.get_menu_stylesheet())
+        m = self.create_styled_menu()
         m.addAction("🌿 master (current)")
         m.addAction("🌿 main")
         m.addAction("🌿 dev")
@@ -6314,11 +6717,135 @@ class MainWindow(QMainWindow):
         self.setPalette(palette)
         self.setFont(QFont("Segoe UI", 10))
 
+        # Глобальні стилі заокруглень для всіх списків, випадаючих меню та скролбарів (PyCharm New UI Dark)
+        global_style = """
+            /* Списки та дерева: заокруглення контейнера 8px, тонка рамка #393b40, внутрішні відступи 4px */
+            QListWidget, QListView, QTreeView {
+                background-color: #1e1f22;
+                color: #dfdfdf;
+                border: 1px solid #393b40;
+                border-radius: 8px;
+                padding: 4px;
+                outline: none;
+            }
+            QListWidget::item, QListView::item, QTreeView::item {
+                border-radius: 6px;
+                padding: 6px 10px;
+                margin: 1px 2px;
+            }
+            QListWidget::item:hover, QListView::item:hover, QTreeView::item:hover {
+                background-color: #2b2d30;
+            }
+            QListWidget::item:selected, QListView::item:selected, QTreeView::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+
+            /* Випадаючі списки QComboBox */
+            QComboBox {
+                background-color: #2b2d30;
+                color: #dfdfdf;
+                border: 1px solid #393b40;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+            }
+            QComboBox:hover {
+                border: 1px solid #4e5157;
+            }
+            QComboBox::drop-down {
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 18px;
+                border-left: 1px solid #393b40;
+                border-top-right-radius: 6px;
+                border-bottom-right-radius: 6px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #2b2d30;
+                color: #dfdfdf;
+                border: 1px solid #393b40;
+                border-radius: 8px;
+                padding: 4px;
+                selection-background-color: #2e436e;
+                selection-color: #ffffff;
+                outline: none;
+            }
+            QComboBox QAbstractItemView::item {
+                border-radius: 6px;
+                padding: 6px 10px;
+                margin: 1px 2px;
+            }
+            QComboBox QAbstractItemView::item:hover {
+                background-color: #2b2d30;
+            }
+            QComboBox QAbstractItemView::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+
+            /* Вузькі темні та заокруглені скролбари (border-radius: 4px) */
+            QScrollBar:vertical {
+                background: transparent;
+                width: 10px;
+                margin: 2px 0 2px 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #393b40;
+                min-height: 24px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #4e5157;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+                background: transparent;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+
+            QScrollBar:horizontal {
+                background: transparent;
+                height: 10px;
+                margin: 0 2px 0 2px;
+            }
+            QScrollBar::handle:horizontal {
+                background: #393b40;
+                min-width: 24px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:horizontal:hover {
+                background: #4e5157;
+            }
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+                width: 0px;
+                background: transparent;
+            }
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+                background: transparent;
+            }
+        """
+        self.setStyleSheet(global_style)
+
     def new_tab(self, content="", filepath=None):
         editor = CodeEditor()
         editor.main_window = self
-        editor.setFont(QFont("Consolas", 11))
-        editor.setStyleSheet("background-color: #2b2b2b; color: #f0f0f0;")
+        font = create_code_editor_font()
+        editor.setFont(font)
+        editor.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                selection-background-color: #214283;
+                selection-color: #ffffff;
+                border: none;
+                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+                font-size: 11pt;
+            }
+        """)
         editor.textChanged.connect(self.mark_tab_as_modified)
         editor.cursorPositionChanged.connect(self.update_cursor_position_status)
 
@@ -6339,7 +6866,6 @@ class MainWindow(QMainWindow):
         self.update_empty_placeholder()
         self.update_navigation_bar()
         self.update_cursor_position_status()
-
     def current_editor(self):
         widget = self.tab_widget.currentWidget()
         if isinstance(widget, CodeEditor):
@@ -6458,8 +6984,7 @@ class MainWindow(QMainWindow):
 
     def show_editor_context_menu(self, global_pos, editor):
         """Контекстне меню дій у редакторі — з'являється ЛИШЕ по правій кнопці миші."""
-        menu = QMenu(self)
-        menu.setStyleSheet(self.get_menu_stylesheet())
+        menu = self.create_styled_menu()
 
         target_dir = os.path.dirname(self.file_paths.get(editor, self.project_path or "")) or (self.project_path or os.getcwd())
         new_menu = menu.addMenu("New")
@@ -6572,8 +7097,7 @@ class MainWindow(QMainWindow):
 
     def show_empty_area_context_menu(self, global_pos):
         """Контекстне меню дій на порожній області редактора — з'являється ЛИШЕ по правій кнопці миші."""
-        menu = QMenu(self)
-        menu.setStyleSheet(self.get_menu_stylesheet())
+        menu = self.create_styled_menu()
         target_dir = self.project_path or os.getcwd()
 
         new_menu = menu.addMenu("New")
@@ -6656,30 +7180,7 @@ class MainWindow(QMainWindow):
         is_dir = os.path.isdir(path)
         target_dir = path if is_dir else os.path.dirname(path)
 
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #2b2d30;
-                color: #dfdfdf;
-                border: 1px solid #393b40;
-                padding: 4px;
-                font-family: 'Segoe UI';
-                font-size: 9.5pt;
-            }
-            QMenu::item {
-                padding: 5px 22px 5px 12px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #2e436e;
-                color: #ffffff;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #393b40;
-                margin: 4px 6px;
-            }
-        """)
+        menu = self.create_styled_menu()
 
         # 1. New >
         new_menu = menu.addMenu("New")
