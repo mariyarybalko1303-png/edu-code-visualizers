@@ -909,14 +909,22 @@ class CodeEditor(QPlainTextEdit):
         if not completion_name:
             return
         cursor = self.textCursor()
-        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
-        cursor.removeSelectedText()
+        pos = cursor.position()
+        block_text = cursor.block().text()
+        col = cursor.positionInBlock()
+        match = re.search(r'([a-zA-Z_]\w*)$', block_text[:col])
+        prefix_len = len(match.group(1)) if match else 0
+        if prefix_len > 0:
+            cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, prefix_len)
+            cursor.removeSelectedText()
         cursor.insertText(completion_name)
         self.setTextCursor(cursor)
         if hasattr(self, 'completer_popup') and self.completer_popup:
             self.completer_popup.hide()
         self.ghost_text = ""
         self.ghost_active = False
+        self.update()
+        self.show_function_tooltip()
 
     def analyze_ast_rich(self, code):
         results = []
@@ -1038,18 +1046,68 @@ class CodeEditor(QPlainTextEdit):
         if filtered:
             self.completer_popup.set_completions(filtered[:40])
             cr = self.cursorRect()
-            popup_pos = self.mapToGlobal(cr.bottomLeft()) + QPoint(0, 4)
+            popup_pos = self.viewport().mapToGlobal(cr.bottomLeft()) + QPoint(0, 4)
             h = min(220, 26 * min(len(filtered), 7) + 38)
-            w = 320
+            w = 360
             self.completer_popup.setGeometry(popup_pos.x(), popup_pos.y(), w, h)
             self.completer_popup.show()
         else:
             if hasattr(self, 'completer_popup') and self.completer_popup:
                 self.completer_popup.hide()
 
+        self.update_inline_ghost_suggestion()
+        self.show_function_tooltip()
+
+    def update_inline_ghost_suggestion(self):
+        cursor = self.textCursor()
+        block_text = cursor.block().text()
+        col = cursor.positionInBlock()
+        line_prefix = block_text[:col]
+        stripped = line_prefix.strip()
+
+        suggestion = ""
+
+        # 1. Шаблони для int(input(...))
+        if re.search(r'\bb\s*=\s*int\($', line_prefix):
+            suggestion = 'input("Enter another number:"))'
+        elif re.search(r'\bint\($', line_prefix):
+            suggestion = 'input("Enter a number:"))'
+        elif re.search(r'\bb\s*=\s*int$', line_prefix):
+            suggestion = '(input("Enter another number:"))'
+        elif re.search(r'\bint$', line_prefix):
+            suggestion = '(input("Enter a number:"))'
+        # 2. Шаблони для циклу for
+        elif re.search(r'^\s*for\s+([a-zA-Z_]\w*)\s*$', line_prefix):
+            space = '' if line_prefix.endswith(' ') else ' '
+            suggestion = f'{space}in range(a, b):'
+        elif re.match(r'^\s*for\s*$', line_prefix):
+            space = '' if line_prefix.endswith(' ') else ' '
+            suggestion = f'{space}i in range(a, b):'
+        # 3. Шаблон для print
+        elif re.search(r'\bprint$', line_prefix):
+            suggestion = '(i)'
+        # 4. Якщо відкрито completer_popup — показуємо закінчення першого/обраного елемента
+        elif hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+            comp = self.completer_popup.get_current_completion()
+            prefix = self.text_under_cursor()
+            if comp and prefix and comp.lower().startswith(prefix.lower()) and len(comp) > len(prefix):
+                suggestion = comp[len(prefix):]
+
+        if suggestion:
+            self.ghost_text = suggestion
+            self.ghost_active = True
+        else:
+            self.ghost_text = ""
+            self.ghost_active = False
+        self.update()
+
     def focusOutEvent(self, event):
         if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
             self.completer_popup.hide()
+        self.ghost_text = ""
+        self.ghost_active = False
+        QToolTip.hideText()
+        self.update()
         super().focusOutEvent(event)
 
     def text_under_cursor(self):
@@ -1157,21 +1215,49 @@ class CodeEditor(QPlainTextEdit):
                 event.accept()
                 return
 
-        # 2. Робота з Completer Popup
-        if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
-            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
-                offset = 1 if event.key() == Qt.Key.Key_Down else (-1 if event.key() == Qt.Key.Key_Up else (5 if event.key() == Qt.Key.Key_PageDown else -5))
-                self.completer_popup.move_selection(offset)
+        # 2. Робота з Tab (пріоритет: ghost_text -> completer_popup)
+        if event.key() == Qt.Key.Key_Tab:
+            if self.ghost_active and self.ghost_text:
+                cursor = self.textCursor()
+                cursor.insertText(self.ghost_text)
+                self.ghost_text = ""
+                self.ghost_active = False
+                if hasattr(self, 'completer_popup') and self.completer_popup:
+                    self.completer_popup.hide()
+                self.update()
+                self.show_function_tooltip()
                 event.accept()
                 return
-            elif event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Tab):
+            elif hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
                 comp = self.completer_popup.get_current_completion()
                 if comp:
                     self.complete_text_by_name(comp)
                     event.accept()
                     return
+
+        # 3. Робота з Enter / Return (вставка з completer_popup при відкритому списку)
+        if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+                comp = self.completer_popup.get_current_completion()
+                if comp:
+                    self.complete_text_by_name(comp)
+                    event.accept()
+                    return
+
+        # 4. Навігація стрілками та закриття по Escape
+        if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+                offset = 1 if event.key() == Qt.Key.Key_Down else (-1 if event.key() == Qt.Key.Key_Up else (5 if event.key() == Qt.Key.Key_PageDown else -5))
+                self.completer_popup.move_selection(offset)
+                self.update_inline_ghost_suggestion()
+                event.accept()
+                return
             elif event.key() == Qt.Key.Key_Escape:
                 self.completer_popup.hide()
+                self.ghost_text = ""
+                self.ghost_active = False
+                QToolTip.hideText()
+                self.update()
                 event.accept()
                 return
 
@@ -1181,15 +1267,6 @@ class CodeEditor(QPlainTextEdit):
             return
 
         cursor = self.textCursor()
-
-        # 3. Ghost text completion
-        if self.ghost_active and self.ghost_text and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Right):
-            cursor.insertText(self.ghost_text)
-            self.ghost_text = ""
-            self.ghost_active = False
-            if self.completer:
-                self.completer.hide()
-            return
 
         # 4. Автоматичне закриття парних дужок та лапок
         pairs = {'(': ')', '[': ']', '{': '}', '"': '"', "'": "'"}
@@ -1462,15 +1539,39 @@ class CodeEditor(QPlainTextEdit):
         # 2. Рендеринг тексту стандартним віджетом
         super().paintEvent(event)
 
-        # 3. Примарний текст автодоповнення (Ghost Text)
+        # 3. Примарний текст автодоповнення (Ghost Text) та плашка Choose key for completion: Tab
         if self.ghost_active and self.ghost_text:
             painter_ghost = QPainter(self.viewport())
-            painter_ghost.setPen(QColor(150, 150, 150, 140))
+            painter_ghost.setRenderHint(QPainter.RenderHint.Antialiasing)
+
             font = self.font()
             font.setItalic(True)
             painter_ghost.setFont(font)
-            rect = self.cursorRect(self.textCursor())
-            painter_ghost.drawText(rect.topRight() + QPoint(5, self.fontMetrics().ascent()), self.ghost_text)
+            painter_ghost.setPen(QColor(150, 150, 150, 180))
+
+            cursor_rect = self.cursorRect(self.textCursor())
+            text_x = cursor_rect.right() + 4
+            text_y = cursor_rect.top() + self.fontMetrics().ascent()
+            painter_ghost.drawText(QPointF(text_x, text_y), self.ghost_text)
+
+            text_w = self.fontMetrics().horizontalAdvance(self.ghost_text)
+            badge_x = text_x + text_w + 12
+            badge_h = 18
+            badge_y = cursor_rect.top() + (cursor_rect.height() - badge_h) / 2
+
+            badge_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
+            painter_ghost.setFont(badge_font)
+            bfm = painter_ghost.fontMetrics()
+            badge_str = "Choose key for completion: Tab"
+            badge_w = bfm.horizontalAdvance(badge_str) + 14
+
+            badge_rect = QRectF(badge_x, badge_y, badge_w, badge_h)
+            painter_ghost.setBrush(QBrush(QColor("#2b2d30")))
+            painter_ghost.setPen(QPen(QColor("#4e5157"), 1))
+            painter_ghost.drawRoundedRect(badge_rect, 4, 4)
+
+            painter_ghost.setPen(QColor("#a0a6b2"))
+            painter_ghost.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_str)
             painter_ghost.end()
 
     def resizeEvent(self, event):
@@ -1479,6 +1580,11 @@ class CodeEditor(QPlainTextEdit):
         self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
 
     def mousePressEvent(self, event):
+        if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+            self.completer_popup.hide()
+        self.ghost_text = ""
+        self.ghost_active = False
+        self.update()
         if event.pos().x() < self.lineNumberAreaWidth():
             self.handle_line_number_click(event.pos().y())
         super().mousePressEvent(event)
@@ -1591,7 +1697,10 @@ class CodeEditor(QPlainTextEdit):
         if func_name:
             tooltip_html = self._format_signature_tooltip(func_name, arg_index, code, row, col)
             cr = self.cursorRect()
-            pos_global = self.mapToGlobal(cr.bottomLeft()) + QPoint(4, 6)
+            if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+                pos_global = self.mapToGlobal(cr.topLeft()) - QPoint(0, 32)
+            else:
+                pos_global = self.mapToGlobal(cr.bottomLeft()) + QPoint(4, 6)
             QToolTip.showText(pos_global, tooltip_html, self)
         else:
             QToolTip.hideText()
