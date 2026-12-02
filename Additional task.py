@@ -29,13 +29,15 @@ from PyQt6.QtWidgets import (
     QSplitter, QTabWidget, QToolBar, QLabel, QTextEdit, QLineEdit,
     QInputDialog, QFileDialog, QMessageBox, QProgressBar, QDockWidget, QTreeView,
     QGraphicsObject, QDialog, QCheckBox, QGroupBox, QFormLayout, QFrame, QComboBox, QStackedWidget,
-    QListWidget, QListWidgetItem, QMenu, QRadioButton, QButtonGroup, QToolButton, QMenuBar
+    QListWidget, QListWidgetItem, QMenu, QRadioButton, QButtonGroup, QToolButton, QMenuBar,
+    QStyledItemDelegate, QStyle, QAbstractItemView, QScrollBar, QTabBar, QWidgetAction
 )
 from PyQt6.QtGui import (
     QTextBlockFormat,
     QAction, QFont, QFontMetrics, QColor, QPainter, QPainterPath, QPolygonF, QTextCursor, QTextCharFormat, QSyntaxHighlighter,
     QPixmap, QPen, QBrush, QPalette,
-    QFileSystemModel, QWheelEvent, QKeyEvent, QIcon, QKeySequence, QDesktopServices, QTextDocument, QCursor
+    QFileSystemModel, QWheelEvent, QKeyEvent, QIcon, QKeySequence, QDesktopServices, QTextDocument, QCursor,
+    QStandardItemModel, QStandardItem
 )
 from PyQt6.QtCore import (
     QTimer, QSize, QRect, QRectF, QPoint, QPointF, QDir, QUrl, pyqtSignal,
@@ -606,12 +608,12 @@ class EmptyEditorPlaceholder(QWidget):
 
 
 def create_code_editor_font():
-    """Створює м'який моноширинний шрифт JetBrains Mono / Fira Code / Cascadia Code / Consolas 11pt."""
-    font = QFont("JetBrains Mono", 11)
+    """Створює чистий, рівний моноширинний шрифт Consolas / Cascadia Mono / JetBrains Mono 11pt."""
+    font = QFont("Consolas", 11)
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setFixedPitch(True)
     try:
-        font.setFamilies(["JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", "Courier New", "monospace"])
+        font.setFamilies(["Consolas", "Cascadia Mono", "JetBrains Mono", "Courier New", "monospace"])
     except Exception:
         pass
     font.setWeight(QFont.Weight.Normal)
@@ -621,23 +623,190 @@ def create_code_editor_font():
         pass
     return font
 
-# --- Головний редактор коду з розширеними функціями IDE ---
 
-def create_code_editor_font():
-    """Створює м'який моноширинний шрифт JetBrains Mono / Fira Code / Cascadia Code / Consolas 11pt."""
-    font = QFont("JetBrains Mono", 11)
-    font.setStyleHint(QFont.StyleHint.Monospace)
-    font.setFixedPitch(True)
-    try:
-        font.setFamilies(["JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", "Courier New", "monospace"])
-    except Exception:
-        pass
-    font.setWeight(QFont.Weight.Normal)
-    try:
-        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-    except Exception:
-        pass
-    return font
+# --- Елементи даних та кастомний спливаючий список підказок PyCharmCompletionPopup ---
+class CompletionItemData:
+    def __init__(self, name: str, item_type: str = "v", hint: str = ""):
+        self.name = name
+        self.item_type = item_type  # 'v', 'f', 'm', 'c', 'p', 'k', 'b', 'a'
+        self.hint = hint
+
+
+class CompletionItemDelegate(QStyledItemDelegate):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.badge_colors = {
+            'v': (QColor("#E5C07B"), "v"),  # variable (yellow)
+            'f': (QColor("#61AFEF"), "f"),  # function (blue)
+            'm': (QColor("#56B6C2"), "m"),  # method (cyan)
+            'c': (QColor("#C678DD"), "c"),  # class (purple)
+            'p': (QColor("#D19A66"), "p"),  # package/module (amber)
+            'k': (QColor("#cf8e6d"), "k"),  # keyword (peach)
+            'b': (QColor("#4EC9B0"), "b"),  # builtin (teal)
+            'a': (QColor("#c77dbb"), "a"),  # parameter/arg (terracotta)
+        }
+
+    def sizeHint(self, option, index):
+        return QSize(280, 26)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = option.rect
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+
+        if is_selected:
+            painter.setBrush(QBrush(QColor("#2e436e")))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect.adjusted(2, 1, -2, -1), 4, 4)
+
+        data_obj = index.data(Qt.ItemDataRole.UserRole)
+        name = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        item_type = getattr(data_obj, 'item_type', 'v') if data_obj else 'v'
+        hint = getattr(data_obj, 'hint', '') if data_obj else ''
+
+        # Badge box
+        badge_col, badge_ch = self.badge_colors.get(item_type, (QColor("#61AFEF"), "v"))
+        badge_rect = QRectF(rect.x() + 6, rect.y() + (rect.height() - 16) / 2, 16, 16)
+        painter.setBrush(QBrush(badge_col))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(badge_rect, 3, 3)
+
+        painter.setPen(QColor("#1e1f22"))
+        badge_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
+        painter.setFont(badge_font)
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_ch)
+
+        # Name text
+        name_x = rect.x() + 28
+        name_font = QFont("Consolas", 10)
+        painter.setFont(name_font)
+        painter.setPen(QColor("#ffffff" if is_selected else "#dfdfdf"))
+        fm = painter.fontMetrics()
+        name_w = fm.horizontalAdvance(name)
+        text_y = rect.y() + (rect.height() + fm.ascent() - fm.descent()) // 2
+        painter.drawText(name_x, text_y, name)
+
+        # Hint text
+        if hint:
+            hint_font = QFont("Segoe UI", 9)
+            painter.setFont(hint_font)
+            painter.setPen(QColor("#8c9099"))
+            h_fm = painter.fontMetrics()
+            hint_w = h_fm.horizontalAdvance(hint)
+            hint_x = rect.right() - hint_w - 10
+            if hint_x > name_x + name_w + 10:
+                h_text_y = rect.y() + (rect.height() + h_fm.ascent() - h_fm.descent()) // 2
+                painter.drawText(hint_x, h_text_y, hint)
+
+        painter.restore()
+
+
+class PyCharmCompletionPopup(QFrame):
+    item_chosen = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("completionContainer")
+        self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.setStyleSheet("""
+            QFrame#completionContainer {
+                background-color: #2b2d30;
+                border: 1px solid #393b40;
+                border-radius: 8px;
+            }
+            QListView {
+                background-color: transparent;
+                border: none;
+                outline: none;
+                padding: 3px;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 8px;
+                margin: 2px;
+            }
+            QScrollBar::handle:vertical {
+                background: #393b40;
+                border-radius: 4px;
+                min-height: 20px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #4e5157;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+
+        self.list_view = QListView(self)
+        self.list_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list_view.setUniformItemSizes(True)
+        self.list_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.model = QStandardItemModel(self)
+        self.list_view.setModel(self.model)
+        self.delegate = CompletionItemDelegate(self.list_view)
+        self.list_view.setItemDelegate(self.delegate)
+        self.list_view.clicked.connect(self._on_item_clicked)
+        self.list_view.doubleClicked.connect(self._on_item_clicked)
+        layout.addWidget(self.list_view)
+
+        # Bottom hint bar
+        self.hint_bar = QLabel("↑↓ Move  •  Tab / ↵ Insert  •  Esc Close", self)
+        self.hint_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint_bar.setStyleSheet("""
+            background-color: #242629;
+            color: #71757d;
+            font-family: 'Segoe UI';
+            font-size: 8.5pt;
+            padding: 4px 6px;
+            border-top: 1px solid #393b40;
+            border-bottom-left-radius: 7px;
+            border-bottom-right-radius: 7px;
+        """)
+        layout.addWidget(self.hint_bar)
+
+    def set_completions(self, items):
+        self.model.clear()
+        for item_data in items:
+            it = QStandardItem(item_data.name)
+            it.setData(item_data, Qt.ItemDataRole.UserRole)
+            self.model.appendRow(it)
+        if self.model.rowCount() > 0:
+            self.list_view.setCurrentIndex(self.model.index(0, 0))
+
+    def move_selection(self, offset: int):
+        cur_row = self.list_view.currentIndex().row()
+        total = self.model.rowCount()
+        if total == 0:
+            return
+        next_row = max(0, min(total - 1, cur_row + offset))
+        new_idx = self.model.index(next_row, 0)
+        self.list_view.setCurrentIndex(new_idx)
+        self.list_view.scrollTo(new_idx)
+
+    def get_current_completion(self) -> str:
+        idx = self.list_view.currentIndex()
+        if idx.isValid():
+            return idx.data(Qt.ItemDataRole.DisplayRole) or ""
+        if self.model.rowCount() > 0:
+            return self.model.index(0, 0).data(Qt.ItemDataRole.DisplayRole) or ""
+        return ""
+
+    def _on_item_clicked(self, index):
+        comp = index.data(Qt.ItemDataRole.DisplayRole)
+        if comp:
+            self.item_chosen.emit(comp)
+
 
 # --- Головний редактор коду з розширеними функціями IDE та темною темою PyCharm ---
 class CodeEditor(QPlainTextEdit):
@@ -726,87 +895,162 @@ class CodeEditor(QPlainTextEdit):
         self.apply_editor_typography()
 
     def setup_completer(self):
-        self.completer = QListView()
-        self.completer.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
-        self.completer.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.completer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.completer.setEditTriggers(QListView.EditTrigger.NoEditTriggers)
-        self.completer.setUniformItemSizes(True)
-        self.completer.setFont(self.font())
-        self.completer.setStyleSheet("""
-            QListView {
-                background-color: #2b2d30;
-                color: #dfdfdf;
-                border: 1px solid #393b40;
-                border-radius: 8px;
-                padding: 4px;
-                outline: none;
-                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
-                font-size: 10pt;
-            }
-            QListView::item {
-                border-radius: 6px;
-                padding: 5px 10px;
-                margin: 1px 2px;
-                color: #dfdfdf;
-            }
-            QListView::item:hover {
-                background-color: #3c3f41;
-            }
-            QListView::item:selected {
-                background-color: #2e436e;
-                color: #ffffff;
-                font-weight: bold;
-            }
-        """)
-        self.completer_model = QStringListModel()
-        self.completer.setModel(self.completer_model)
-        self.completer.clicked.connect(self.complete_text)
-        self.completer.hide()
+        self.completer_popup = PyCharmCompletionPopup()
+        self.completer_popup.item_chosen.connect(self.complete_text_by_name)
+        self.completer = self.completer_popup
 
-    def complete_text(self, index):
-        completion = self.completer_model.data(index, Qt.ItemDataRole.DisplayRole)
+    def complete_text(self, index=None):
+        if hasattr(self, 'completer_popup') and self.completer_popup:
+            comp = self.completer_popup.get_current_completion()
+            if comp:
+                self.complete_text_by_name(comp)
+
+    def complete_text_by_name(self, completion_name):
+        if not completion_name:
+            return
         cursor = self.textCursor()
         cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         cursor.removeSelectedText()
-        cursor.insertText(completion)
+        cursor.insertText(completion_name)
         self.setTextCursor(cursor)
-        self.completer.hide()
+        if hasattr(self, 'completer_popup') and self.completer_popup:
+            self.completer_popup.hide()
         self.ghost_text = ""
         self.ghost_active = False
 
-    def update_completions(self):
+    def analyze_ast_rich(self, code):
+        results = []
         try:
-            if jedi is None:
-                return
-            cursor = self.textCursor()
-            pos = cursor.position()
-            code = self.toPlainText()
-            lines = code[:pos].splitlines()
-            row = len(lines)
-            col = len(lines[-1]) if lines else 0
-
-            script = jedi.Script(code, row, col)
-            completions = [c.name for c in script.complete()]
-            ast_items = self.analyze_ast(code)
-            merged = list(set(completions + ast_items['functions'] + ast_items['classes'] + ast_items['variables']))
-            merged.sort()
-
-            prefix = self.text_under_cursor()
-            filtered = [w for w in merged if w.startswith(prefix) and w != prefix]
-
-            if filtered:
-                self.completer_model.setStringList(filtered)
-                cr = self.cursorRect()
-                cr.setWidth(self.completer.sizeHintForColumn(0)
-                            + self.completer.verticalScrollBar().sizeHint().width())
-                self.completer.setGeometry(cr)
-                self.completer.move(self.mapToGlobal(cr.bottomLeft()))
-                self.completer.show()
-            else:
-                self.completer.hide()
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef):
+                    args_list = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
+                    sig_hint = f"({', '.join(args_list)})" if args_list else "()"
+                    results.append(CompletionItemData(node.name, "f", sig_hint))
+                    for a in node.args.args:
+                        if a.arg not in ("self", "cls"):
+                            results.append(CompletionItemData(a.arg, "a", "param"))
+                elif isinstance(node, ast.ClassDef):
+                    results.append(CompletionItemData(node.name, "c", "class"))
+                elif isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            results.append(CompletionItemData(target.id, "v", "variable"))
+                        elif isinstance(target, (ast.Tuple, ast.List)):
+                            for elt in target.elts:
+                                if isinstance(elt, ast.Name):
+                                    results.append(CompletionItemData(elt.id, "v", "variable"))
+                elif isinstance(node, ast.AnnAssign):
+                    if isinstance(node.target, ast.Name):
+                        results.append(CompletionItemData(node.target.id, "v", "variable"))
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        results.append(CompletionItemData(alias.asname or alias.name, "p", "import"))
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        results.append(CompletionItemData(alias.asname or alias.name, "p", f"from {node.module or ''}"))
         except Exception:
-            self.completer.hide()
+            pass
+        return results
+
+    def update_completions(self, force=False):
+        prefix = self.text_under_cursor()
+        if not force and (not prefix or len(prefix) < 1 or prefix.isspace()):
+            if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+                self.completer_popup.hide()
+            return
+
+        code = self.toPlainText()
+        cursor = self.textCursor()
+        pos = cursor.position()
+        lines = code[:pos].splitlines()
+        row = len(lines)
+        col = len(lines[-1]) if lines else 0
+
+        candidates = {}
+
+        # 1. Keywords
+        py_keywords = [
+            "def", "class", "if", "elif", "else", "while", "for", "in", "try", "except", "finally",
+            "return", "yield", "import", "from", "as", "pass", "break", "continue", "with", "lambda",
+            "is", "not", "and", "or", "None", "True", "False", "async", "await", "raise", "del", "assert"
+        ]
+        for kw in py_keywords:
+            candidates[kw] = CompletionItemData(kw, "k", "keyword")
+
+        # 2. Builtins
+        py_builtins = [
+            ("print", "b", "(...) -> None"), ("len", "b", "(obj) -> int"), ("range", "b", "(stop) / (start, stop)"),
+            ("dict", "b", "builtins"), ("list", "b", "builtins"), ("set", "b", "builtins"), ("tuple", "b", "builtins"),
+            ("str", "b", "builtins"), ("int", "b", "builtins"), ("float", "b", "builtins"), ("bool", "b", "builtins"),
+            ("enumerate", "b", "(iterable)"), ("zip", "b", "(*iterables)"), ("map", "b", "(func, *iter)"),
+            ("filter", "b", "(func, iterable)"), ("isinstance", "b", "(obj, class)"), ("getattr", "b", "(obj, name)"),
+            ("setattr", "b", "(obj, name, val)"), ("hasattr", "b", "(obj, name)"), ("open", "b", "(file, mode)"),
+            ("input", "b", "(prompt) -> str"), ("sum", "b", "(iterable)"), ("min", "b", "(*args)"),
+            ("max", "b", "(*args)"), ("abs", "b", "(x)"), ("round", "b", "(number)"), ("super", "b", "()"),
+            ("Exception", "b", "builtins"), ("ValueError", "b", "builtins"), ("TypeError", "b", "builtins"),
+            ("KeyError", "b", "builtins"), ("IndexError", "b", "builtins")
+        ]
+        for b_name, b_type, b_hint in py_builtins:
+            candidates[b_name] = CompletionItemData(b_name, b_type, b_hint)
+
+        # 3. AST analysis of current file
+        ast_items = self.analyze_ast_rich(code)
+        for item in ast_items:
+            candidates[item.name] = item
+
+        # 4. Jedi if available
+        try:
+            if jedi is not None:
+                try:
+                    script = jedi.Script(code)
+                    j_comps = script.complete(line=row, column=col)
+                except TypeError:
+                    script = jedi.Script(code, row, col)
+                    j_comps = script.complete()
+                for c in j_comps:
+                    c_name = c.name
+                    c_type_char = "f" if c.type in ("function", "statement") else ("c" if c.type == "class" else ("p" if c.type == "module" else "v"))
+                    hint_str = c.type or ""
+                    candidates[c_name] = CompletionItemData(c_name, c_type_char, hint_str)
+        except Exception:
+            pass
+
+        # Filter items matching prefix
+        prefix_lower = (prefix or "").lower()
+        filtered = []
+        for name, item_data in candidates.items():
+            if not prefix_lower:
+                filtered.append(item_data)
+            elif name.lower().startswith(prefix_lower) and name != prefix:
+                filtered.append(item_data)
+            elif prefix_lower in name.lower() and name != prefix:
+                filtered.append(item_data)
+
+        type_priority = {'a': 0, 'v': 1, 'f': 2, 'm': 2, 'c': 3, 'p': 4, 'b': 5, 'k': 6}
+        def sort_key(item):
+            starts = 0 if item.name.lower().startswith(prefix_lower) else 1
+            prio = type_priority.get(item.item_type, 9)
+            return (starts, prio, item.name.lower())
+
+        filtered.sort(key=sort_key)
+
+        if filtered:
+            self.completer_popup.set_completions(filtered[:40])
+            cr = self.cursorRect()
+            popup_pos = self.mapToGlobal(cr.bottomLeft()) + QPoint(0, 4)
+            h = min(220, 26 * min(len(filtered), 7) + 38)
+            w = 320
+            self.completer_popup.setGeometry(popup_pos.x(), popup_pos.y(), w, h)
+            self.completer_popup.show()
+        else:
+            if hasattr(self, 'completer_popup') and self.completer_popup:
+                self.completer_popup.hide()
+
+    def focusOutEvent(self, event):
+        if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+            self.completer_popup.hide()
+        super().focusOutEvent(event)
 
     def text_under_cursor(self):
         cursor = self.textCursor()
@@ -913,16 +1157,28 @@ class CodeEditor(QPlainTextEdit):
                 event.accept()
                 return
 
-        # 2. Робота з Completer
-        if self.completer and self.completer.isVisible():
-            if event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Tab):
-                self.complete_text(self.completer.currentIndex())
+        # 2. Робота з Completer Popup
+        if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
+            if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+                offset = 1 if event.key() == Qt.Key.Key_Down else (-1 if event.key() == Qt.Key.Key_Up else (5 if event.key() == Qt.Key.Key_PageDown else -5))
+                self.completer_popup.move_selection(offset)
                 event.accept()
                 return
+            elif event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return, Qt.Key.Key_Tab):
+                comp = self.completer_popup.get_current_completion()
+                if comp:
+                    self.complete_text_by_name(comp)
+                    event.accept()
+                    return
             elif event.key() == Qt.Key.Key_Escape:
-                self.completer.hide()
+                self.completer_popup.hide()
                 event.accept()
                 return
+
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier and event.key() == Qt.Key.Key_Space:
+            self.update_completions(force=True)
+            event.accept()
+            return
 
         cursor = self.textCursor()
 
@@ -959,6 +1215,8 @@ class CodeEditor(QPlainTextEdit):
                 cursor.insertText(key_char + pairs[key_char])
                 cursor.movePosition(QTextCursor.MoveOperation.Left)
                 self.setTextCursor(cursor)
+                if key_char == '(':
+                    self.show_function_tooltip()
                 event.accept()
                 return
 
@@ -1225,29 +1483,151 @@ class CodeEditor(QPlainTextEdit):
             self.handle_line_number_click(event.pos().y())
         super().mousePressEvent(event)
 
+    def _format_signature_tooltip(self, func_name: str, arg_index: int, code: str, row: int, col: int) -> str:
+        """Форматує інтерактивну довідку сигнатури з виділенням поточного аргументу (як у PyCharm)."""
+        signatures_db = {
+            "print": ["*values", "sep=' '", "end='\\n'", "file=None", "flush=False"],
+            "range": ["stop"] if arg_index == 0 else ["start", "stop", "[step]"],
+            "input": ["prompt=''"],
+            "open": ["file", "mode='r'", "buffering=-1", "encoding=None", "errors=None"],
+            "len": ["obj"],
+            "isinstance": ["obj", "class_or_tuple"],
+            "getattr": ["obj", "name", "[default]"],
+            "setattr": ["obj", "name", "value"],
+            "hasattr": ["obj", "name"],
+            "round": ["number", "[ndigits]"],
+            "int": ["x=0", "[base=10]"],
+            "float": ["x=0.0"],
+            "str": ["object=''"],
+            "list": ["[iterable]"],
+            "dict": ["**kwargs / [mapping_or_iterable]"],
+            "set": ["[iterable]"],
+            "tuple": ["[iterable]"],
+            "enumerate": ["iterable", "start=0"],
+            "zip": ["*iterables", "strict=False"],
+            "map": ["func", "*iterables"],
+            "filter": ["func", "iterable"],
+            "sum": ["iterable", "start=0"],
+            "min": ["*args", "key=None", "default=None"],
+            "max": ["*args", "key=None", "default=None"],
+            "sorted": ["iterable", "key=None", "reverse=False"],
+            "url_for": ["endpoint", "**values"],
+            "render_template": ["template_name_or_list", "**context"],
+            "redirect": ["location", "code=302"],
+            "flash": ["message", "category='message'"]
+        }
+
+        # Спроба отримати сигнатуру через jedi
+        if jedi is not None:
+            try:
+                try:
+                    script = jedi.Script(code)
+                    sigs = script.get_signatures(line=row, column=col)
+                except TypeError:
+                    script = jedi.Script(code, row, col)
+                    sigs = script.get_signatures()
+                if sigs:
+                    sig = sigs[0]
+                    params = [p.name for p in sig.params]
+                    if params:
+                        formatted_params = []
+                        for i, p_name in enumerate(params):
+                            if i == arg_index:
+                                formatted_params.append(f"<b><span style='color: #ffffff; text-decoration: underline;'>{p_name}</span></b>")
+                            else:
+                                formatted_params.append(f"<span style='color: #a0a6b2;'>{p_name}</span>")
+                        return f"<span style='color: #56a8f5; font-weight: bold;'>{sig.name}</span>({', '.join(formatted_params)})"
+            except Exception:
+                pass
+
+        # Спроба отримати з локального AST
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == func_name:
+                    params = []
+                    for a in node.args.args:
+                        if a.arg not in ("self", "cls"):
+                            params.append(a.arg)
+                    if node.args.vararg:
+                        params.append(f"*{node.args.vararg.arg}")
+                    for kw in node.args.kwonlyargs:
+                        params.append(f"{kw.arg}=...")
+                    if node.args.kwarg:
+                        params.append(f"**{node.args.kwarg.arg}")
+                    if params:
+                        formatted_params = []
+                        for i, p_name in enumerate(params):
+                            if i == arg_index:
+                                formatted_params.append(f"<b><span style='color: #ffffff; text-decoration: underline;'>{p_name}</span></b>")
+                            else:
+                                formatted_params.append(f"<span style='color: #a0a6b2;'>{p_name}</span>")
+                        return f"<span style='color: #56a8f5; font-weight: bold;'>{func_name}</span>({', '.join(formatted_params)})"
+        except Exception:
+            pass
+
+        # Базовий словник сигнатур
+        if func_name in signatures_db:
+            params = signatures_db[func_name]
+            formatted_params = []
+            for i, p_name in enumerate(params):
+                if i == arg_index:
+                    formatted_params.append(f"<b><span style='color: #ffffff; text-decoration: underline;'>{p_name}</span></b>")
+                else:
+                    formatted_params.append(f"<span style='color: #a0a6b2;'>{p_name}</span>")
+            return f"<span style='color: #56a8f5; font-weight: bold;'>{func_name}</span>({', '.join(formatted_params)})"
+
+        return f"<span style='color: #56a8f5; font-weight: bold;'>{func_name}</span>(<b>param_{arg_index + 1}</b>)"
+
     def show_function_tooltip(self):
         cursor = self.textCursor()
         pos = cursor.position()
         code = self.toPlainText()
+        lines = code[:pos].splitlines()
+        row = len(lines)
+        col = len(lines[-1]) if lines else 0
+
         func_name, arg_index = self._get_current_function_call(code, pos)
         if func_name:
-            args = ["self", "arg1", "arg2"]
-            if arg_index < len(args):
-                args[arg_index] = f"<b>{args[arg_index]}</b>"
-            tooltip_text = f"{func_name}({', '.join(args)})"
-            QToolTip.showText(self.mapToGlobal(self.cursorRect().bottomRight()), tooltip_text)
+            tooltip_html = self._format_signature_tooltip(func_name, arg_index, code, row, col)
+            cr = self.cursorRect()
+            pos_global = self.mapToGlobal(cr.bottomLeft()) + QPoint(4, 6)
+            QToolTip.showText(pos_global, tooltip_html, self)
         else:
             QToolTip.hideText()
 
     def _get_current_function_call(self, code, pos):
-        open_paren = code.rfind('(', 0, pos)
-        if open_paren != -1:
-            match = re.search(r'([a-zA-Z_]\w*)\s*\(', code[:open_paren + 1])
+        if pos <= 0:
+            return None, 0
+        search_start = max(0, pos - 1500)
+        prefix = code[search_start:pos]
+
+        depth = 0
+        paren_pos = -1
+        arg_index = 0
+
+        for i in range(len(prefix) - 1, -1, -1):
+            ch = prefix[i]
+            if ch in (')', ']', '}'):
+                depth += 1
+            elif ch in ('(', '[', '{'):
+                if depth > 0:
+                    depth -= 1
+                else:
+                    if ch == '(':
+                        paren_pos = i
+                        break
+                    else:
+                        return None, 0
+            elif ch == ',' and depth == 0:
+                arg_index += 1
+
+        if paren_pos != -1:
+            match = re.search(r'([a-zA-Z_]\w*)\s*$', prefix[:paren_pos])
             if match:
                 func_name = match.group(1)
-                args_str = code[open_paren + 1:pos]
-                arg_index = args_str.count(',')
-                return func_name, arg_index
+                if func_name not in ('if', 'while', 'for', 'return', 'elif', 'with', 'assert', 'in'):
+                    return func_name, arg_index
         return None, 0
 
     def contextMenuEvent(self, event):
@@ -1492,7 +1872,7 @@ class CodeRunner(QThread):
                                 target_names = []
                                 for parent_stmt in ast.walk(tree):
                                     if isinstance(parent_stmt, ast.Assign):
-                                        if any(arg in ast.walk(parent_stmt.value) for _ in [1]):
+                                        if any(n is arg for n in ast.walk(parent_stmt.value)):
                                             for t in parent_stmt.targets:
                                                 if isinstance(t, ast.Name):
                                                     target_names.append(t.id.lower())
@@ -1628,8 +2008,10 @@ class CodeRunner(QThread):
 
         loc = {}
         glob = {"__name__": "__main__"}
+        user_vars = {}
 
         def universal_step_hook():
+            nonlocal user_vars
             if not self.running:
                 raise KeyboardInterrupt("Execution stopped")
 
@@ -1833,6 +2215,7 @@ class AdaptiveAnimationWidget(QWidget):
         super().__init__(parent)
 
         self.scene = QGraphicsScene()
+        self.scene.setBackgroundBrush(QBrush(QColor("#ffffff")))
         self.view = QGraphicsView(self.scene)
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setStyleSheet("background-color: #ffffff; border: 1px solid #cbd5e0; border-radius: 6px;")
@@ -3180,7 +3563,7 @@ class AdaptiveAnimationWidget(QWidget):
         y += 40
 
         test_expr = loop_info.get("test", "умова") if loop_info else "умова"
-        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", test_expr)
+        tokens = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", test_expr)
         candidates = [t for t in tokens if t in variables and t not in ("True", "False", "None", "len", "range", "int", "float", "str")]
         if candidates:
             loop_var = candidates[0]
@@ -4150,10 +4533,12 @@ class OutputTextEdit(QPlainTextEdit):
         self.waiting_for_input = False
         self.prompt_pos = 0
         self.setStyleSheet("""
-            background-color: #1e1e1e;
-            color: #bbbbbb;
-            font: 10pt Consolas;
-            border-top: 1px solid #444;
+            background-color: #1e1f22;
+            color: #bcbec4;
+            font-family: 'Consolas', monospace;
+            font-size: 10pt;
+            border: none;
+            padding: 4px;
         """)
 
     def append_output(self, text: str):
@@ -4397,8 +4782,8 @@ class PyCharmNewProjectDialog(QDialog):
         left_panel.setFixedWidth(200)
         left_panel.setStyleSheet("""
             QFrame {
-                background-color: #1e1f22;
-                border-right: 1px solid #393b40;
+                background-color: #1b1c1f;
+                border-right: 1px solid #282a2e;
             }
             QListWidget {
                 background-color: transparent;
@@ -5070,7 +5455,280 @@ class PipInstallWorker(QThread):
 # --- Головне вікно додатку з повною архітектурою PyCharm (Screenshots 1, 2, 3) ---
 
 
+# --- Кастомна ієрархічна модель та делегат дерева проєкту (ProjectTreeModel & Delegate) ---
+class ProjectTreeModel(QStandardItemModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.project_path = None
+
+    def filePath(self, index):
+        if not index.isValid():
+            return ""
+        return index.data(Qt.ItemDataRole.UserRole) or ""
+
+    def setRootPath(self, path):
+        self.project_path = path
+        return self.index(0, 0)
+
+
+class ProjectTreeItemDelegate(QStyledItemDelegate):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+    def sizeHint(self, option, index):
+        return QSize(240, 25)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = option.rect
+        is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        is_hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        if is_selected:
+            painter.setBrush(QBrush(QColor("#2e436e")))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect.adjusted(2, 1, -2, -1), 4, 4)
+        elif is_hover:
+            painter.setBrush(QBrush(QColor("#2b2d30")))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect.adjusted(2, 1, -2, -1), 4, 4)
+
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        name = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        path_hint = index.data(Qt.ItemDataRole.UserRole + 1) or ""
+        lib_root_tag = index.data(Qt.ItemDataRole.UserRole + 2) or ""
+
+        x = rect.x() + 4
+        if icon:
+            icon_rect = QRect(x, rect.y() + (rect.height() - 16) // 2, 16, 16)
+            if isinstance(icon, QIcon):
+                icon.paint(painter, icon_rect)
+            else:
+                painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, str(icon))
+            x += 22
+
+        # Draw main name
+        is_root = not index.parent().isValid()
+        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold if (is_selected or is_root) else QFont.Weight.Normal))
+        painter.setPen(QColor("#ffffff" if is_selected else "#dfdfdf"))
+        fm = painter.fontMetrics()
+        name_w = fm.horizontalAdvance(name)
+        text_y = rect.y() + (rect.height() + fm.ascent() - fm.descent()) // 2
+        painter.drawText(x, text_y, name)
+        x += name_w + 10
+
+        # Draw secondary label (path or library root tag)
+        if lib_root_tag:
+            painter.setFont(QFont("Segoe UI", 9))
+            painter.setPen(QColor("#6897bb"))
+            painter.drawText(x, text_y, lib_root_tag)
+        elif path_hint and path_hint != "system_node":
+            painter.setFont(QFont("Segoe UI", 9))
+            painter.setPen(QColor("#71757d"))
+            painter.drawText(x, text_y, path_hint)
+
+        painter.restore()
+
+
+def create_pc_badge_icon():
+    """Фірмовий квадратний логотип програми PC (PyCharm) для крайньої лівої іконки."""
+    pix = QPixmap(28, 28)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    # Dark rounded background
+    p.setBrush(QBrush(QColor("#212225")))
+    p.setPen(QPen(QColor("#393b40"), 1))
+    p.drawRoundedRect(QRectF(1, 1, 26, 26), 5, 5)
+    # Green accent strip on bottom
+    p.setBrush(QBrush(QColor("#21d789")))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(QRectF(4, 23, 20, 2.5), 1, 1)
+    # Letters PC in white bold
+    p.setPen(QColor("#ffffff"))
+    f = QFont("Segoe UI", 10, QFont.Weight.Bold)
+    p.setFont(f)
+    p.drawText(QRectF(0, 2, 28, 20), Qt.AlignmentFlag.AlignCenter, "PC")
+    p.end()
+    return QIcon(pix)
+
+
+PROJECT_BADGE_COLORS = [
+    ("#2b4e7a", "#386dbd"),  # Blue
+    ("#235446", "#34826c"),  # Teal/Emerald
+    ("#52366b", "#794f9e"),  # Purple
+    ("#694723", "#996733"),  # Amber
+    ("#5e2630", "#8c3847"),  # Crimson
+    ("#28495c", "#3a6d8a"),  # Steel
+]
+
+
+def get_project_initials(name: str) -> str:
+    """Визначає 2 перші літери / ініціали назви проєкту (наприклад, PP для PythonProject2, JD для JournalDoc)."""
+    clean = (name or "").strip()
+    if not clean:
+        return "PR"
+    # 1. CamelCase: capital letters (e.g. PythonProject2 -> PP, JournalDoc -> JD)
+    caps = [c for c in clean if c.isupper()]
+    if len(caps) >= 2:
+        return (caps[0] + caps[1]).upper()
+    # 2. Separators: space, underscore, hyphen or letter+digit boundaries (e.g. lab12026 -> L1, my_project -> MP)
+    parts = re.findall(r'[A-Za-z]+|[0-9]+', clean)
+    if len(parts) >= 2:
+        c1 = parts[0][0].upper()
+        c2 = parts[1][0].upper()
+        return c1 + c2
+    # 3. Fallback: first 2 characters
+    alphas = [c for c in clean if c.isalnum()]
+    if len(alphas) >= 2:
+        return (alphas[0] + alphas[1]).upper()
+    elif len(alphas) == 1:
+        return (alphas[0] + "P").upper()
+    return "PR"
+
+
+def create_project_badge_icon(name="Project"):
+    """Акуратний квадратний кольоровий бейдж із двома першими літерами / ініціалами назви проєкту."""
+    pix = QPixmap(28, 28)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    clean_name = (name or "Project").strip()
+    color_idx = sum(ord(c) for c in clean_name) % len(PROJECT_BADGE_COLORS)
+    bg_color, border_color = PROJECT_BADGE_COLORS[color_idx]
+
+    # Квадратний заокруглений кольоровий фон
+    p.setBrush(QBrush(QColor(bg_color)))
+    p.setPen(QPen(QColor(border_color), 1))
+    p.drawRoundedRect(QRectF(1, 1, 26, 26), 5, 5)
+
+    # Делікатна нижня зелена смужка-акцент PyCharm
+    p.setBrush(QBrush(QColor("#21d789")))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRoundedRect(QRectF(4, 23, 20, 2), 1, 1)
+
+    # Дві літери / ініціали білим шрифтом
+    p.setPen(QColor("#ffffff"))
+    initials = get_project_initials(clean_name)
+    f = QFont("Segoe UI", 9, QFont.Weight.Bold)
+    p.setFont(f)
+    p.drawText(QRectF(0, 1, 28, 22), Qt.AlignmentFlag.AlignCenter, initials)
+    p.end()
+    return QIcon(pix)
+
+
+class WindowIconButton(QToolButton):
+    """Кнопка логотипу програми з підтримкою стандартного віконного меню по правому кліку."""
+    rightClicked = pyqtSignal()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            self.rightClicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 # --- Головне вікно додатку у стилі PyCharm New UI (Screenshot 1, 2, 3) ---
+
+def format_compact_project_path(path_str):
+    r"""Форматує компактне представлення шляху проєкту (наприклад, ~\PycharmProjects\... або E:\...\lab)."""
+    if not path_str:
+        return "~\\PycharmProjects\\Project"
+    norm = os.path.normpath(path_str)
+    user_home = os.path.expanduser("~")
+    if norm.startswith(user_home):
+        rel = norm[len(user_home):].lstrip("\\/")
+        return f"~\\{rel}"
+    parts = norm.split(os.sep)
+    if len(parts) > 3:
+        return f"{parts[0]}\\{parts[1]}\\...\\{parts[-1]}"
+    return norm
+
+
+class ProjectCardAction(QWidgetAction):
+    """Картка проєкту у випадаючому меню Open Projects у стилі PyCharm New UI."""
+    def __init__(self, name: str, path: str, branch: str = "master", is_current: bool = False, on_click=None, parent=None):
+        super().__init__(parent)
+        self.on_click = on_click
+        card = QFrame()
+        card.setObjectName("cardFrame")
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        if is_current:
+            card.setStyleSheet("""
+                QFrame#cardFrame {
+                    background-color: #263347;
+                    border: 1px solid #365580;
+                    border-radius: 6px;
+                    margin: 1px 4px;
+                }
+                QFrame#cardFrame:hover {
+                    background-color: #2d3e57;
+                    border: 1px solid #486e9e;
+                }
+            """)
+        else:
+            card.setStyleSheet("""
+                QFrame#cardFrame {
+                    background-color: transparent;
+                    border: 1px solid transparent;
+                    border-radius: 6px;
+                    margin: 1px 4px;
+                }
+                QFrame#cardFrame:hover {
+                    background-color: #2e3136;
+                    border: 1px solid #393b40;
+                }
+            """)
+
+        layout = QHBoxLayout(card)
+        layout.setContentsMargins(8, 6, 10, 6)
+        layout.setSpacing(10)
+
+        # Монограмний бейдж
+        badge_lbl = QLabel()
+        badge_lbl.setPixmap(create_project_badge_icon(name).pixmap(24, 24))
+        layout.addWidget(badge_lbl)
+
+        # Назва та компактний шлях
+        info_layout = QVBoxLayout()
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.setSpacing(2)
+
+        name_lbl = QLabel(name)
+        name_lbl.setStyleSheet("color: #ffffff; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; font-weight: bold;")
+        info_layout.addWidget(name_lbl)
+
+        c_path = format_compact_project_path(path)
+        branch_part = f"  •  🌿 {branch}" if branch else ""
+        sub_lbl = QLabel(f"{c_path}{branch_part}")
+        sub_lbl.setStyleSheet("color: #8c9099; font-family: 'Segoe UI', sans-serif; font-size: 8pt;")
+        info_layout.addWidget(sub_lbl)
+
+        layout.addLayout(info_layout)
+        layout.addStretch()
+
+        if is_current:
+            check_lbl = QLabel("✓")
+            check_lbl.setStyleSheet("color: #56a8f5; font-size: 11pt; font-weight: bold; padding-left: 6px;")
+            layout.addWidget(check_lbl)
+
+        def handle_mouse_press(e):
+            if e.button() == Qt.MouseButton.LeftButton:
+                if parent and hasattr(parent, "close"):
+                    parent.close()
+                if self.on_click:
+                    self.on_click()
+            super(QFrame, card).mousePressEvent(e)
+
+        card.mousePressEvent = handle_mouse_press
+        self.setDefaultWidget(card)
+
+
 class MainWindow(QMainWindow):
     def _safely_terminate_thread(self, thread, timeout_ms=1000):
         """Безпечно зупиняє та очікує завершення QThread без аварійного падіння."""
@@ -5213,27 +5871,59 @@ class MainWindow(QMainWindow):
         self.tab_widget.setUsesScrollButtons(True)
         self.tab_widget.setElideMode(Qt.TextElideMode.ElideNone)
         self.tab_widget.setStyleSheet("""
-            QTabBar::tab {
-                min-width: 110px;
-                padding: 6px 14px;
-                font-family: 'Consolas', 'Segoe UI';
-                font-size: 10pt;
+            QTabWidget {
+                background-color: #1b1c1f;
+                border: none;
+            }
+            QTabWidget::pane {
+                border: none;
                 background-color: #1e1f22;
+                top: 0px;
+            }
+            QTabBar {
+                background-color: #1b1c1f;
+                border: none;
+                qproperty-drawBase: 0;
+            }
+            QTabBar::tab {
+                min-width: 95px;
+                padding: 7px 16px 6px 14px;
+                font-family: 'Segoe UI', 'Consolas', monospace;
+                font-size: 9.5pt;
+                background-color: #232529;
                 color: #8c9099;
-                border: 1px solid #2b2d30;
+                border: 1px solid #282a2e;
                 border-bottom: none;
-                border-top-left-radius: 4px;
-                border-top-right-radius: 4px;
-                margin-right: 2px;
+                border-top-left-radius: 10px;
+                border-top-right-radius: 10px;
+                margin-right: 4px;
+                margin-top: 4px;
+                margin-bottom: 0px;
             }
             QTabBar::tab:selected {
-                background-color: #2b2d30;
-                color: #ffffff;
+                background-color: #1e1f22;
+                color: #dfe1e5;
                 font-weight: bold;
-                border-bottom: 2px solid #3574f0;
+                border: 1px solid #2b2e34;
+                border-bottom: 1px solid #1e1f22;
+                margin-top: 2px;
             }
             QTabBar::tab:hover:!selected {
-                background-color: #26282d;
+                background-color: #282a2f;
+                color: #bcbec4;
+                border: 1px solid #33363d;
+                border-bottom: none;
+            }
+            QTabBar::close-button {
+                subcontrol-position: right;
+                margin-left: 6px;
+                margin-right: 2px;
+                padding: 2px;
+                border-radius: 4px;
+            }
+            QTabBar::close-button:hover {
+                background-color: #393b40;
+                color: #ffffff;
             }
         """)
 
@@ -5260,7 +5950,7 @@ class MainWindow(QMainWindow):
         self.run_tool_window.setStyleSheet("""
             QFrame {
                 background-color: #1e1f22;
-                border-top: 1px solid #393b40;
+                border-top: 1px solid #282a2e;
             }
         """)
         rtw_layout = QVBoxLayout(self.run_tool_window)
@@ -5270,7 +5960,7 @@ class MainWindow(QMainWindow):
         # Заголовок панелі Run у стилі PyCharm
         run_header_bar = QFrame()
         run_header_bar.setFixedHeight(28)
-        run_header_bar.setStyleSheet("background-color: #2b2d30; border-bottom: 1px solid #393b40; padding: 0 6px;")
+        run_header_bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e; padding: 0 6px;")
         rhb_layout = QHBoxLayout(run_header_bar)
         rhb_layout.setContentsMargins(8, 0, 8, 0)
         rhb_layout.setSpacing(8)
@@ -5305,16 +5995,16 @@ class MainWindow(QMainWindow):
         # Нижня панель результату виконання коду прихована за замовчуванням
         self.run_tool_window.hide()
 
-        # 4. Дерево проєкту (QTreeView з розширеним контекстним меню)
-        self.fs_model = QFileSystemModel()
-        self.fs_model.setFilter(QDir.Filter.AllDirs | QDir.Filter.Files | QDir.Filter.NoDotAndDotDot)
-
+        # 4. Дерево проєкту (QTreeView з кастомною ієрархічною моделлю та делегатом)
+        self.fs_model = ProjectTreeModel(self)
         self.tree_view = QTreeView()
         self.tree_view.setModel(self.fs_model)
-        self.tree_view.doubleClicked.connect(self.open_file_from_tree)
+        self.tree_item_delegate = ProjectTreeItemDelegate(self.tree_view)
+        self.tree_view.setItemDelegate(self.tree_item_delegate)
         self.tree_view.setHeaderHidden(True)
-        for col in range(1, 4):
-            self.tree_view.hideColumn(col)
+        self.tree_view.setIndentation(16)
+        self.tree_view.setAnimated(True)
+        self.tree_view.doubleClicked.connect(self.open_file_from_tree)
         self.tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree_view.customContextMenuRequested.connect(self.show_tree_context_menu)
 
@@ -5327,7 +6017,7 @@ class MainWindow(QMainWindow):
         # Заголовок Project ▾
         proj_hdr_frame = QFrame()
         proj_hdr_frame.setFixedHeight(30)
-        proj_hdr_frame.setStyleSheet("background-color: #2b2d30; border-bottom: 1px solid #393b40; padding: 2px 8px;")
+        proj_hdr_frame.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e; padding: 2px 8px;")
         ph_layout = QHBoxLayout(proj_hdr_frame)
         ph_layout.setContentsMargins(6, 0, 6, 0)
         ph_layout.setSpacing(4)
@@ -5351,25 +6041,6 @@ class MainWindow(QMainWindow):
         pdw_layout.addWidget(proj_hdr_frame)
         pdw_layout.addWidget(self.tree_view)
 
-        # Нижня частина дерева: External Libraries та Scratches and Consoles (Screenshot 2, 3)
-        aux_frame = QFrame()
-        aux_frame.setStyleSheet("background-color: #1e1f22; border-top: 1px solid #393b40;")
-        aux_layout = QVBoxLayout(aux_frame)
-        aux_layout.setContentsMargins(10, 6, 6, 6)
-        aux_layout.setSpacing(4)
-
-        ext_lib_btn = QPushButton("› 📚 External Libraries")
-        ext_lib_btn.setStyleSheet("text-align: left; background: transparent; color: #8c9099; border: none; font-size: 9pt;")
-        ext_lib_btn.clicked.connect(lambda: self.status_bar.showMessage("External Libraries: Python Standard Library & site-packages", 2500))
-
-        scratches_btn = QPushButton("› 📝 Scratches and Consoles")
-        scratches_btn.setStyleSheet("text-align: left; background: transparent; color: #8c9099; border: none; font-size: 9pt;")
-        scratches_btn.clicked.connect(self.create_scratch_file)
-
-        aux_layout.addWidget(ext_lib_btn)
-        aux_layout.addWidget(scratches_btn)
-        pdw_layout.addWidget(aux_frame)
-
         self.file_dock = QDockWidget("📁 Project", self)
         self.file_dock.setTitleBarWidget(QWidget()) # прихований системний заголовок для кастомного
         self.file_dock.setWidget(project_dock_widget)
@@ -5391,25 +6062,25 @@ class MainWindow(QMainWindow):
         self.top_header_bar.setStyleSheet("""
             QFrame {
                 background-color: #1e1f22;
-                border-bottom: 1px solid #393b40;
+                border-bottom: 1px solid #282a2e;
             }
             QLabel {
                 color: #dfdfdf;
-                font-family: 'Segoe UI';
+                font-family: 'Segoe UI', Arial, sans-serif;
                 font-size: 9.5pt;
             }
             QToolButton, QPushButton {
                 background-color: transparent;
-                color: #dfdfdf;
+                color: #dfe1e5;
                 border: 1px solid transparent;
-                border-radius: 4px;
+                border-radius: 5px;
                 padding: 4px 8px;
-                font-family: 'Segoe UI';
+                font-family: 'Segoe UI', Arial, sans-serif;
                 font-size: 9.5pt;
             }
             QToolButton:hover, QPushButton:hover {
                 background-color: #2b2d30;
-                border: 1px solid #4e5157;
+                border: 1px solid #393b40;
                 color: #ffffff;
             }
         """)
@@ -5417,23 +6088,28 @@ class MainWindow(QMainWindow):
         th_layout.setContentsMargins(8, 0, 8, 0)
         th_layout.setSpacing(6)
 
-        # 1. Значок проєкту зліва (меню керування проєктом: New Project, Open, Recent Projects, Close, Rename)
-        self.proj_icon_btn = QToolButton()
-        self.proj_icon_btn.setText("🐍")
-        self.proj_icon_btn.setToolTip("Project Menu (New, Open, Recent, Close, Rename)")
+        # 1. Значок програми зліва (логотип PC із стандартним віконним контекстним меню по правому кліку)
+        self.proj_icon_btn = WindowIconButton()
+        self.proj_icon_btn.setIcon(create_pc_badge_icon())
+        self.proj_icon_btn.setIconSize(QSize(28, 28))
+        self.proj_icon_btn.setFixedSize(32, 32)
+        self.proj_icon_btn.setToolTip("PyCharm (Right-click for window controls: Restore, Minimize, Maximize, Close)")
         self.proj_icon_btn.setStyleSheet("""
             QToolButton {
-                font-size: 13pt;
-                padding: 2px 4px;
+                background-color: transparent;
                 border: 1px solid transparent;
-                border-radius: 4px;
+                border-radius: 6px;
+                padding: 1px;
             }
             QToolButton:hover {
                 background-color: #2b2d30;
-                border: 1px solid #4e5157;
+                border: 1px solid #393b40;
             }
         """)
-        self.proj_icon_btn.clicked.connect(self.open_project_management_menu)
+        self.proj_icon_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.proj_icon_btn.customContextMenuRequested.connect(lambda pt: self.show_window_control_menu())
+        self.proj_icon_btn.rightClicked.connect(self.show_window_control_menu)
+        self.proj_icon_btn.clicked.connect(self.show_window_control_menu)
         th_layout.addWidget(self.proj_icon_btn)
 
         # 2. Стек для перемикання між компактним режимом (≡) та горизонтальним рядком меню
@@ -5473,17 +6149,21 @@ class MainWindow(QMainWindow):
         self.proj_py_files_btn.setStyleSheet("""
             QToolButton {
                 font-weight: bold;
-                color: #ffffff;
+                color: #dfe1e5;
                 padding: 4px 10px;
-                border: 1px solid transparent;
-                border-radius: 4px;
+                background-color: #232529;
+                border: 1px solid #282a2e;
+                border-radius: 6px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
             }
             QToolButton:hover {
                 background-color: #2b2d30;
-                border: 1px solid #4e5157;
+                border: 1px solid #393b40;
+                color: #ffffff;
             }
         """)
-        self.proj_py_files_btn.clicked.connect(self.open_project_py_files_menu)
+        self.proj_py_files_btn.clicked.connect(lambda: self.open_project_selector_menu(self.proj_py_files_btn))
         self.proj_dropdown_btn = self.proj_py_files_btn
         hcp_layout.addWidget(self.proj_py_files_btn)
 
@@ -5750,8 +6430,8 @@ class MainWindow(QMainWindow):
         self.left_tool_stripe.setFixedWidth(42)
         self.left_tool_stripe.setStyleSheet("""
             QFrame {
-                background-color: #1e1f22;
-                border-right: 1px solid #393b40;
+                background-color: #1b1c1f;
+                border-right: 1px solid #282a2e;
             }
             QToolButton {
                 background-color: transparent;
@@ -5819,8 +6499,8 @@ class MainWindow(QMainWindow):
         self.right_tool_stripe.setFixedWidth(38)
         self.right_tool_stripe.setStyleSheet("""
             QFrame {
-                background-color: #1e1f22;
-                border-left: 1px solid #393b40;
+                background-color: #1b1c1f;
+                border-left: 1px solid #282a2e;
             }
             QToolButton {
                 background-color: transparent;
@@ -5864,11 +6544,11 @@ class MainWindow(QMainWindow):
         self.nav_bar.setFixedHeight(26)
         self.nav_bar.setStyleSheet("""
             background-color: #1e1f22;
-            color: #9aa0a6;
+            color: #8c9099;
             font-family: 'Consolas', 'Segoe UI';
             font-size: 9pt;
             padding: 3px 10px;
-            border-top: 1px solid #393b40;
+            border-top: 1px solid #282a2e;
         """)
 
         # Компоновка центральної робочої зони
@@ -5893,9 +6573,9 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.status_bar.setStyleSheet("""
             QStatusBar {
-                background-color: #1e1f22;
+                background-color: #1b1c1f;
                 color: #dfdfdf;
-                border-top: 1px solid #393b40;
+                border-top: 1px solid #282a2e;
                 font-family: 'Segoe UI';
                 font-size: 9pt;
             }
@@ -5946,7 +6626,7 @@ class MainWindow(QMainWindow):
             add_recent_project(self.project_path)
             self.load_project_folder(self.project_path)
         else:
-            self.fs_model.setRootPath(QDir.rootPath())
+            self.fs_model.clear()
             self.new_tab(content="", filepath=None)
 
         self.update_interpreter_status()
@@ -6030,26 +6710,83 @@ class MainWindow(QMainWindow):
         self.file_dock.setVisible(visible)
         self.btn_tool_project.setChecked(visible)
 
-    def open_project_management_menu(self):
-        m = self.create_styled_menu()
-        m.addAction("New Project...", self.open_new_project_dialog)
-        m.addAction("Open...", self.open_project_dialog)
-        recents = load_recent_projects()
-        rec_sub = m.addMenu("Recent Projects")
-        if recents:
-            for r in recents[:8]:
-                rec_sub.addAction(os.path.basename(r), lambda path=r: self.open_project_folder_with_mode(path))
-            rec_sub.addSeparator()
-            rec_sub.addAction("Clear List", lambda: (clear_recent_projects(), self.status_bar.showMessage("Список очищено", 2000)))
-        else:
-            rec_sub.addAction("(No recent projects)").setEnabled(False)
-        m.addSeparator()
-        m.addAction("Close Project", self.close_project)
-        m.addAction("Rename Project...", self.rename_project)
-        m.exec(self.proj_icon_btn.mapToGlobal(QPoint(0, self.proj_icon_btn.height())))
 
-    def open_project_py_files_menu(self):
+    def open_pycharm_home(self):
+        """Повернення до вікна привітання / вибору проєкту (PyCharm Home)."""
+        self.welcome_home = PyCharmWelcomeWindow()
+        def on_proj(p):
+            global main_win
+            main_win = MainWindow(initial_project_path=p)
+            main_win.show()
+        self.welcome_home.project_selected.connect(on_proj)
+        self.welcome_home.show()
+        self.close()
+
+    def open_project_selector_menu(self, source_btn=None):
+        """Стилізований випадаючий список проєктів у стилі PyCharm New UI."""
+        btn = source_btn or getattr(self, "proj_py_files_btn", None) or getattr(self, "proj_icon_btn", None)
         m = self.create_styled_menu()
+        m.setMinimumWidth(320)
+
+        # 1. Головні дії: Open..., Clone Repository..., PyCharm Home
+        act_open = m.addAction("📂  Open...")
+        act_open.triggered.connect(self.open_project_dialog)
+
+        act_clone = m.addAction("📥  Clone Repository...")
+        act_clone.triggered.connect(self.open_vcs_dialog)
+
+        act_home = m.addAction("🏠  PyCharm Home")
+        act_home.triggered.connect(self.open_pycharm_home)
+
+        m.addSeparator()
+
+        # 2. Заголовок секції: Open Projects
+        hdr_action = QWidgetAction(m)
+        lbl_hdr = QLabel("Open Projects")
+        lbl_hdr.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: bold; padding: 6px 12px 3px 12px; background: transparent;")
+        hdr_action.setDefaultWidget(lbl_hdr)
+        m.addAction(hdr_action)
+
+        curr_path = self.project_path or ""
+        curr_name = os.path.basename(curr_path) if curr_path else "Project"
+        branch_name = getattr(self, "git_branch", "master") or "master"
+
+        # 3. Картка поточного відкритого проєкту
+        curr_card = ProjectCardAction(
+            name=curr_name,
+            path=curr_path,
+            branch=branch_name,
+            is_current=True,
+            on_click=None,
+            parent=m
+        )
+        m.addAction(curr_card)
+
+        # 4. Інші нещодавні проєкти для швидкого перемикання
+        recents = load_recent_projects()
+        other_recents = [r for r in recents if os.path.normpath(r) != os.path.normpath(curr_path)] if curr_path else recents
+
+        if other_recents:
+            m.addSeparator()
+            rec_hdr_action = QWidgetAction(m)
+            lbl_rec_hdr = QLabel("Recent Projects")
+            lbl_rec_hdr.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: bold; padding: 4px 12px 2px 12px; background: transparent;")
+            rec_hdr_action.setDefaultWidget(lbl_rec_hdr)
+            m.addAction(rec_hdr_action)
+
+            for r_path in other_recents[:6]:
+                r_name = os.path.basename(r_path) or r_path
+                card = ProjectCardAction(
+                    name=r_name,
+                    path=r_path,
+                    branch="",
+                    is_current=False,
+                    on_click=lambda p=r_path: self.open_project_folder_with_mode(p),
+                    parent=m
+                )
+                m.addAction(card)
+
+        # 5. Файли у проєкті (для зручного доступу)
         if self.project_path and os.path.exists(self.project_path):
             py_files = []
             for root, dirs, files in os.walk(self.project_path):
@@ -6061,17 +6798,57 @@ class MainWindow(QMainWindow):
                         py_files.append((rel, os.path.join(root, f)))
             py_files.sort()
             if py_files:
-                for rel, full_path in py_files:
-                    m.addAction(f"📄 {rel}", lambda p=full_path: self.open_or_switch_to_py_file(p))
-            else:
-                m.addAction("(Немає .py файлів у проєкті)").setEnabled(False)
-            m.addSeparator()
-            m.addAction("➕ New Python File...", self.create_new_file_in_project)
+                m.addSeparator()
+                files_menu = m.addMenu("📄  Files in Project")
+                for rel, full_p in py_files[:20]:
+                    files_menu.addAction(rel, lambda p=full_p: self.open_or_switch_to_py_file(p))
+
+        m.addSeparator()
+        act_new = m.addAction("➕  New Project...")
+        act_new.triggered.connect(self.open_new_project_dialog)
+
+        act_close = m.addAction("✕  Close Project")
+        act_close.triggered.connect(self.close_project)
+
+        if btn:
+            m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
         else:
-            m.addAction("(Проєкт не відкрито)").setEnabled(False)
-            m.addSeparator()
-            m.addAction("📂 Open Project...", self.open_project_dialog)
-        m.exec(self.proj_py_files_btn.mapToGlobal(QPoint(0, self.proj_py_files_btn.height())))
+            m.exec(QCursor.pos())
+
+    def show_window_control_menu(self, pos=None):
+        """Стандартне віконне контекстне меню керування вікном (Restore, Minimize, Maximize, Close)."""
+        m = self.create_styled_menu()
+        m.setMinimumWidth(160)
+
+        is_max = self.isMaximized()
+
+        act_restore = m.addAction("Restore")
+        act_restore.setEnabled(is_max)
+        act_restore.triggered.connect(self.showNormal)
+
+        act_min = m.addAction("Minimize")
+        act_min.triggered.connect(self.showMinimized)
+
+        act_max = m.addAction("Maximize")
+        act_max.setEnabled(not is_max)
+        act_max.triggered.connect(self.showMaximized)
+
+        m.addSeparator()
+
+        act_close = m.addAction("Close\tAlt+F4")
+        act_close.triggered.connect(self.close)
+
+        btn = getattr(self, "proj_icon_btn", None)
+        if btn:
+            m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 2)))
+        else:
+            m.exec(QCursor.pos())
+
+    def open_project_management_menu(self):
+        self.show_window_control_menu()
+
+    def open_project_py_files_menu(self):
+        self.open_project_selector_menu(getattr(self, "proj_py_files_btn", None))
 
     def open_or_switch_to_py_file(self, full_path):
         if not os.path.exists(full_path):
@@ -6415,13 +7192,15 @@ class MainWindow(QMainWindow):
         self.file_paths.clear()
         self.modified_tabs.clear()
         self.tab_widget.clear()
-        self.fs_model.setRootPath(QDir.rootPath())
-        self.tree_view.setRootIndex(self.fs_model.index(""))
+        self.fs_model.clear()
         self.refresh_py_files_dropdown()
         self.update_empty_placeholder()
         self.update_navigation_bar()
         self.update_interpreter_status()
-        if hasattr(self, "proj_py_files_btn"): self.proj_py_files_btn.setText("📁 Project ▾")
+        if hasattr(self, 'proj_icon_btn'):
+            self.proj_icon_btn.setIcon(create_pc_badge_icon())
+        if hasattr(self, "proj_py_files_btn"):
+            self.proj_py_files_btn.setText("📁 Project ▾")
         if hasattr(self, 'run_tool_window'):
             self.run_tool_window.hide()
         self.output.clear()
@@ -6569,7 +7348,8 @@ class MainWindow(QMainWindow):
     def update_navigation_bar(self):
         editor = self.current_editor()
         proj_name = os.path.basename(self.project_path) if self.project_path else "Project"
-        self.proj_py_files_btn.setText(f"📁 {proj_name} ▾")
+        self.proj_py_files_btn.setText(f"{proj_name} ▾")
+        self.proj_py_files_btn.setIcon(create_project_badge_icon(proj_name))
         if editor:
             path = self.file_paths.get(editor)
             if path:
@@ -6646,17 +7426,141 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def populate_project_tree(self, folder_path):
+        self.fs_model.clear()
+        if not folder_path or not os.path.exists(folder_path):
+            return
+
+        proj_name = os.path.basename(folder_path) or folder_path
+        root_item = QStandardItem(proj_name)
+        root_item.setData(folder_path, Qt.ItemDataRole.UserRole)
+        root_item.setData(folder_path, Qt.ItemDataRole.UserRole + 1)
+        root_item.setData("📁", Qt.ItemDataRole.DecorationRole)
+
+        def add_dir_children(parent_item, dir_path):
+            try:
+                entries = os.scandir(dir_path)
+                dirs = []
+                files = []
+                for entry in entries:
+                    if entry.name in (".git", "__pycache__"):
+                        continue
+                    if entry.is_dir():
+                        dirs.append(entry)
+                    else:
+                        files.append(entry)
+                dirs.sort(key=lambda e: e.name.lower())
+                files.sort(key=lambda e: e.name.lower())
+
+                if parent_item == root_item:
+                    venv_dirs = [d for d in dirs if d.name in (".venv", "venv")]
+                    other_dirs = [d for d in dirs if d.name not in (".venv", "venv")]
+                    ordered_dirs = venv_dirs + other_dirs
+                else:
+                    ordered_dirs = dirs
+
+                for d in ordered_dirs:
+                    d_item = QStandardItem(d.name)
+                    d_item.setData(d.path, Qt.ItemDataRole.UserRole)
+                    d_item.setData("📁", Qt.ItemDataRole.DecorationRole)
+                    if d.name in (".venv", "venv"):
+                        d_item.setData("library root", Qt.ItemDataRole.UserRole + 2)
+                        add_dir_children(d_item, d.path)
+                    else:
+                        add_dir_children(d_item, d.path)
+                    parent_item.appendRow(d_item)
+
+                for f in files:
+                    f_item = QStandardItem(f.name)
+                    f_item.setData(f.path, Qt.ItemDataRole.UserRole)
+                    if f.name.endswith(".py"):
+                        f_item.setData("🐍", Qt.ItemDataRole.DecorationRole)
+                    elif f.name.endswith(".html"):
+                        f_item.setData("<>", Qt.ItemDataRole.DecorationRole)
+                    elif f.name.endswith(".zip"):
+                        f_item.setData("📦", Qt.ItemDataRole.DecorationRole)
+                    else:
+                        f_item.setData("📄", Qt.ItemDataRole.DecorationRole)
+                    parent_item.appendRow(f_item)
+            except Exception:
+                pass
+
+        add_dir_children(root_item, folder_path)
+        self.fs_model.appendRow(root_item)
+
+        # 2. External Libraries
+        ext_lib = QStandardItem("External Libraries")
+        ext_lib.setData("external_libraries", Qt.ItemDataRole.UserRole)
+        ext_lib.setData("system_node", Qt.ItemDataRole.UserRole + 1)
+        ext_lib.setData("📚", Qt.ItemDataRole.DecorationRole)
+
+        curr_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+        py_lib_item = QStandardItem(f"< Python {curr_ver} >")
+        py_lib_item.setData(sys.executable, Qt.ItemDataRole.UserRole)
+        py_lib_item.setData(sys.executable, Qt.ItemDataRole.UserRole + 1)
+        py_lib_item.setData("🐍", Qt.ItemDataRole.DecorationRole)
+        ext_lib.appendRow(py_lib_item)
+
+        venv_site = os.path.join(folder_path, "venv", "Lib", "site-packages") if sys.platform == "win32" else os.path.join(folder_path, "venv", "lib", f"python{curr_ver}", "site-packages")
+        if not os.path.exists(venv_site):
+            venv_site = os.path.join(folder_path, ".venv", "Lib", "site-packages") if sys.platform == "win32" else os.path.join(folder_path, ".venv", "lib", f"python{curr_ver}", "site-packages")
+        if os.path.exists(venv_site):
+            sp_item = QStandardItem("< site-packages >")
+            sp_item.setData(venv_site, Qt.ItemDataRole.UserRole)
+            sp_item.setData(venv_site, Qt.ItemDataRole.UserRole + 1)
+            sp_item.setData("📦", Qt.ItemDataRole.DecorationRole)
+            ext_lib.appendRow(sp_item)
+
+        self.fs_model.appendRow(ext_lib)
+
+        # 3. Scratches and Consoles
+        scratches = QStandardItem("Scratches and Consoles")
+        scratches.setData("scratches_and_consoles", Qt.ItemDataRole.UserRole)
+        scratches.setData("system_node", Qt.ItemDataRole.UserRole + 1)
+        scratches.setData("📝", Qt.ItemDataRole.DecorationRole)
+
+        scratch_dir = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_scratches")
+        os.makedirs(scratch_dir, exist_ok=True)
+        scratch_sub = QStandardItem("Scratches")
+        scratch_sub.setData(scratch_dir, Qt.ItemDataRole.UserRole)
+        scratch_sub.setData("📝", Qt.ItemDataRole.DecorationRole)
+        try:
+            for sf in os.listdir(scratch_dir):
+                if sf.endswith(".py"):
+                    s_item = QStandardItem(sf)
+                    s_item.setData(os.path.join(scratch_dir, sf), Qt.ItemDataRole.UserRole)
+                    s_item.setData("🐍", Qt.ItemDataRole.DecorationRole)
+                    scratch_sub.appendRow(s_item)
+        except Exception:
+            pass
+        scratches.appendRow(scratch_sub)
+
+        consoles_sub = QStandardItem("Extensions")
+        consoles_sub.setData("extensions", Qt.ItemDataRole.UserRole)
+        consoles_sub.setData("⚙", Qt.ItemDataRole.DecorationRole)
+        scratches.appendRow(consoles_sub)
+
+        self.fs_model.appendRow(scratches)
+
+        root_index = self.fs_model.indexFromItem(root_item)
+        self.tree_view.expand(root_index)
+
     def load_project_folder(self, folder_path):
         if hasattr(self, "session_state"):
             self.session_state.set_project(folder_path)
         self.project_path = folder_path
-        root_index = self.fs_model.setRootPath(folder_path)
-        self.tree_view.setRootIndex(root_index)
-        self.tree_view.expand(root_index)
+        self.populate_project_tree(folder_path)
 
         self.refresh_py_files_dropdown()
         self.update_interpreter_status()
         self.update_navigation_bar()
+
+        proj_name = os.path.basename(folder_path) or folder_path
+        if hasattr(self, 'proj_icon_btn'):
+            self.proj_icon_btn.setIcon(create_pc_badge_icon())
+        if hasattr(self, 'proj_py_files_btn'):
+            self.proj_py_files_btn.setText(f"{proj_name} ▾")
+        self.proj_py_files_btn.setIcon(create_project_badge_icon(proj_name))
 
         main_file = os.path.join(folder_path, "main.py")
         if os.path.exists(main_file):
@@ -6719,6 +7623,17 @@ class MainWindow(QMainWindow):
 
         # Глобальні стилі заокруглень для всіх списків, випадаючих меню та скролбарів (PyCharm New UI Dark)
         global_style = """
+            /* Спливаючі довідки QToolTip у темному стилі */
+            QToolTip {
+                background-color: #2b2d30;
+                color: #dfdfdf;
+                border: 1px solid #4e5157;
+                border-radius: 6px;
+                padding: 5px 9px;
+                font-family: 'Consolas', 'Segoe UI', monospace;
+                font-size: 9.5pt;
+            }
+
             /* Списки та дерева: заокруглення контейнера 8px, тонка рамка #393b40, внутрішні відступи 4px */
             QListWidget, QListView, QTreeView {
                 background-color: #1e1f22;
@@ -6827,6 +7742,36 @@ class MainWindow(QMainWindow):
             QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
                 background: transparent;
             }
+
+            /* Спліттери з м'якими безшовними стиками */
+            QSplitter {
+                background-color: #1e1f22;
+            }
+            QSplitter::handle {
+                background-color: #232529;
+            }
+            QSplitter::handle:horizontal {
+                width: 2px;
+            }
+            QSplitter::handle:vertical {
+                height: 2px;
+            }
+            QSplitter::handle:hover {
+                background-color: #3574f0;
+            }
+
+            /* Док-панелі без білих рамок */
+            QDockWidget {
+                background-color: #1e1f22;
+                color: #dfdfdf;
+                border: none;
+            }
+            QDockWidget::title {
+                background-color: #232529;
+                color: #dfdfdf;
+                padding: 4px;
+                border-bottom: 1px solid #282a2e;
+            }
         """
         self.setStyleSheet(global_style)
 
@@ -6853,6 +7798,35 @@ class MainWindow(QMainWindow):
         icon_str = "🐍" if name.endswith(".py") else ("<>" if name.endswith(".html") else "📄")
         index = self.tab_widget.addTab(editor, f"{icon_str} {name}")
         self.tab_widget.setCurrentWidget(editor)
+
+        # Кастомна кнопка закриття × на вкладці
+        close_btn = QToolButton(self.tab_widget.tabBar())
+        close_btn.setText("×")
+        close_btn.setFixedSize(18, 18)
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.setToolTip("Close Tab (Ctrl+W)")
+        close_btn.setStyleSheet("""
+            QToolButton {
+                color: #8c9099;
+                background: transparent;
+                border: none;
+                border-radius: 4px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 11pt;
+                font-weight: bold;
+                padding-bottom: 2px;
+            }
+            QToolButton:hover {
+                color: #ffffff;
+                background-color: #393b40;
+            }
+            QToolButton:pressed {
+                color: #ffffff;
+                background-color: #c53030;
+            }
+        """)
+        close_btn.clicked.connect(lambda checked=False, ed=editor: self.close_tab(self.tab_widget.indexOf(ed)))
+        self.tab_widget.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close_btn)
 
         if filepath:
             editor.setPlainText(content)
@@ -6960,7 +7934,18 @@ class MainWindow(QMainWindow):
         return ext in text_exts
 
     def open_file_from_tree(self, index):
+        if not index.isValid():
+            return
         path = self.fs_model.filePath(index)
+        if not path:
+            return
+        if path == "scratches_and_consoles" or "Scratches" in (index.data(Qt.ItemDataRole.DisplayRole) or ""):
+            self.create_scratch_file()
+            return
+        if path == "external_libraries":
+            self.status_bar.showMessage("External Libraries: Python Standard Library & site-packages", 2500)
+            return
+
         if os.path.isfile(path) and self.is_probably_text_file(path):
             for idx in range(self.tab_widget.count()):
                 editor = self.tab_widget.widget(idx)
@@ -7317,6 +8302,8 @@ class MainWindow(QMainWindow):
                     f.write("")
                 self.new_tab("", file_path)
                 self.refresh_py_files_dropdown()
+                if self.project_path:
+                    self.populate_project_tree(self.project_path)
             except Exception as e:
                 QMessageBox.critical(self, "Error", str(e))
 
@@ -7326,6 +8313,8 @@ class MainWindow(QMainWindow):
             dir_path = os.path.join(target_dir, name.strip())
             try:
                 os.makedirs(dir_path, exist_ok=True)
+                if self.project_path:
+                    self.populate_project_tree(self.project_path)
             except Exception as e:
                 QMessageBox.critical(self, "Error", str(e))
 
@@ -7427,6 +8416,8 @@ class MainWindow(QMainWindow):
                         self.tab_widget.setTabText(tab_idx, new_name.strip())
                 self.refresh_py_files_dropdown()
                 self.update_navigation_bar()
+                if self.project_path:
+                    self.populate_project_tree(self.project_path)
             except Exception as e:
                 QMessageBox.critical(self, "Error", f"Failed to rename:\n{str(e)}")
 
@@ -7450,6 +8441,8 @@ class MainWindow(QMainWindow):
                         self.modified_tabs.discard(ed)
                 self.refresh_py_files_dropdown()
                 self.update_empty_placeholder()
+                if self.project_path:
+                    self.populate_project_tree(self.project_path)
             except Exception as e:
                 QMessageBox.critical(self, "Error", str(e))
 
@@ -7501,6 +8494,8 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def close_tab(self, index):
+        if index < 0 or index >= self.tab_widget.count():
+            return
         editor = self.tab_widget.widget(index)
         if editor in self.modified_tabs:
             reply = QMessageBox.question(
