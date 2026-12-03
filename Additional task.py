@@ -140,6 +140,15 @@ class PythonHighlighter(QSyntaxHighlighter):
         self.fmt_delimiter = QTextCharFormat()
         self.fmt_delimiter.setForeground(QColor("#bcbec4"))
 
+                # Вбудовані функції та типи (int, input, range, print тощо) (#56a8f5)
+        builtins_names = [
+            "int", "input", "range", "print", "len", "str", "float", "bool",
+            "list", "dict", "set", "tuple", "open", "abs", "sum", "min", "max",
+            "round", "sorted", "enumerate", "zip", "isinstance", "type", "super"
+        ]
+        for bf in builtins_names:
+            self.rules.append((QRegularExpression(r'\b' + bf + r'\b'), self.fmt_func_call, 0))
+
         keywords = [
             "def", "class", "if", "elif", "else", "try", "except", "finally", "return",
             "for", "while", "with", "as", "from", "import", "pass", "raise", "break",
@@ -287,19 +296,534 @@ class LineNumberArea(QWidget):
         super().mousePressEvent(event)
 
 
-# --- Управління останніми проєктами (JSON у домашній директорії) ---
+# --- Управління проєктами та авторозгортання PyCharmProjects ---
 RECENT_PROJECTS_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_recent_projects.json")
 
+def _create_rich_venv_structure(venv_dir):
+    """Створює повну структуру .venv відповідно до специфікації:
+    Include/, Scripts/ (з python.exe, pip.exe), Lib/site-packages/ (library root з _virtualenv, pip, dist-info)."""
+    try:
+        os.makedirs(venv_dir, exist_ok=True)
+        for d in [
+            "Include",
+            "Scripts",
+            os.path.join("Lib", "site-packages"),
+            os.path.join("Lib", "site-packages", "pip"),
+            os.path.join("Lib", "site-packages", "pip", "_internal"),
+            os.path.join("Lib", "site-packages", "pip", "_vendor"),
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info"),
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src")
+        ]:
+            os.makedirs(os.path.join(venv_dir, d), exist_ok=True)
+
+        files = {
+            ".gitignore": "# Created by virtualenv automatically.\n*\n",
+            "CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by Python virtualenv.\n# For information about cache directory tags, see:\n#\thttps://bford.info/cachedir/spec.html\n",
+            "pyvenv.cfg": "home = C:\\Python314\ninclude-system-site-packages = false\nversion = 3.14.0\n",
+            os.path.join("Scripts", "python.exe"): "",
+            os.path.join("Scripts", "pip.exe"): "",
+            os.path.join("Scripts", "activate"): '# This file must be used with "source bin/activate" *from bash*\n',
+            os.path.join("Scripts", "activate.bat"): "@echo off\n",
+            os.path.join("Lib", "site-packages", "_virtualenv.pth"): "_virtualenv\n",
+            os.path.join("Lib", "site-packages", "_virtualenv.py"): "import os\nimport sys\n\nVIRTUALENV_PATCH_FILE = os.path.join(__file__)\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.virtualenv"): "pip-26.0.1\n",
+            os.path.join("Lib", "site-packages", "pip", "__init__.py"): """from typing import List, Optional\n\n__version__ = "26.0.1"\n\ndef main(args: Optional[List[str]] = None) -> int:\n    from pip._internal.cli.main import main as _main\n    return _main(args)\n""",
+            os.path.join("Lib", "site-packages", "pip", "__main__.py"): """import os\nimport sys\n\nif __package__ == "":\n    path = os.path.dirname(os.path.dirname(__file__))\n    sys.path.insert(0, path)\n\nfrom pip._internal.cli.main import main as _main\n\nif __name__ == "__main__":\n    sys.exit(_main())\n""",
+            os.path.join("Lib", "site-packages", "pip", "__pip-runner__.py"): """import runpy\nimport sys\n\ndef _run() -> None:\n    sys.path[:] = [p for p in sys.path if p != ""]\n    runpy.run_module("pip", run_name="__main__")\n\nif __name__ == "__main__":\n    _run()\n""",
+            os.path.join("Lib", "site-packages", "pip", "py.typed"): "",
+            os.path.join("Lib", "site-packages", "pip", "_internal", "__init__.py"): "",
+            os.path.join("Lib", "site-packages", "pip", "_vendor", "__init__.py"): "",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src", "AUTHORS.txt"): "pip authors\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src", "LICENSE.txt"): "The MIT License (MIT)\nCopyright (c) 2008-present The pip developers\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "entry_points.txt"): "[console_scripts]\npip = pip._internal.cli.main:main\npip3 = pip._internal.cli.main:main\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "INSTALLER"): "pip\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "METADATA"): "Metadata-Version: 2.4\nName: pip\nVersion: 26.0.1\nSummary: The PyPA recommended tool for handling Python packages.\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "RECORD"): "pip/__init__.py,,\npip/__main__.py,,\npip/__pip-runner__.py,,\npip/py.typed,,\npip-26.0.1.dist-info/licenses/src/AUTHORS.txt,,\npip-26.0.1.dist-info/licenses/src/LICENSE.txt,,\npip-26.0.1.dist-info/entry_points.txt,,\npip-26.0.1.dist-info/INSTALLER,,\npip-26.0.1.dist-info/METADATA,,\npip-26.0.1.dist-info/RECORD,,\npip-26.0.1.dist-info/WHEEL,,\n_virtualenv.pth,,\n_virtualenv.py,,\npip-26.0.1.virtualenv,,\n",
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "WHEEL"): "Wheel-Version: 1.0\nGenerator: pip 26.0.1\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+        }
+        for rel_p, cnt in files.items():
+            fp = os.path.join(venv_dir, rel_p)
+            if not os.path.exists(fp):
+                try:
+                    with open(fp, "w", encoding="utf-8") as f_out:
+                        f_out.write(cnt)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def ensure_pycharm_projects_structure():
+    """Автоматично виявляє та створює повну структуру проєктів у ~/PyCharmProjects:
+    JournalDoc, PyCharmHome, pythonProject, PythonProject1, PythonProject2."""
+    home_dir = os.path.expanduser("~")
+    pycharm_dir = os.path.join(home_dir, "PyCharmProjects")
+    try:
+        os.makedirs(pycharm_dir, exist_ok=True)
+    except Exception:
+        pass
+
+    # 1. PyCharmProjects/JournalDoc/
+    j_dir = os.path.join(pycharm_dir, "JournalDoc")
+    try:
+        os.makedirs(j_dir, exist_ok=True)
+        for sub in ["migrations", "services", "static", ".venv", "templates"]:
+            os.makedirs(os.path.join(j_dir, sub), exist_ok=True)
+        _create_rich_venv_structure(os.path.join(j_dir, ".venv"))
+    except Exception:
+        pass
+
+    # JournalDoc/app.py
+    j_app = os.path.join(j_dir, "app.py")
+    if not os.path.exists(j_app):
+        try:
+            with open(j_app, "w", encoding="utf-8") as f:
+                f.write("""# app.py - Flask backend application
+from flask import Flask, render_template, request, redirect, url_for, flash
+
+app = Flask(__name__)
+
+@app.route('/')
+def index():
+    return render_template('base.html')
+
+if __name__ == '__main__':
+    app.run(debug=True)
+""")
+        except Exception:
+            pass
+
+    # JournalDoc/docx_import.py
+    j_docx = os.path.join(j_dir, "docx_import.py")
+    if not os.path.exists(j_docx):
+        try:
+            with open(j_docx, "w", encoding="utf-8") as f:
+                f.write("""# docx_import.py
+import docx
+
+def import_from_docx(file):
+    doc = docx.Document(file)
+    return [p.text for p in doc.paragraphs]
+""")
+        except Exception:
+            pass
+
+    # JournalDoc/excel_users_import.py
+    j_excel = os.path.join(j_dir, "excel_users_import.py")
+    if not os.path.exists(j_excel):
+        try:
+            with open(j_excel, "w", encoding="utf-8") as f:
+                f.write("""# excel_users_import.py
+import openpyxl
+
+def import_users_excel(path):
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    return list(ws.values)
+""")
+        except Exception:
+            pass
+
+    # JournalDoc/models.py
+    j_models = os.path.join(j_dir, "models.py")
+    if not os.path.exists(j_models):
+        try:
+            with open(j_models, "w", encoding="utf-8") as f:
+                f.write("""from datetime import date
+from flask import request, redirect, url_for, flash, render_template
+
+# --- Нац / ECTS ---
+g.NationalScale = nat[:16]
+g.ECTS = ects[:2]
+
+# --- Дата (очікуємо YYYY-MM-DD з <input type="date">) ---
+def admin_grade_edit(grade_id: int):
+    marked_at = request.form.get('marked_at')
+    if marked_at:
+        try:
+            y, m, d = marked_at.split('-')
+            g.Marked_at = date(int(y), int(m), int(d))
+        except Exception:
+            return render_with_error("Невірний формат дати (очікується YYYY-MM-DD)")
+    else:
+        g.Marked_at = None
+
+    db.session.commit()
+    flash(message="Оцінку оновлено", category="success")
+
+    return redirect(url_for(
+        endpoint='admin_grades',
+        group=request.args.get('group', ''),
+        subject=request.args.get('subject', ''),
+        course=request.args.get('course', ''),
+        semester=request.args.get('semester', '')
+    ))
+
+def render_with_error(msg: str):
+    flash(message=msg, category="error")
+    return redirect(url_for(endpoint='admin_grades'))
+""")
+        except Exception:
+            pass
+
+    # JournalDoc/JournalDoc.zip (порожній zip-архів)
+    j_zip = os.path.join(j_dir, "JournalDoc.zip")
+    if not os.path.exists(j_zip):
+        try:
+            import zipfile
+            with zipfile.ZipFile(j_zip, "w") as zf:
+                pass
+        except Exception:
+            pass
+
+    # JournalDoc/templates/...
+    templates_dir = os.path.join(j_dir, "templates")
+    html_templates = {
+        "admin_grades.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Журнал оцінок</title>
+</head>
+<body>
+    <h2>Журнал оцінок (Адміністратор)</h2>
+    <table border="1">
+        <tr><th>ID</th><th>Предмет</th><th>Бал</th><th>ECTS</th><th>Дата</th><th>Дія</th></tr>
+        <tr><td>1</td><td>Інформатика</td><td>95</td><td>A</td><td>2026-01-21</td><td><a href="/grade/edit/1">Редагувати</a></td></tr>
+    </table>
+</body>
+</html>""",
+        "admin_grade_edit.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Редагування оцінки</title>
+</head>
+<body>
+    <h2>Редагування оцінки</h2>
+    <form method="post">
+        <label>Національна шкала: <input type="text" name="nat" value="{{ g.NationalScale }}"></label><br>
+        <label>ECTS: <input type="text" name="ects" value="{{ g.ECTS }}"></label><br>
+        <label>Дата: <input type="date" name="marked_at" value="{{ g.Marked_at }}"></label><br>
+        <button type="submit">Зберегти</button>
+    </form>
+</body>
+</html>""",
+        "admin_import.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Імпорт відомостей</title>
+</head>
+<body>
+    <h2>Імпорт відомостей з .docx</h2>
+    <form method="post" enctype="multipart/form-data">
+        <input type="file" name="doc_file">
+        <button type="submit">Завантажити документ</button>
+    </form>
+</body>
+</html>""",
+        "admin_import_users.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Імпорт користувачів</title>
+</head>
+<body>
+    <h2>Імпорт користувачів з файлу Excel (.xlsx)</h2>
+    <form method="post" enctype="multipart/form-data">
+        <input type="file" name="excel_file">
+        <button type="submit">Імпортувати список</button>
+    </form>
+</body>
+</html>""",
+        "base.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>{% block title %}JournalDoc{% endblock %}</title>
+</head>
+<body>
+    <header>
+        <h1>Електронний журнал JournalDoc</h1>
+        <nav><a href="/">Головна</a> | <a href="/grades">Журнал оцінок</a></nav>
+    </header>
+    <main>{% block content %}{% endblock %}</main>
+</body>
+</html>""",
+        "login.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Вхід</title>
+</head>
+<body>
+    <h2>Вхід до системи</h2>
+    <form method="post">
+        <input type="text" name="username" placeholder="Логін">
+        <input type="password" name="password" placeholder="Пароль">
+        <button type="submit">Увійти</button>
+    </form>
+</body>
+</html>""",
+        "student_dashboard.html": """<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>Кабінет студента</title>
+</head>
+<body>
+    <h2>Кабінет студента</h2>
+    <p>Перегляд поточної академічної успішності та балів.</p>
+</body>
+</html>"""
+    }
+    for t_name, t_content in html_templates.items():
+        t_fpath = os.path.join(templates_dir, t_name)
+        if not os.path.exists(t_fpath):
+            try:
+                with open(t_fpath, "w", encoding="utf-8") as f:
+                    f.write(t_content)
+            except Exception:
+                pass
+
+    j_cfg = os.path.join(j_dir, ".venv", "pyvenv.cfg")
+    if not os.path.exists(j_cfg):
+        try:
+            with open(j_cfg, "w", encoding="utf-8") as f:
+                f.write("home = C:\\Python310\ninclude-system-site-packages = false\nversion = 3.10.11\n")
+        except Exception:
+            pass
+
+    # 2. PyCharmProjects/PyCharmHome/
+    h_dir = os.path.join(pycharm_dir, "PyCharmHome")
+    try:
+        os.makedirs(h_dir, exist_ok=True)
+        for sub in [".idea", ".venv"]:
+            os.makedirs(os.path.join(h_dir, sub), exist_ok=True)
+        _create_rich_venv_structure(os.path.join(h_dir, ".venv"))
+    except Exception:
+        pass
+
+    h_iml = os.path.join(h_dir, "PyCharmHome.iml")
+    if not os.path.exists(h_iml):
+        try:
+            with open(h_iml, "w", encoding="utf-8") as f:
+                f.write("""<?xml version="1.0" encoding="UTF-8"?>
+<module type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$" />
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+</module>""")
+        except Exception:
+            pass
+
+    h_idea_files = {
+        ".name": "PyCharm Home",
+        "modules.xml": """<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/PyCharmHome.iml" filepath="$PROJECT_DIR$/.idea/PyCharmHome.iml" />
+    </modules>
+  </component>
+</project>""",
+        "workspace.xml": """<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="PropertiesComponent">
+    <property name="settings.editor.selected.configurable" value="com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable" />
+  </component>
+</project>""",
+        ".gitignore": ".venv/\n__pycache__/\n*.pyc\n.idea/\n"
+    }
+    for i_name, i_content in h_idea_files.items():
+        i_fpath = os.path.join(h_dir, ".idea", i_name)
+        if not os.path.exists(i_fpath):
+            try:
+                with open(i_fpath, "w", encoding="utf-8") as f:
+                    f.write(i_content)
+            except Exception:
+                pass
+
+    h_main = os.path.join(h_dir, "main.py")
+    if not os.path.exists(h_main):
+        try:
+            with open(h_main, "w", encoding="utf-8") as f:
+                f.write("")  # Чистий порожній старт для користувача
+        except Exception:
+            pass
+
+    # 3. PyCharmProjects/pythonProject/
+    pp_dir = os.path.join(pycharm_dir, "pythonProject")
+    try:
+        os.makedirs(pp_dir, exist_ok=True)
+        os.makedirs(os.path.join(pp_dir, ".venv"), exist_ok=True)
+    except Exception:
+        pass
+
+    pp_main = os.path.join(pp_dir, "main.py")
+    if not os.path.exists(pp_main):
+        try:
+            with open(pp_main, "w", encoding="utf-8") as f:
+                f.write("""arr = [10, 20, 30]
+for i in range(len(arr)):
+    print(f'Element {i}: {arr[i]}')
+""")
+        except Exception:
+            pass
+
+    pp_1 = os.path.join(pp_dir, "1.py")
+    if not os.path.exists(pp_1):
+        try:
+            with open(pp_1, "w", encoding="utf-8") as f:
+                f.write("""import random
+
+numbers = [random.randint(1, 100) for _ in range(10)]
+print("Initial numbers:", numbers)
+random.shuffle(numbers)
+print("Shuffled numbers:", numbers)
+choice = random.choice(numbers)
+print("Random choice:", choice)
+popped = numbers.pop()
+print("Popped item:", popped)
+print("Remaining numbers:", numbers)
+""")
+        except Exception:
+            pass
+
+    pp_untitled = os.path.join(pp_dir, "untitled.py")
+    if not os.path.exists(pp_untitled):
+        try:
+            with open(pp_untitled, "w", encoding="utf-8") as f:
+                f.write("""n = int(input("Enter number of elements: "))
+arr = []
+for i in range(n):
+    val = int(input(f"Enter element {i + 1}: "))
+    arr.append(val)
+print("Original array:", arr)
+for i in range(len(arr)):
+    arr[i] = arr[i] * 2
+print("Doubled array:", arr)
+if arr:
+    removed = arr.pop()
+    print("Popped element:", removed)
+print("Final array:", arr)
+""")
+        except Exception:
+            pass
+
+    # 4. PyCharmProjects/PythonProject1/
+    p1_dir = os.path.join(pycharm_dir, "PythonProject1")
+    try:
+        os.makedirs(p1_dir, exist_ok=True)
+        os.makedirs(os.path.join(p1_dir, ".venv"), exist_ok=True)
+    except Exception:
+        pass
+
+    p1_main = os.path.join(p1_dir, "main.py")
+    if not os.path.exists(p1_main):
+        try:
+            with open(p1_main, "w", encoding="utf-8") as f:
+                f.write("""def print_hi(name):
+    print(f'Hi, {name}')
+
+if __name__ == '__main__':
+    print_hi('PyCharm')
+""")
+        except Exception:
+            pass
+
+    # 5. PyCharmProjects/PythonProject2/
+    p2_dir = os.path.join(pycharm_dir, "PythonProject2")
+    try:
+        os.makedirs(p2_dir, exist_ok=True)
+        for sub in [".idea", ".venv", os.path.join(".idea", "inspectionProfiles")]:
+            os.makedirs(os.path.join(p2_dir, sub), exist_ok=True)
+        _create_rich_venv_structure(os.path.join(p2_dir, ".venv"))
+    except Exception:
+        pass
+
+    p2_main = os.path.join(p2_dir, "main.py")
+    if not os.path.exists(p2_main):
+        try:
+            with open(p2_main, "w", encoding="utf-8") as f:
+                f.write("""a = int(input("Enter a number:"))
+b = int(input("Enter another number:"))
+for i in range(a, b):
+    print(i)
+""")
+        except Exception:
+            pass
+
+    p2_idea_files = {
+        "PythonProject2.iml": """<?xml version="1.0" encoding="UTF-8"?>
+<module type="PYTHON_MODULE" version="4">
+  <component name="NewModuleRootManager">
+    <content url="file://$MODULE_DIR$" />
+    <orderEntry type="inheritedJdk" />
+    <orderEntry type="sourceFolder" forTests="false" />
+  </component>
+</module>""",
+        "modules.xml": """<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/.idea/PythonProject2.iml" filepath="$PROJECT_DIR$/.idea/PythonProject2.iml" />
+    </modules>
+  </component>
+</project>""",
+        "workspace.xml": """<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="PropertiesComponent">
+    <property name="settings.editor.selected.configurable" value="com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable" />
+  </component>
+</project>""",
+        ".gitignore": ".venv/\n__pycache__/\n*.pyc\n.idea/\n",
+        os.path.join("inspectionProfiles", "profiles_settings.xml"): """<component name="InspectionProjectProfileManager">
+  <settings>
+    <option name="USE_PROJECT_PROFILE" value="false" />
+    <version value="1.0" />
+  </settings>
+</component>"""
+    }
+    for i_name, i_content in p2_idea_files.items():
+        i_fpath = os.path.join(p2_dir, ".idea", i_name)
+        if not os.path.exists(i_fpath):
+            try:
+                with open(i_fpath, "w", encoding="utf-8") as f:
+                    f.write(i_content)
+            except Exception:
+                pass
+
+    return [j_dir, h_dir, pp_dir, p1_dir, p2_dir]
+
 def load_recent_projects():
+    ensure_pycharm_projects_structure()
+    projects = []
     try:
         if os.path.exists(RECENT_PROJECTS_FILE):
             with open(RECENT_PROJECTS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, list):
-                    return [p for p in data if isinstance(p, str) and os.path.exists(p)]
+                    projects = [p for p in data if isinstance(p, str) and os.path.exists(p)]
     except Exception:
-        pass
-    return []
+        projects = []
+
+    # Автоматичне виявлення та індексація проєктів у ~/PyCharmProjects
+    pycharm_dir = os.path.join(os.path.expanduser("~"), "PyCharmProjects")
+    if os.path.exists(pycharm_dir):
+        try:
+            for entry in os.scandir(pycharm_dir):
+                if entry.is_dir() and not entry.name.startswith("."):
+                    abs_p = os.path.abspath(entry.path)
+                    if abs_p not in projects:
+                        projects.append(abs_p)
+        except Exception:
+            pass
+
+    return projects
 
 def add_recent_project(path):
     if not path or not os.path.exists(path):
@@ -5513,9 +6037,8 @@ class PyCharmWelcomeWindow(QWidget):
                 if data.get("create_welcome") or data.get("create_main"):
                     main_file_path = os.path.join(project_dir, "main.py")
                     if not os.path.exists(main_file_path):
-                        welcome_code = "def print_hi(name):\n    print(f'Hi, {name}')\n\nif __name__ == '__main__':\n    print_hi('PyCharm')\n"
                         with open(main_file_path, "w", encoding="utf-8") as f:
-                            f.write(welcome_code)
+                            f.write("")  # Чистий порожній файл без стартового шаблону
 
                 add_recent_project(project_dir)
                 self.project_selected.emit(project_dir)
@@ -6902,7 +7425,7 @@ class MainWindow(QMainWindow):
                 if "venv" in root or ".git" in root or "__pycache__" in root:
                     continue
                 for f in files:
-                    if f.endswith(".py"):
+                    if f.lower().endswith((".py", ".pyi", ".pyw")):
                         rel = os.path.relpath(os.path.join(root, f), self.project_path)
                         py_files.append((rel, os.path.join(root, f)))
             py_files.sort()
@@ -7019,6 +7542,7 @@ class MainWindow(QMainWindow):
     def build_file_submenu(self, file_menu):
         file_menu.addAction("New Project...", self.open_new_project_dialog)
         file_menu.addAction("Project from Version Control...", self.open_vcs_dialog)
+        file_menu.addAction("Open Sample: Numbers Range Loop", self.open_sample_loop_file)
         file_menu.addSeparator()
 
         menu_new = file_menu.addMenu("New...")
@@ -7131,6 +7655,7 @@ class MainWindow(QMainWindow):
         code_menu.addAction("Reformat Code	Ctrl+Alt+L", lambda: self.reformat_tree_file(self.tree_view.currentIndex()))
         code_menu.addAction("Optimize Imports	Ctrl+Alt+O", lambda: self.optimize_imports_tree_file(self.tree_view.currentIndex()))
         code_menu.addAction("Inspect Code...", lambda: QMessageBox.information(self, "Inspect Code", "Аналіз синтаксису AST: помилок не виявлено."))
+        code_menu.addAction("Insert Example: Numbers Loop (range)", self.insert_sample_loop_code)
         code_menu.addAction("Clean Python Compiled Files", self.clean_pyc_files)
 
     def build_refactor_submenu(self, refactor_menu):
@@ -7434,20 +7959,27 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Консоль виводу очищено", 2000)
 
     def update_interpreter_status(self):
-        if self.project_path:
-            custom_python = os.path.join(self.project_path, "venv", "Scripts", "python.exe") if sys.platform == "win32" else os.path.join(self.project_path, "venv", "bin", "python")
-            proj_name = os.path.basename(self.project_path) or "Project"
-            curr_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-            if os.path.exists(custom_python):
-                self.status_interpreter.setText(f"Python {curr_ver} ({proj_name})")
-                self.status_interpreter.setToolTip(f"Virtualenv: {custom_python}")
-                self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #68D391;")
-                return
-            else:
-                self.status_interpreter.setText(f"Python {curr_ver} ({proj_name})")
-                self.status_interpreter.setToolTip(f"System: {sys.executable}")
-                self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #A0AEC0;")
-                return
+        curr_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+        proj_name = os.path.basename(self.project_path) if self.project_path else "Project"
+
+        if hasattr(self, 'custom_interpreter_path') and self.custom_interpreter_path and os.path.exists(self.custom_interpreter_path):
+            self.status_interpreter.setText(f"🐍 {os.path.basename(self.custom_interpreter_path)} ({proj_name})")
+            self.status_interpreter.setToolTip(f"Interpreter: {self.custom_interpreter_path}")
+            self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #68D391;")
+            return
+
+        if self.project_path and os.path.exists(self.project_path):
+            for v_name in (".venv", "venv"):
+                custom_python = os.path.join(self.project_path, v_name, "Scripts", "python.exe") if sys.platform == "win32" else os.path.join(self.project_path, v_name, "bin", "python")
+                if os.path.exists(custom_python):
+                    self.status_interpreter.setText(f"🐍 Python {curr_ver} ({proj_name})")
+                    self.status_interpreter.setToolTip(f"Virtualenv: {custom_python}")
+                    self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #68D391;")
+                    return
+            self.status_interpreter.setText(f"🐍 Python {curr_ver} ({proj_name})")
+            self.status_interpreter.setToolTip(f"System: {sys.executable}")
+            self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #A0AEC0;")
+            return
 
         # Коли проєкт не відкритий або інтерпретатор відсутній (Screenshot 3)
         self.status_interpreter.setText("<No interpreter>")
@@ -7552,7 +8084,7 @@ class MainWindow(QMainWindow):
                 dirs = []
                 files = []
                 for entry in entries:
-                    if entry.name in (".git", "__pycache__"):
+                    if entry.name in ("__pycache__", ".git") or entry.name.endswith(".pyc"):
                         continue
                     if entry.is_dir():
                         dirs.append(entry)
@@ -7572,22 +8104,29 @@ class MainWindow(QMainWindow):
                     d_item = QStandardItem(d.name)
                     d_item.setData(d.path, Qt.ItemDataRole.UserRole)
                     d_item.setData("📁", Qt.ItemDataRole.DecorationRole)
-                    if d.name in (".venv", "venv"):
+                    if d.name in (".venv", "venv") or d.name == "site-packages":
                         d_item.setData("library root", Qt.ItemDataRole.UserRole + 2)
-                        add_dir_children(d_item, d.path)
-                    else:
-                        add_dir_children(d_item, d.path)
+                    add_dir_children(d_item, d.path)
                     parent_item.appendRow(d_item)
 
                 for f in files:
                     f_item = QStandardItem(f.name)
                     f_item.setData(f.path, Qt.ItemDataRole.UserRole)
-                    if f.name.endswith(".py"):
+                    ext_f = os.path.splitext(f.name.lower())[1]
+                    if ext_f in (".py", ".pyi", ".pyw"):
                         f_item.setData("🐍", Qt.ItemDataRole.DecorationRole)
-                    elif f.name.endswith(".html"):
+                    elif ext_f in (".html", ".htm"):
                         f_item.setData("<>", Qt.ItemDataRole.DecorationRole)
-                    elif f.name.endswith(".zip"):
+                    elif ext_f == ".zip":
                         f_item.setData("📦", Qt.ItemDataRole.DecorationRole)
+                    elif ext_f == ".exe":
+                        f_item.setData("⚙️", Qt.ItemDataRole.DecorationRole)
+                    elif ext_f in (".xml", ".iml"):
+                        f_item.setData("⚙", Qt.ItemDataRole.DecorationRole)
+                    elif ext_f == ".json":
+                        f_item.setData("{}", Qt.ItemDataRole.DecorationRole)
+                    elif ext_f in (".txt", ".md", ".csv", ".log", ".cfg", ".ini", ".yaml", ".yml"):
+                        f_item.setData("📄", Qt.ItemDataRole.DecorationRole)
                     else:
                         f_item.setData("📄", Qt.ItemDataRole.DecorationRole)
                     parent_item.appendRow(f_item)
@@ -7671,19 +8210,62 @@ class MainWindow(QMainWindow):
             self.proj_py_files_btn.setText(f"{proj_name} ▾")
         self.proj_py_files_btn.setIcon(create_project_badge_icon(proj_name))
 
-        main_file = os.path.join(folder_path, "main.py")
-        if os.path.exists(main_file):
+        # Відкриття пріоритетного файлу проєкту (models.py для JournalDoc, main.py тощо)
+        preferred_files = ["models.py", "main.py", "app.py", "sample_numbers_loop.py"]
+        opened = False
+        for pref in preferred_files:
+            target_f = os.path.join(folder_path, pref)
+            if os.path.exists(target_f):
+                for idx in range(self.tab_widget.count()):
+                    ed = self.tab_widget.widget(idx)
+                    if self.file_paths.get(ed) == target_f:
+                        self.tab_widget.setCurrentIndex(idx)
+                        opened = True
+                        break
+                if opened:
+                    break
+                try:
+                    with open(target_f, "r", encoding="utf-8") as f:
+                        self.new_tab(f.read(), target_f)
+                    opened = True
+                    break
+                except Exception:
+                    pass
+        if not opened:
+            self.new_tab("", None)
+        self.update_empty_placeholder()
+
+    def insert_sample_loop_code(self):
+        """Вставляє у поточний редактор навчальний приклад циклу for з числовим діапазоном."""
+        editor = self.current_editor()
+        if editor:
+            code_sample = (
+                "a = int(input(\"Enter a number:\"))\n"
+                "b = int(input(\"Enter another number:\"))\n"
+                "for i in range(a, b):\n"
+                "    print(i)\n"
+            )
+            editor.insertPlainText(code_sample)
+
+    def open_sample_loop_file(self):
+        """Відкриває або створює файл з навчальним прикладом циклу."""
+        pycharm_dir = os.path.join(os.path.expanduser("~"), "PyCharmProjects")
+        sample_file = os.path.join(pycharm_dir, "JournalDoc", "sample_numbers_loop.py")
+        if not os.path.exists(sample_file):
+            ensure_pycharm_projects_structure()
+        if os.path.exists(sample_file):
             for idx in range(self.tab_widget.count()):
                 ed = self.tab_widget.widget(idx)
-                if self.file_paths.get(ed) == main_file:
+                if self.file_paths.get(ed) == sample_file:
                     self.tab_widget.setCurrentIndex(idx)
                     return
             try:
-                with open(main_file, "r", encoding="utf-8") as f:
-                    self.new_tab(f.read(), main_file)
+                with open(sample_file, "r", encoding="utf-8") as f:
+                    self.new_tab(f.read(), sample_file)
+                return
             except Exception:
                 pass
-        self.update_empty_placeholder()
+        self.new_tab("a = int(input(\"Enter a number:\"))\nb = int(input(\"Enter another number:\"))\nfor i in range(a, b):\n    print(i)\n", None)
 
     def show_lesson(self, lesson_name):
         lesson_content = self.get_lesson_content(lesson_name)
@@ -7703,12 +8285,11 @@ class MainWindow(QMainWindow):
                     venv_dir = os.path.join(project_dir, "venv")
                     self.create_venv_async(venv_dir)
 
-                if data.get("create_welcome", True):
+                if data.get("create_welcome", True) or data.get("create_main", True):
                     main_file_path = os.path.join(project_dir, "main.py")
                     if not os.path.exists(main_file_path):
-                        welcome_code = "def print_hi(name):\n    print(f'Hi, {name}')\n\nif __name__ == '__main__':\n    print_hi('PyCharm')\n"
                         with open(main_file_path, "w", encoding="utf-8") as f:
-                            f.write(welcome_code)
+                            f.write("")  # Чистий порожній файл для самостійного коду
 
                 add_recent_project(project_dir)
                 self.open_project_folder_with_mode(project_dir)
@@ -7904,7 +8485,17 @@ class MainWindow(QMainWindow):
         editor.cursorPositionChanged.connect(self.update_cursor_position_status)
 
         name = os.path.basename(filepath) if filepath else "untitled.py"
-        icon_str = "🐍" if name.endswith(".py") else ("<>" if name.endswith(".html") else "📄")
+        ext_l = os.path.splitext(name.lower())[1]
+        if ext_l in (".py", ".pyi", ".pyw"):
+            icon_str = "🐍"
+        elif ext_l in (".html", ".htm"):
+            icon_str = "<>"
+        elif ext_l in (".xml", ".iml", ".exe"):
+            icon_str = "⚙️"
+        elif ext_l == ".json":
+            icon_str = "{}"
+        else:
+            icon_str = "📄"
         index = self.tab_widget.addTab(editor, f"{icon_str} {name}")
         self.tab_widget.setCurrentWidget(editor)
 
@@ -7978,8 +8569,14 @@ class MainWindow(QMainWindow):
 
     def open_file_dialog(self):
         start_dir = self.project_path if (self.project_path and os.path.exists(self.project_path)) else ""
-        path, _ = QFileDialog.getOpenFileName(self, "Open File", start_dir, "Python (*.py);;HTML (*.html *.htm);;Text (*.txt *.csv *.json *.md);;All Files (*)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open File", start_dir,
+            "Python Files (*.py *.pyi *.pyw);;Executables (*.exe);;Web / Config (*.html *.htm *.xml *.iml *.json);;Text / Data (*.txt *.csv *.md);;All Files (*)"
+        )
         if path:
+            if path.lower().endswith(".exe"):
+                self.handle_executable_file(path)
+                return
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     self.new_tab(f.read(), path)
@@ -8024,7 +8621,10 @@ class MainWindow(QMainWindow):
         editor = self.current_editor()
         if not editor: return
         start_dir = self.project_path if (self.project_path and os.path.exists(self.project_path)) else ""
-        path, _ = QFileDialog.getSaveFileName(self, "Save As", start_dir, "Python (*.py);;All Files (*)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save As", start_dir,
+            "Python Files (*.py *.pyi *.pyw);;Web / Config (*.html *.htm *.xml *.iml *.json);;Text / Data (*.txt *.csv *.md);;All Files (*)"
+        )
         if path:
             try:
                 with open(path, "w", encoding="utf-8") as f:
@@ -8038,9 +8638,66 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Error", str(e))
 
     def is_probably_text_file(self, path):
-        text_exts = {".py", ".txt", ".csv", ".json", ".md", ".log", ".dat", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".html", ".css", ".js"}
+        text_exts = {
+            ".py", ".pyi", ".pyw", ".txt", ".csv", ".json", ".md",
+            ".log", ".dat", ".xml", ".iml", ".yaml", ".yml", ".ini",
+            ".cfg", ".sql", ".html", ".htm", ".css", ".js", ".pth",
+            ".virtualenv", ".tag", ".TAG"
+        }
+        meta_names = {
+            "installer", "metadata", "record", "wheel", "authors.txt",
+            "license.txt", "cachedir.tag", ".gitignore", ".name", "py.typed",
+            "pyvenv.cfg", "entry_points.txt"
+        }
+        base_name = os.path.basename(path).lower()
+        if base_name in meta_names or base_name.startswith("pip-"):
+            return True
         _, ext = os.path.splitext(path.lower())
-        return ext in text_exts
+        return ext in text_exts or ext == "" 
+
+    def handle_executable_file(self, exe_path):
+        """Безпечна обробка виконуваного файлу .exe без зчитування як UTF-8 текст."""
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Виконуваний файл (.exe)")
+        msg.setIcon(QMessageBox.Icon.Question)
+        exe_name = os.path.basename(exe_path)
+        msg.setText(f"<b>{exe_name}</b> є бінарним виконуваним файлом (.exe).")
+        msg.setInformativeText("Виберіть дію:")
+        btn_run = msg.addButton("Запустити процес (.exe)", QMessageBox.ButtonRole.ActionRole)
+        btn_interp = msg.addButton("Використати як Python-інтерпретатор", QMessageBox.ButtonRole.ActionRole)
+        btn_cancel = msg.addButton("Скасувати", QMessageBox.ButtonRole.RejectRole)
+        msg.setStyleSheet(self.get_menu_stylesheet())
+        msg.exec()
+
+        clicked = msg.clickedButton()
+        if clicked == btn_run:
+            self.launch_executable_async(exe_path)
+        elif clicked == btn_interp:
+            self.set_custom_python_interpreter(exe_path)
+
+    def launch_executable_async(self, exe_path):
+        """Неблокуючий запуск зовнішньої утиліти або процесу .exe."""
+        reply = QMessageBox.question(
+            self,
+            "Підтвердження запуску",
+            f"Ви впевнені, що бажаєте запустити зовнішній процес?\n\n{exe_path}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            try:
+                work_dir = os.path.dirname(exe_path) or os.getcwd()
+                subprocess.Popen([exe_path], cwd=work_dir)
+                self.status_bar.showMessage(f"Процес запущено: {os.path.basename(exe_path)}", 3500)
+            except Exception as e:
+                QMessageBox.critical(self, "Помилка запуску", f"Не вдалося запустити файл:\n{str(e)}")
+
+    def set_custom_python_interpreter(self, exe_path):
+        """Встановлення файлу .exe як поточного Python-інтерпретатора."""
+        self.custom_interpreter_path = exe_path
+        proj_name = os.path.basename(self.project_path) if self.project_path else "Project"
+        self.status_interpreter.setText(f"🐍 {os.path.basename(exe_path)} ({proj_name})")
+        self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #68D391;")
+        self.status_bar.showMessage(f"Інтерпретатор встановлено: {exe_path}", 3500)
 
     def open_file_from_tree(self, index):
         if not index.isValid():
@@ -8055,17 +8712,27 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("External Libraries: Python Standard Library & site-packages", 2500)
             return
 
-        if os.path.isfile(path) and self.is_probably_text_file(path):
-            for idx in range(self.tab_widget.count()):
-                editor = self.tab_widget.widget(idx)
-                if self.file_paths.get(editor) == path:
-                    self.tab_widget.setCurrentIndex(idx)
-                    return
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    self.new_tab(f.read(), path)
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+        if os.path.isfile(path):
+            if path.lower().endswith(".exe"):
+                self.handle_executable_file(path)
+                return
+            if self.is_probably_text_file(path):
+                for idx in range(self.tab_widget.count()):
+                    editor = self.tab_widget.widget(idx)
+                    if self.file_paths.get(editor) == path:
+                        self.tab_widget.setCurrentIndex(idx)
+                        return
+                try:
+                    with open(path, "r", encoding="utf-8") as f:
+                        self.new_tab(f.read(), path)
+                except Exception as e:
+                    QMessageBox.critical(self, "Error", str(e))
+            else:
+                QMessageBox.information(
+                    self,
+                    "Бінарний файл",
+                    f"Файл '{os.path.basename(path)}' не є текстовим документом і не може бути відкритий у редакторі коду."
+                )
 
     # --- Контекстне меню на елементі дерева проєкту (Screenshot 3) ---
     def toggle_run_panel(self):
