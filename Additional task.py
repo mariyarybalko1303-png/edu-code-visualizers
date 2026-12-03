@@ -300,11 +300,13 @@ class LineNumberArea(QWidget):
 RECENT_PROJECTS_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_recent_projects.json")
 
 def _create_rich_venv_structure(venv_dir):
-    """Створює повну структуру .venv відповідно до специфікації:
-    Include/, Scripts/ (з python.exe, pip.exe), Lib/site-packages/ (library root з _virtualenv, pip, dist-info)."""
+    """Створює повну структуру .venv відповідно до специфікації Python 3.14.7 на основі PyCharmHome.zip:
+    Include/, Scripts/ (з python.exe, pip.exe), Lib/site-packages/ (library root з _virtualenv, pip, dist-info
+    та розширеним складом пакетів packaging, pkg_resources, platformdirs, pygments, pyproject_hooks,
+    cachecontrol, certifi, dependency_groups, distlib із бінарними .exe, distro, idna, msgpack)."""
     try:
         os.makedirs(venv_dir, exist_ok=True)
-        for d in [
+        dirs_to_create = [
             "Include",
             "Scripts",
             os.path.join("Lib", "site-packages"),
@@ -312,46 +314,316 @@ def _create_rich_venv_structure(venv_dir):
             os.path.join("Lib", "site-packages", "pip", "_internal"),
             os.path.join("Lib", "site-packages", "pip", "_vendor"),
             os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info"),
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src")
-        ]:
+            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src"),
+            os.path.join("Lib", "site-packages", "packaging"),
+            os.path.join("Lib", "site-packages", "packaging", "licenses"),
+            os.path.join("Lib", "site-packages", "pkg_resources"),
+            os.path.join("Lib", "site-packages", "platformdirs"),
+            os.path.join("Lib", "site-packages", "pygments"),
+            os.path.join("Lib", "site-packages", "pygments", "lexers"),
+            os.path.join("Lib", "site-packages", "pygments", "formatters"),
+            os.path.join("Lib", "site-packages", "pygments", "styles"),
+            os.path.join("Lib", "site-packages", "pygments", "filters"),
+            os.path.join("Lib", "site-packages", "pyproject_hooks"),
+            os.path.join("Lib", "site-packages", "pyproject_hooks", "_in_process"),
+            os.path.join("Lib", "site-packages", "cachecontrol"),
+            os.path.join("Lib", "site-packages", "cachecontrol", "caches"),
+            os.path.join("Lib", "site-packages", "certifi"),
+            os.path.join("Lib", "site-packages", "dependency_groups"),
+            os.path.join("Lib", "site-packages", "distlib"),
+            os.path.join("Lib", "site-packages", "distro"),
+            os.path.join("Lib", "site-packages", "idna"),
+            os.path.join("Lib", "site-packages", "msgpack")
+        ]
+        for d in dirs_to_create:
             os.makedirs(os.path.join(venv_dir, d), exist_ok=True)
 
-        files = {
+        sp = os.path.join("Lib", "site-packages")
+
+        pyvenv_cfg_content = """home = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64
+implementation = CPython
+version_info = 3.14.7.final.0
+version = 3.14.7
+executable = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe
+include-system-site-packages = false
+"""
+
+        record_entries = [
+            "pip/__init__.py,,", "pip/__main__.py,,", "pip/__pip-runner__.py,,", "pip/py.typed,,",
+            "pip/_internal/__init__.py,,", "pip/_vendor/__init__.py,,",
+            "pip-26.0.1.dist-info/licenses/src/AUTHORS.txt,,", "pip-26.0.1.dist-info/licenses/src/LICENSE.txt,,",
+            "pip-26.0.1.dist-info/entry_points.txt,,", "pip-26.0.1.dist-info/INSTALLER,,",
+            "pip-26.0.1.dist-info/METADATA,,", "pip-26.0.1.dist-info/RECORD,,", "pip-26.0.1.dist-info/WHEEL,,",
+            "_virtualenv.pth,,", "_virtualenv.py,,", "pip-26.0.1.virtualenv,,",
+            # packaging
+            "packaging/__init__.py,,", "packaging/version.py,,", "packaging/specifiers.py,,",
+            "packaging/requirements.py,,", "packaging/markers.py,,", "packaging/metadata.py,,",
+            "packaging/tags.py,,", "packaging/utils.py,,", "packaging/pylock.py,,", "packaging/py.typed,,",
+            "packaging/LICENSE,,", "packaging/LICENSE.APACHE,,", "packaging/LICENSE.BSD,,",
+            "packaging/_elffile.py,,", "packaging/_manylinux.py,,", "packaging/_musllinux.py,,",
+            "packaging/_parser.py,,", "packaging/_structures.py,,", "packaging/_tokenizer.py,,",
+            "packaging/licenses/__init__.py,,", "packaging/licenses/_spdx.py,,",
+            # pkg_resources
+            "pkg_resources/__init__.py,,", "pkg_resources/LICENSE,,",
+            # platformdirs
+            "platformdirs/__init__.py,,", "platformdirs/__main__.py,,", "platformdirs/api.py,,",
+            "platformdirs/version.py,,", "platformdirs/windows.py,,", "platformdirs/macos.py,,",
+            "platformdirs/unix.py,,", "platformdirs/android.py,,", "platformdirs/py.typed,,",
+            "platformdirs/LICENSE,,",
+            # pygments root
+            "pygments/__init__.py,,", "pygments/__main__.py,,", "pygments/console.py,,",
+            "pygments/filter.py,,", "pygments/formatter.py,,", "pygments/lexer.py,,",
+            "pygments/modeline.py,,", "pygments/plugin.py,,", "pygments/regexopt.py,,",
+            "pygments/scanner.py,,", "pygments/sphinxext.py,,", "pygments/style.py,,",
+            "pygments/token.py,,", "pygments/unistring.py,,", "pygments/util.py,,",
+            "pygments/LICENSE,,",
+            # pygments subpackages
+            "pygments/lexers/__init__.py,,", "pygments/lexers/python.py,,", "pygments/lexers/_mapping.py,,",
+            "pygments/formatters/__init__.py,,", "pygments/formatters/_mapping.py,,",
+            "pygments/styles/__init__.py,,", "pygments/styles/_mapping.py,,",
+            "pygments/filters/__init__.py,,",
+            # pyproject_hooks
+            "pyproject_hooks/__init__.py,,", "pyproject_hooks/_impl.py,,", "pyproject_hooks/py.typed,,",
+            "pyproject_hooks/LICENSE,,",
+            "pyproject_hooks/_in_process/__init__.py,,", "pyproject_hooks/_in_process/_in_process.py,,",
+            # cachecontrol
+            "cachecontrol/__init__.py,,", "cachecontrol/_cmd.py,,", "cachecontrol/adapter.py,,",
+            "cachecontrol/cache.py,,", "cachecontrol/controller.py,,", "cachecontrol/filewrapper.py,,",
+            "cachecontrol/heuristics.py,,", "cachecontrol/serialize.py,,", "cachecontrol/wrapper.py,,",
+            "cachecontrol/py.typed,,", "cachecontrol/LICENSE.txt,,",
+            "cachecontrol/caches/__init__.py,,", "cachecontrol/caches/file_cache.py,,",
+            "cachecontrol/caches/redis_cache.py,,",
+            # certifi
+            "certifi/__init__.py,,", "certifi/__main__.py,,", "certifi/core.py,,",
+            "certifi/cacert.pem,,", "certifi/py.typed,,", "certifi/LICENSE,,",
+            # dependency_groups
+            "dependency_groups/__init__.py,,", "dependency_groups/__main__.py,,",
+            "dependency_groups/_implementation.py,,", "dependency_groups/_pip_wrapper.py,,",
+            "dependency_groups/_toml_compat.py,,", "dependency_groups/py.typed,,",
+            "dependency_groups/LICENSE.txt,,",
+            # distlib
+            "distlib/__init__.py,,", "distlib/compat.py,,", "distlib/resources.py,,",
+            "distlib/scripts.py,,", "distlib/util.py,,", "distlib/LICENSE.txt,,",
+            "distlib/t32.exe,,", "distlib/t64.exe,,", "distlib/t64-arm.exe,,",
+            "distlib/w32.exe,,", "distlib/w64.exe,,", "distlib/w64-arm.exe,,",
+            # distro
+            "distro/__init__.py,,", "distro/__main__.py,,", "distro/distro.py,,",
+            "distro/py.typed,,", "distro/LICENSE,,",
+            # idna
+            "idna/__init__.py,,", "idna/codec.py,,", "idna/compat.py,,", "idna/core.py,,",
+            "idna/idnadata.py,,", "idna/intranges.py,,", "idna/package_data.py,,",
+            "idna/uts46data.py,,", "idna/py.typed,,", "idna/LICENSE.md,,",
+            # msgpack
+            "msgpack/__init__.py,,", "msgpack/exceptions.py,,", "msgpack/ext.py,,",
+            "msgpack/fallback.py,,", "msgpack/COPYING,,"
+        ]
+        record_content = "\n".join(record_entries) + "\n"
+
+        text_files = {
             ".gitignore": "# Created by virtualenv automatically.\n*\n",
             "CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by Python virtualenv.\n# For information about cache directory tags, see:\n#\thttps://bford.info/cachedir/spec.html\n",
-            "pyvenv.cfg": "home = C:\\Python314\ninclude-system-site-packages = false\nversion = 3.14.0\n",
-            os.path.join("Scripts", "python.exe"): "",
-            os.path.join("Scripts", "pip.exe"): "",
+            "pyvenv.cfg": pyvenv_cfg_content,
             os.path.join("Scripts", "activate"): '# This file must be used with "source bin/activate" *from bash*\n',
             os.path.join("Scripts", "activate.bat"): "@echo off\n",
-            os.path.join("Lib", "site-packages", "_virtualenv.pth"): "_virtualenv\n",
-            os.path.join("Lib", "site-packages", "_virtualenv.py"): "import os\nimport sys\n\nVIRTUALENV_PATCH_FILE = os.path.join(__file__)\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.virtualenv"): "pip-26.0.1\n",
-            os.path.join("Lib", "site-packages", "pip", "__init__.py"): """from typing import List, Optional\n\n__version__ = "26.0.1"\n\ndef main(args: Optional[List[str]] = None) -> int:\n    from pip._internal.cli.main import main as _main\n    return _main(args)\n""",
-            os.path.join("Lib", "site-packages", "pip", "__main__.py"): """import os\nimport sys\n\nif __package__ == "":\n    path = os.path.dirname(os.path.dirname(__file__))\n    sys.path.insert(0, path)\n\nfrom pip._internal.cli.main import main as _main\n\nif __name__ == "__main__":\n    sys.exit(_main())\n""",
-            os.path.join("Lib", "site-packages", "pip", "__pip-runner__.py"): """import runpy\nimport sys\n\ndef _run() -> None:\n    sys.path[:] = [p for p in sys.path if p != ""]\n    runpy.run_module("pip", run_name="__main__")\n\nif __name__ == "__main__":\n    _run()\n""",
-            os.path.join("Lib", "site-packages", "pip", "py.typed"): "",
-            os.path.join("Lib", "site-packages", "pip", "_internal", "__init__.py"): "",
-            os.path.join("Lib", "site-packages", "pip", "_vendor", "__init__.py"): "",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src", "AUTHORS.txt"): "pip authors\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "licenses", "src", "LICENSE.txt"): "The MIT License (MIT)\nCopyright (c) 2008-present The pip developers\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "entry_points.txt"): "[console_scripts]\npip = pip._internal.cli.main:main\npip3 = pip._internal.cli.main:main\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "INSTALLER"): "pip\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "METADATA"): "Metadata-Version: 2.4\nName: pip\nVersion: 26.0.1\nSummary: The PyPA recommended tool for handling Python packages.\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "RECORD"): "pip/__init__.py,,\npip/__main__.py,,\npip/__pip-runner__.py,,\npip/py.typed,,\npip-26.0.1.dist-info/licenses/src/AUTHORS.txt,,\npip-26.0.1.dist-info/licenses/src/LICENSE.txt,,\npip-26.0.1.dist-info/entry_points.txt,,\npip-26.0.1.dist-info/INSTALLER,,\npip-26.0.1.dist-info/METADATA,,\npip-26.0.1.dist-info/RECORD,,\npip-26.0.1.dist-info/WHEEL,,\n_virtualenv.pth,,\n_virtualenv.py,,\npip-26.0.1.virtualenv,,\n",
-            os.path.join("Lib", "site-packages", "pip-26.0.1.dist-info", "WHEEL"): "Wheel-Version: 1.0\nGenerator: pip 26.0.1\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+            os.path.join(sp, "_virtualenv.pth"): "_virtualenv\n",
+            os.path.join(sp, "_virtualenv.py"): "import os\nimport sys\n\nVIRTUALENV_PATCH_FILE = os.path.join(__file__)\n",
+            os.path.join(sp, "pip-26.0.1.virtualenv"): "pip-26.0.1\n",
+            os.path.join(sp, "pip", "__init__.py"): """from typing import List, Optional\n\n__version__ = "26.0.1"\n\ndef main(args: Optional[List[str]] = None) -> int:\n    from pip._internal.cli.main import main as _main\n    return _main(args)\n""",
+            os.path.join(sp, "pip", "__main__.py"): """import os\nimport sys\n\nif __package__ == "":\n    path = os.path.dirname(os.path.dirname(__file__))\n    sys.path.insert(0, path)\n\nfrom pip._internal.cli.main import main as _main\n\nif __name__ == "__main__":\n    sys.exit(_main())\n""",
+            os.path.join(sp, "pip", "__pip-runner__.py"): """import runpy\nimport sys\n\ndef _run() -> None:\n    sys.path[:] = [p for p in sys.path if p != ""]\n    runpy.run_module("pip", run_name="__main__")\n\nif __name__ == "__main__":\n    _run()\n""",
+            os.path.join(sp, "pip", "py.typed"): "",
+            os.path.join(sp, "pip", "_internal", "__init__.py"): "",
+            os.path.join(sp, "pip", "_vendor", "__init__.py"): "",
+            os.path.join(sp, "pip-26.0.1.dist-info", "licenses", "src", "AUTHORS.txt"): "pip authors\n",
+            os.path.join(sp, "pip-26.0.1.dist-info", "licenses", "src", "LICENSE.txt"): "The MIT License (MIT)\nCopyright (c) 2008-present The pip developers\n",
+            os.path.join(sp, "pip-26.0.1.dist-info", "entry_points.txt"): "[console_scripts]\npip = pip._internal.cli.main:main\npip3 = pip._internal.cli.main:main\n",
+            os.path.join(sp, "pip-26.0.1.dist-info", "INSTALLER"): "pip\n",
+            os.path.join(sp, "pip-26.0.1.dist-info", "METADATA"): "Metadata-Version: 2.4\nName: pip\nVersion: 26.0.1\nSummary: The PyPA recommended tool for handling Python packages.\n",
+            os.path.join(sp, "pip-26.0.1.dist-info", "RECORD"): record_content,
+            os.path.join(sp, "pip-26.0.1.dist-info", "WHEEL"): "Wheel-Version: 1.0\nGenerator: pip 26.0.1\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+
+            # packaging
+            os.path.join(sp, "packaging", "__init__.py"): '"""Core utilities for Python packages."""\n__version__ = "24.2"\n',
+            os.path.join(sp, "packaging", "version.py"): 'class Version:\n    def __init__(self, v): self.v = str(v)\n    def __str__(self): return self.v\n',
+            os.path.join(sp, "packaging", "specifiers.py"): 'class SpecifierSet:\n    def __init__(self, s=""): self.s = s\n',
+            os.path.join(sp, "packaging", "requirements.py"): 'class Requirement:\n    def __init__(self, req_str): self.name = req_str\n',
+            os.path.join(sp, "packaging", "markers.py"): 'class Marker:\n    def __init__(self, marker): self.marker = marker\n',
+            os.path.join(sp, "packaging", "metadata.py"): '"""Package metadata processing."""\n',
+            os.path.join(sp, "packaging", "tags.py"): '"""Platform tag parsing."""\n',
+            os.path.join(sp, "packaging", "utils.py"): 'def canonicalize_name(name): return name.lower().replace("-", "_")\n',
+            os.path.join(sp, "packaging", "pylock.py"): '"""PEP 751 lockfile parsing."""\n',
+            os.path.join(sp, "packaging", "py.typed"): '',
+            os.path.join(sp, "packaging", "LICENSE"): "Apache Software License / BSD License\n",
+            os.path.join(sp, "packaging", "LICENSE.APACHE"): "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n",
+            os.path.join(sp, "packaging", "LICENSE.BSD"): "Copyright (c) Donald Stufft and individual contributors.\nAll rights reserved.\n",
+            os.path.join(sp, "packaging", "_elffile.py"): "class ELFFile: pass\n",
+            os.path.join(sp, "packaging", "_manylinux.py"): "def platform_tags(): return []\n",
+            os.path.join(sp, "packaging", "_musllinux.py"): "def platform_tags(): return []\n",
+            os.path.join(sp, "packaging", "_parser.py"): '"""Requirement parser implementation."""\n',
+            os.path.join(sp, "packaging", "_structures.py"): "class InfinityType: pass\n",
+            os.path.join(sp, "packaging", "_tokenizer.py"): "class Tokenizer: pass\n",
+            os.path.join(sp, "packaging", "licenses", "__init__.py"): '',
+            os.path.join(sp, "packaging", "licenses", "_spdx.py"): 'SPDX_LICENSES = {"MIT": "MIT License", "Apache-2.0": "Apache License 2.0"}\n',
+
+            # pkg_resources
+            os.path.join(sp, "pkg_resources", "__init__.py"): '"""Package resource API stub."""\ndef require(*args): return []\n',
+            os.path.join(sp, "pkg_resources", "LICENSE"): "MIT License\n",
+
+            # platformdirs
+            os.path.join(sp, "platformdirs", "__init__.py"): '__version__ = "4.3.6"\ndef user_data_dir(appname=None, appauthor=None): return ""\n',
+            os.path.join(sp, "platformdirs", "__main__.py"): "import platformdirs\nprint(platformdirs.__version__)\n",
+            os.path.join(sp, "platformdirs", "api.py"): 'class PlatformDirsABC: pass\n',
+            os.path.join(sp, "platformdirs", "version.py"): '__version__ = "4.3.6"\n',
+            os.path.join(sp, "platformdirs", "windows.py"): 'class Windows: pass\n',
+            os.path.join(sp, "platformdirs", "macos.py"): 'class MacOS: pass\n',
+            os.path.join(sp, "platformdirs", "unix.py"): 'class Unix: pass\n',
+            os.path.join(sp, "platformdirs", "android.py"): 'class Android: pass\n',
+            os.path.join(sp, "platformdirs", "py.typed"): '',
+            os.path.join(sp, "platformdirs", "LICENSE"): "MIT License\n",
+
+            # pygments
+            os.path.join(sp, "pygments", "__init__.py"): '__version__ = "2.18.0"\ndef highlight(code, lexer, formatter): return code\n',
+            os.path.join(sp, "pygments", "__main__.py"): 'import sys\ndef main(): pass\nif __name__ == "__main__":\n    main()\n',
+            os.path.join(sp, "pygments", "console.py"): '"""Console output formatting and color codes."""\n',
+            os.path.join(sp, "pygments", "filter.py"): 'class Filter:\n    def __init__(self, **options): self.options = options\n',
+            os.path.join(sp, "pygments", "formatter.py"): 'class Formatter:\n    def __init__(self, **options): self.options = options\n',
+            os.path.join(sp, "pygments", "lexer.py"): 'class Lexer:\n    def __init__(self, **options): self.options = options\n',
+            os.path.join(sp, "pygments", "modeline.py"): '"""Modeline parser for editor modes."""\n',
+            os.path.join(sp, "pygments", "plugin.py"): '"""Plugin discovery using entry points."""\n',
+            os.path.join(sp, "pygments", "regexopt.py"): '"""Regular expression optimization utilities."""\n',
+            os.path.join(sp, "pygments", "scanner.py"): 'class Scanner: pass\n',
+            os.path.join(sp, "pygments", "sphinxext.py"): '"""Sphinx extension for Pygments highlighting."""\n',
+            os.path.join(sp, "pygments", "style.py"): 'class Style: pass\n',
+            os.path.join(sp, "pygments", "token.py"): """class Token:
+    Keyword = 'Token.Keyword'
+    Name = 'Token.Name'
+    Literal = 'Token.Literal'
+    String = 'Token.Literal.String'
+    Number = 'Token.Literal.Number'
+    Operator = 'Token.Operator'
+    Punctuation = 'Token.Punctuation'
+    Comment = 'Token.Comment'
+""",
+            os.path.join(sp, "pygments", "unistring.py"): '"""Unicode character tables."""\n',
+            os.path.join(sp, "pygments", "util.py"): 'class ClassNotFound(Exception): pass\n',
+            os.path.join(sp, "pygments", "LICENSE"): "BSD 2-Clause License\nCopyright (c) 2006-2024 by the Pygments team.\nAll rights reserved.\n",
+            os.path.join(sp, "pygments", "lexers", "__init__.py"): 'def get_lexer_by_name(name): return None\n',
+            os.path.join(sp, "pygments", "lexers", "python.py"): "class PythonLexer:\n    name = 'Python'\n    aliases = ['python', 'py']\n    filenames = ['*.py', '*.pyw']\n",
+            os.path.join(sp, "pygments", "lexers", "_mapping.py"): "LEXERS = {'PythonLexer': ('pygments.lexers.python', 'Python', ('python', 'py'), ('*.py', '*.pyw'), ('text/x-python',))}\n",
+            os.path.join(sp, "pygments", "formatters", "__init__.py"): 'def get_formatter_by_name(name): return None\n',
+            os.path.join(sp, "pygments", "formatters", "_mapping.py"): "FORMATTERS = {'TerminalFormatter': ('pygments.formatters.terminal', 'Terminal', ('terminal',), ())}\n",
+            os.path.join(sp, "pygments", "styles", "__init__.py"): 'def get_style_by_name(name): return None\n',
+            os.path.join(sp, "pygments", "styles", "_mapping.py"): "STYLES = {'default': 'pygments.styles.default::DefaultStyle'}\n",
+            os.path.join(sp, "pygments", "filters", "__init__.py"): 'def find_filter_class(name): return None\n',
+
+            # pyproject_hooks
+            os.path.join(sp, "pyproject_hooks", "__init__.py"): 'class BuildBackendHookCaller: pass\n',
+            os.path.join(sp, "pyproject_hooks", "_impl.py"): '"""Hook implementation."""\n',
+            os.path.join(sp, "pyproject_hooks", "py.typed"): '',
+            os.path.join(sp, "pyproject_hooks", "LICENSE"): "MIT License\n",
+            os.path.join(sp, "pyproject_hooks", "_in_process", "__init__.py"): '',
+            os.path.join(sp, "pyproject_hooks", "_in_process", "_in_process.py"): 'if __name__ == "__main__": pass\n',
+
+            # cachecontrol
+            os.path.join(sp, "cachecontrol", "__init__.py"): 'class CacheControl: pass\n',
+            os.path.join(sp, "cachecontrol", "_cmd.py"): '"""Command-line interface for cachecontrol."""\n',
+            os.path.join(sp, "cachecontrol", "adapter.py"): 'class CacheControlAdapter: pass\n',
+            os.path.join(sp, "cachecontrol", "cache.py"): 'class BaseCache: pass\n',
+            os.path.join(sp, "cachecontrol", "controller.py"): 'class CacheController: pass\n',
+            os.path.join(sp, "cachecontrol", "filewrapper.py"): 'class CallbackFileWrapper: pass\n',
+            os.path.join(sp, "cachecontrol", "heuristics.py"): 'class BaseHeuristic: pass\n',
+            os.path.join(sp, "cachecontrol", "serialize.py"): 'class Serializer: pass\n',
+            os.path.join(sp, "cachecontrol", "wrapper.py"): 'def CacheControl(sess, cache=None): return sess\n',
+            os.path.join(sp, "cachecontrol", "py.typed"): '',
+            os.path.join(sp, "cachecontrol", "LICENSE.txt"): "Apache Software License 2.0\n",
+            os.path.join(sp, "cachecontrol", "caches", "__init__.py"): 'from .file_cache import FileCache\nfrom .redis_cache import RedisCache\n',
+            os.path.join(sp, "cachecontrol", "caches", "file_cache.py"): 'class FileCache: pass\n',
+            os.path.join(sp, "cachecontrol", "caches", "redis_cache.py"): 'class RedisCache: pass\n',
+
+            # certifi
+            os.path.join(sp, "certifi", "__init__.py"): 'def where(): return "cacert.pem"\n',
+            os.path.join(sp, "certifi", "__main__.py"): 'from .core import where\nprint(where())\n',
+            os.path.join(sp, "certifi", "core.py"): 'import os\ndef where(): return os.path.join(os.path.dirname(__file__), "cacert.pem")\n',
+            os.path.join(sp, "certifi", "cacert.pem"): '-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQsFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----\n',
+            os.path.join(sp, "certifi", "py.typed"): '',
+            os.path.join(sp, "certifi", "LICENSE"): "Mozilla Public License Version 2.0\n",
+
+            # dependency_groups
+            os.path.join(sp, "dependency_groups", "__init__.py"): '"""Dependency groups."""\n',
+            os.path.join(sp, "dependency_groups", "__main__.py"): 'if __name__ == "__main__": pass\n',
+            os.path.join(sp, "dependency_groups", "_implementation.py"): 'def resolve_groups(): return {}\n',
+            os.path.join(sp, "dependency_groups", "_pip_wrapper.py"): '"""Pip integration."""\n',
+            os.path.join(sp, "dependency_groups", "_toml_compat.py"): '"""TOML support."""\n',
+            os.path.join(sp, "dependency_groups", "py.typed"): '',
+            os.path.join(sp, "dependency_groups", "LICENSE.txt"): "MIT License\n",
+
+            # distlib
+            os.path.join(sp, "distlib", "__init__.py"): '__version__ = "0.3.9"\n',
+            os.path.join(sp, "distlib", "compat.py"): '"""Compatibility layer."""\n',
+            os.path.join(sp, "distlib", "resources.py"): 'class Resource: pass\n',
+            os.path.join(sp, "distlib", "scripts.py"): 'class ScriptMaker: pass\n',
+            os.path.join(sp, "distlib", "util.py"): '"""Utilities."""\n',
+            os.path.join(sp, "distlib", "LICENSE.txt"): "Copyright (c) 2012-2024 Vinay Sajip.\nLicensed under the Python Software Foundation License.\n",
+
+            # distro
+            os.path.join(sp, "distro", "__init__.py"): 'def id(): return "windows"\n',
+            os.path.join(sp, "distro", "__main__.py"): 'import distro\nprint(distro.id())\n',
+            os.path.join(sp, "distro", "distro.py"): 'def linux_distribution(): return ("", "", "")\n',
+            os.path.join(sp, "distro", "py.typed"): '',
+            os.path.join(sp, "distro", "LICENSE"): "Apache License 2.0\n",
+
+            # idna
+            os.path.join(sp, "idna", "__init__.py"): 'def encode(s): return s.encode("ascii")\ndef decode(s): return s.decode("ascii")\n',
+            os.path.join(sp, "idna", "codec.py"): 'class Codec: pass\n',
+            os.path.join(sp, "idna", "compat.py"): '"""Compatibility."""\n',
+            os.path.join(sp, "idna", "core.py"): 'class IDNAError(Exception): pass\n',
+            os.path.join(sp, "idna", "idnadata.py"): '"""Tables."""\n',
+            os.path.join(sp, "idna", "intranges.py"): 'def intranges_contain(int_range, value): return False\n',
+            os.path.join(sp, "idna", "package_data.py"): '__version__ = "3.10"\n',
+            os.path.join(sp, "idna", "uts46data.py"): '"""UTS46."""\n',
+            os.path.join(sp, "idna", "py.typed"): '',
+            os.path.join(sp, "idna", "LICENSE.md"): "BSD 3-Clause License\nCopyright (c) 2013-2024, Kim Davies.\nAll rights reserved.\n",
+
+            # msgpack
+            os.path.join(sp, "msgpack", "__init__.py"): 'def packb(o): return b""\ndef unpackb(b): return None\n',
+            os.path.join(sp, "msgpack", "exceptions.py"): 'class MsgpackException(Exception): pass\n',
+            os.path.join(sp, "msgpack", "ext.py"): 'class ExtType: pass\n',
+            os.path.join(sp, "msgpack", "fallback.py"): 'class Packer: pass\n',
+            os.path.join(sp, "msgpack", "COPYING"): "Apache Software License 2.0\n"
         }
-        for rel_p, cnt in files.items():
+
+        # Бінарні заглушки виконуваних файлів .exe
+        exe_stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00"
+        binary_files = {
+            os.path.join("Scripts", "python.exe"): exe_stub,
+            os.path.join("Scripts", "pip.exe"): exe_stub,
+            os.path.join(sp, "distlib", "t32.exe"): exe_stub,
+            os.path.join(sp, "distlib", "t64.exe"): exe_stub,
+            os.path.join(sp, "distlib", "t64-arm.exe"): exe_stub,
+            os.path.join(sp, "distlib", "w32.exe"): exe_stub,
+            os.path.join(sp, "distlib", "w64.exe"): exe_stub,
+            os.path.join(sp, "distlib", "w64-arm.exe"): exe_stub,
+        }
+
+        for rel_p, cnt in text_files.items():
             fp = os.path.join(venv_dir, rel_p)
-            if not os.path.exists(fp):
-                try:
-                    with open(fp, "w", encoding="utf-8") as f_out:
-                        f_out.write(cnt)
-                except Exception:
-                    pass
+            try:
+                os.makedirs(os.path.dirname(fp), exist_ok=True)
+                with open(fp, "w", encoding="utf-8") as f_out:
+                    f_out.write(cnt)
+            except Exception:
+                pass
+
+        for rel_p, b_data in binary_files.items():
+            fp = os.path.join(venv_dir, rel_p)
+            try:
+                os.makedirs(os.path.dirname(fp), exist_ok=True)
+                with open(fp, "wb") as f_out:
+                    f_out.write(b_data)
+            except Exception:
+                pass
     except Exception:
         pass
-
 
 def ensure_pycharm_projects_structure():
     """Автоматично виявляє та створює повну структуру проєктів у ~/PyCharmProjects:
@@ -591,7 +863,7 @@ def render_with_error(msg: str):
     if not os.path.exists(j_cfg):
         try:
             with open(j_cfg, "w", encoding="utf-8") as f:
-                f.write("home = C:\\Python310\ninclude-system-site-packages = false\nversion = 3.10.11\n")
+                f.write("""home = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\nimplementation = CPython\nversion_info = 3.14.7.final.0\nversion = 3.14.7\nexecutable = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe\ninclude-system-site-packages = false\n""")
         except Exception:
             pass
 
@@ -660,6 +932,7 @@ def render_with_error(msg: str):
     try:
         os.makedirs(pp_dir, exist_ok=True)
         os.makedirs(os.path.join(pp_dir, ".venv"), exist_ok=True)
+        _create_rich_venv_structure(os.path.join(pp_dir, ".venv"))
     except Exception:
         pass
 
@@ -719,6 +992,7 @@ print("Final array:", arr)
     try:
         os.makedirs(p1_dir, exist_ok=True)
         os.makedirs(os.path.join(p1_dir, ".venv"), exist_ok=True)
+        _create_rich_venv_structure(os.path.join(p1_dir, ".venv"))
     except Exception:
         pass
 
@@ -6032,7 +6306,7 @@ class PyCharmWelcomeWindow(QWidget):
                             pyvenv_cfg = os.path.join(venv_dir, "pyvenv.cfg")
                             if not os.path.exists(pyvenv_cfg):
                                 with open(pyvenv_cfg, "w", encoding="utf-8") as f:
-                                    f.write(f"home = {os.path.dirname(sys.executable)}\ninclude-system-site-packages = false\nversion = 3.10\n")
+                                    f.write("""home = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\nimplementation = CPython\nversion_info = 3.14.7.final.0\nversion = 3.14.7\nexecutable = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe\ninclude-system-site-packages = false\n""")
 
                 if data.get("create_welcome") or data.get("create_main"):
                     main_file_path = os.path.join(project_dir, "main.py")
@@ -8642,15 +8916,16 @@ class MainWindow(QMainWindow):
             ".py", ".pyi", ".pyw", ".txt", ".csv", ".json", ".md",
             ".log", ".dat", ".xml", ".iml", ".yaml", ".yml", ".ini",
             ".cfg", ".sql", ".html", ".htm", ".css", ".js", ".pth",
-            ".virtualenv", ".tag", ".TAG"
+            ".virtualenv", ".tag", ".TAG", ".apache", ".bsd"
         }
         meta_names = {
             "installer", "metadata", "record", "wheel", "authors.txt",
             "license.txt", "cachedir.tag", ".gitignore", ".name", "py.typed",
-            "pyvenv.cfg", "entry_points.txt"
+            "pyvenv.cfg", "entry_points.txt", "license", "license.apache",
+            "license.bsd", "license.md", "copying", "cacert.pem"
         }
         base_name = os.path.basename(path).lower()
-        if base_name in meta_names or base_name.startswith("pip-"):
+        if base_name in meta_names or base_name.startswith("pip-") or base_name.startswith("license"):
             return True
         _, ext = os.path.splitext(path.lower())
         return ext in text_exts or ext == "" 
@@ -9253,23 +9528,37 @@ class MainWindow(QMainWindow):
     def optimize_imports_tree_file(self, index):
         self.status_bar.showMessage("Імпорти оптимізовано", 2000)
 
-    def open_in_explorer(self, index):
-        path = self.fs_model.filePath(index) if index.isValid() else self.project_path
+    def open_in_explorer(self, index=None):
+        if index is not None and hasattr(index, "isValid") and index.isValid():
+            path = self.fs_model.filePath(index)
+        else:
+            editor = self.current_editor()
+            path = self.file_paths.get(editor) if editor else self.project_path
         if path and os.path.exists(path):
             folder = path if os.path.isdir(path) else os.path.dirname(path)
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
-    def open_in_terminal(self, index):
-        path = self.fs_model.filePath(index) if index.isValid() else self.project_path
+    def open_in_terminal(self, index=None):
+        if index is not None and hasattr(index, "isValid") and index.isValid():
+            path = self.fs_model.filePath(index)
+        else:
+            editor = self.current_editor()
+            path = self.file_paths.get(editor) if editor else self.project_path
         folder = path if (path and os.path.isdir(path)) else (os.path.dirname(path) if path else "")
         self.status_bar.showMessage(f"Термінал у {folder or 'проєкті'}", 2000)
 
-    def open_in_default_app(self, index):
-        path = self.fs_model.filePath(index) if index.isValid() else None
+    def open_in_default_app(self, index=None):
+        if index is not None and hasattr(index, "isValid") and index.isValid():
+            path = self.fs_model.filePath(index)
+        else:
+            editor = self.current_editor()
+            path = self.file_paths.get(editor) if editor else None
         if path and os.path.exists(path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
-    def close_tab(self, index):
+    def close_tab(self, index=None):
+        if index is None:
+            index = self.tab_widget.currentIndex()
         if index < 0 or index >= self.tab_widget.count():
             return
         editor = self.tab_widget.widget(index)
@@ -9318,10 +9607,10 @@ class MainWindow(QMainWindow):
         self.runner = CodeRunner(code, project_dir=self.project_path, step_delay=0.45)
         self.runner.output_signal.connect(self.output.append_output)
         self.runner.progress_signal.connect(self.progress_bar.setValue)
-        self.runner.finished_signal.connect(self.run_finished)
+        self.runner.finished_signal.connect(self.on_execution_finished)
         self.runner.variable_update_signal.connect(self.animation_widget.update_variables)
-        self.runner.input_requested_signal.connect(self.output.start_input_session)
-        self.runner.missing_library_signal.connect(self.prompt_install_library)
+        self.runner.input_requested_signal.connect(self.handle_input_request)
+        self.runner.missing_library_signal.connect(self.handle_missing_library)
         self._register_and_start_worker(self.runner)
 
     def prompt_install_library(self, lib_name: str):
@@ -9371,6 +9660,18 @@ class MainWindow(QMainWindow):
                 return
         super().keyPressEvent(event)
 
+    def on_execution_finished(self):
+        """Обробник сигналу завершення виконання коду від CodeRunner."""
+        self.run_finished()
+
+    def handle_input_request(self, prompt: str):
+        """Обробник запиту на введення даних від CodeRunner (input())."""
+        self.output.start_input_session(prompt)
+
+    def handle_missing_library(self, lib_name: str):
+        """Обробник відсутності бібліотеки (ModuleNotFoundError) з діалогом встановлення."""
+        self.prompt_install_library(lib_name)
+
     def run_finished(self):
         self.run_button.setEnabled(True)
         self.pause_button.setEnabled(False)
@@ -9394,6 +9695,7 @@ class MainWindow(QMainWindow):
 
 
 if __name__ == "__main__":
+    ensure_pycharm_projects_structure()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
 
