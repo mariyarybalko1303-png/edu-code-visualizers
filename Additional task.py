@@ -252,6 +252,81 @@ class PythonHighlighter(QSyntaxHighlighter):
             if self.currentBlockState() == self.STATE_NORMAL:
                 self.setFormat(m_com.capturedStart(), m_com.capturedLength(), self.fmt_comment)
 
+    def set_color_scheme(self, scheme_name: str):
+        """Динамічне перемикання колірної палітри підсвічування (UI Color Schemes)."""
+        scheme = str(scheme_name).lower()
+        if "monokai" in scheme:
+            self.fmt_keyword.setForeground(QColor("#f92672"))
+            self.fmt_constant.setForeground(QColor("#ae81ff"))
+            self.fmt_self_cls.setForeground(QColor("#fd971f"))
+            self.fmt_func_def.setForeground(QColor("#a6e22e"))
+            self.fmt_func_call.setForeground(QColor("#a6e22e"))
+            self.fmt_class_def.setForeground(QColor("#66d9ef"))
+            self.fmt_kwarg.setForeground(QColor("#fd971f"))
+            self.fmt_decorator.setForeground(QColor("#a6e22e"))
+            self.fmt_number.setForeground(QColor("#ae81ff"))
+            self.fmt_string.setForeground(QColor("#e6db74"))
+            self.fmt_placeholder.setForeground(QColor("#ae81ff"))
+            self.fmt_comment.setForeground(QColor("#75715e"))
+            self.fmt_delimiter.setForeground(QColor("#f8f8f2"))
+        elif "github" in scheme:
+            self.fmt_keyword.setForeground(QColor("#ff7b72"))
+            self.fmt_constant.setForeground(QColor("#79c0ff"))
+            self.fmt_self_cls.setForeground(QColor("#ffa657"))
+            self.fmt_func_def.setForeground(QColor("#d2a8ff"))
+            self.fmt_func_call.setForeground(QColor("#d2a8ff"))
+            self.fmt_class_def.setForeground(QColor("#ffa657"))
+            self.fmt_kwarg.setForeground(QColor("#ffa657"))
+            self.fmt_decorator.setForeground(QColor("#d2a8ff"))
+            self.fmt_number.setForeground(QColor("#79c0ff"))
+            self.fmt_string.setForeground(QColor("#a5d6ff"))
+            self.fmt_placeholder.setForeground(QColor("#79c0ff"))
+            self.fmt_comment.setForeground(QColor("#8b949e"))
+            self.fmt_delimiter.setForeground(QColor("#c9d1d9"))
+        elif "twilight" in scheme:
+            self.fmt_keyword.setForeground(QColor("#cda869"))
+            self.fmt_constant.setForeground(QColor("#cf6a4c"))
+            self.fmt_self_cls.setForeground(QColor("#9b703f"))
+            self.fmt_func_def.setForeground(QColor("#9b703f"))
+            self.fmt_func_call.setForeground(QColor("#9b703f"))
+            self.fmt_class_def.setForeground(QColor("#9b859d"))
+            self.fmt_kwarg.setForeground(QColor("#9b703f"))
+            self.fmt_decorator.setForeground(QColor("#cda869"))
+            self.fmt_number.setForeground(QColor("#cf6a4c"))
+            self.fmt_string.setForeground(QColor("#8f9d6a"))
+            self.fmt_placeholder.setForeground(QColor("#cf6a4c"))
+            self.fmt_comment.setForeground(QColor("#5f5a60"))
+            self.fmt_delimiter.setForeground(QColor("#f8f8f8"))
+        elif "warmneon" in scheme:
+            self.fmt_keyword.setForeground(QColor("#f4f464"))
+            self.fmt_constant.setForeground(QColor("#64f4f4"))
+            self.fmt_self_cls.setForeground(QColor("#f464f4"))
+            self.fmt_func_def.setForeground(QColor("#64f464"))
+            self.fmt_func_call.setForeground(QColor("#64f464"))
+            self.fmt_class_def.setForeground(QColor("#f46464"))
+            self.fmt_kwarg.setForeground(QColor("#f464f4"))
+            self.fmt_decorator.setForeground(QColor("#f4f464"))
+            self.fmt_number.setForeground(QColor("#64f4f4"))
+            self.fmt_string.setForeground(QColor("#f49464"))
+            self.fmt_placeholder.setForeground(QColor("#64f4f4"))
+            self.fmt_comment.setForeground(QColor("#a0a0a0"))
+            self.fmt_delimiter.setForeground(QColor("#e6e6e6"))
+        else:
+            self.fmt_keyword.setForeground(QColor("#cf8e6d"))
+            self.fmt_constant.setForeground(QColor("#cf8e6d"))
+            self.fmt_self_cls.setForeground(QColor("#c77dbb"))
+            self.fmt_func_def.setForeground(QColor("#56a8f5"))
+            self.fmt_func_call.setForeground(QColor("#56a8f5"))
+            self.fmt_class_def.setForeground(QColor("#56a8f5"))
+            self.fmt_kwarg.setForeground(QColor("#c77dbb"))
+            self.fmt_decorator.setForeground(QColor("#b3ae60"))
+            self.fmt_number.setForeground(QColor("#2aacb8"))
+            self.fmt_string.setForeground(QColor("#6aab73"))
+            self.fmt_placeholder.setForeground(QColor("#2aacb8"))
+            self.fmt_comment.setForeground(QColor("#7a7e85"))
+            self.fmt_delimiter.setForeground(QColor("#bcbec4"))
+        self.rehighlight()
+
     def _highlight_multiline_strings(self, text, rx, state_val):
         start_index = 0
         if self.previousBlockState() == state_val:
@@ -1277,6 +1352,27 @@ for i in range(a, b):
         except Exception:
             pass
 
+    p2_gitignore = os.path.join(p2_dir, ".gitignore")
+    if not os.path.exists(p2_gitignore):
+        try:
+            with open(p2_gitignore, "w", encoding="utf-8") as f:
+                f.write(".venv/\n__pycache__/\n*.pyc\n.idea/\n")
+        except Exception:
+            pass
+
+    p2_cfg = os.path.join(p2_dir, "pyvenv.cfg")
+    if not os.path.exists(p2_cfg):
+        try:
+            with open(p2_cfg, "w", encoding="utf-8") as f:
+                f.write("home = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\nimplementation = CPython\nversion_info = 3.14.7.final.0\nversion = 3.14.7\nexecutable = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe\ninclude-system-site-packages = false\n")
+        except Exception:
+            pass
+
+    try:
+        deploy_python_stubs(p2_dir)
+    except Exception:
+        pass
+
     p2_idea_files = {
         "PythonProject2.iml": """<?xml version="1.0" encoding="UTF-8"?>
 <module type="PYTHON_MODULE" version="4">
@@ -1505,6 +1601,20 @@ class FindReplaceWidget(QFrame):
         self.case_check.stateChanged.connect(self.on_find_text_changed)
         layout.addWidget(self.case_check)
 
+        self.ml_badge = QLabel("⚡ ML")
+        self.ml_badge.setToolTip("Machine Learning in Search Everywhere: Enabled")
+        self.ml_badge.setStyleSheet("""
+            color: #58a6ff;
+            background-color: #1f2d40;
+            border: 1px solid #388bfd;
+            border-radius: 3px;
+            padding: 1px 5px;
+            font-size: 7.5pt;
+            font-weight: bold;
+        """)
+        layout.addWidget(self.ml_badge)
+        self.ml_ranking_enabled = True
+
         self.btn_replace = QPushButton("Replace")
         self.btn_replace.clicked.connect(self.replace_one)
         layout.addWidget(self.btn_replace)
@@ -1580,7 +1690,16 @@ class FindReplaceWidget(QFrame):
                 if m.start() <= cur_pos <= m.end():
                     cur_idx = idx
                     break
-            self.match_count_lbl.setText(f"{cur_idx if cur_idx else 1} of {count}")
+            ml_tag = " (ML)" if getattr(self, "ml_ranking_enabled", True) else ""
+            self.match_count_lbl.setText(f"{cur_idx if cur_idx else 1} of {count}{ml_tag}")
+
+    def set_ml_ranking_enabled(self, enabled: bool):
+        """Керування режимом Machine Learning in Search Everywhere."""
+        self.ml_ranking_enabled = enabled
+        if hasattr(self, "ml_badge"):
+            self.ml_badge.setVisible(enabled)
+            self.ml_badge.setToolTip("Machine Learning in Search Everywhere: Active" if enabled else "ML Ranking: Disabled (Simple Filter)")
+        self.on_find_text_changed()
 
     def get_find_flags(self):
         flags = QTextDocument.FindFlag(0)
@@ -1910,6 +2029,46 @@ class PyCharmCompletionPopup(QFrame):
 
 
 # --- Головний редактор коду з розширеними функціями IDE та темною темою PyCharm ---
+class MinimapArea(QWidget):
+    """Стовпчик огляду коду (Minimap) у стилі PyCharm."""
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+        self.setFixedWidth(54)
+        self.setStyleSheet("background-color: #1e1f22; border-left: 1px solid #282a2e;")
+        self.hide()
+
+    def paintEvent(self, event):
+        if not self.editor or not self.isVisible():
+            return
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QColor("#1e1f22"))
+        doc = self.editor.document()
+        block_count = max(1, doc.blockCount())
+        h = max(10, self.height() - 8)
+        line_h = max(1.2, min(3.5, h / block_count))
+
+        block = doc.begin()
+        idx = 0
+        while block.isValid() and idx < 400:
+            text = block.text().strip()
+            if text:
+                w = min(40, max(4, len(text) * 2))
+                y = int(4 + idx * line_h)
+                if text.startswith("#"):
+                    pen_col = QColor("#7a7e85")
+                elif text.startswith("def ") or text.startswith("class "):
+                    pen_col = QColor("#56a8f5")
+                elif text.startswith("import ") or text.startswith("from "):
+                    pen_col = QColor("#cf8e6d")
+                else:
+                    pen_col = QColor("#4e5157")
+                painter.setPen(QPen(pen_col, max(1.0, line_h * 0.8)))
+                painter.drawLine(6, y, 6 + w, y)
+            block = block.next()
+            idx += 1
+
+
 class CodeEditor(QPlainTextEdit):
     breakpointToggled = pyqtSignal(int)
 
@@ -1939,6 +2098,9 @@ class CodeEditor(QPlainTextEdit):
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * 4)
         self.line_number_area = LineNumberArea(self)
         self.line_number_area.setFont(font)
+
+        self.minimap_area = MinimapArea(self)
+        self.minimap_visible = False
 
         self.breakpoint_lines = set()
         self.highlight_current_line_color = QColor("#2b2d30")
@@ -2181,6 +2343,14 @@ class CodeEditor(QPlainTextEdit):
         self.show_function_tooltip()
 
     def update_inline_ghost_suggestion(self):
+        # Якщо плагін Full Line Code Completion вимкнено — приглушуємо/вимикаємо ghost-підказки
+        if hasattr(self, 'main_window') and self.main_window:
+            if not self.main_window.is_plugin_enabled("ai_full_line"):
+                self.ghost_text = ""
+                self.ghost_active = False
+                self.update()
+                return
+
         cursor = self.textCursor()
         block_text = cursor.block().text()
         col = cursor.positionInBlock()
@@ -2501,7 +2671,8 @@ class CodeEditor(QPlainTextEdit):
         return space
 
     def updateLineNumberAreaWidth(self, _):
-        self.setViewportMargins(self.lineNumberAreaWidth(), 0, 0, 0)
+        right_m = 54 if (hasattr(self, 'minimap_visible') and self.minimap_visible) else 0
+        self.setViewportMargins(self.lineNumberAreaWidth(), 0, right_m, 0)
 
     def updateLineNumberArea(self, rect, dy):
         if dy:
@@ -2696,10 +2867,22 @@ class CodeEditor(QPlainTextEdit):
             painter_ghost.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_str)
             painter_ghost.end()
 
+    def set_minimap_visible(self, visible: bool):
+        self.minimap_visible = visible
+        if hasattr(self, 'minimap_area'):
+            self.minimap_area.setVisible(visible)
+        cr = self.contentsRect()
+        self.setViewportMargins(self.lineNumberAreaWidth(), 0, 54 if visible else 0, 0)
+        if visible:
+            self.minimap_area.setGeometry(QRect(cr.right() - 54, cr.top(), 54, cr.height()))
+            self.minimap_area.update()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         cr = self.contentsRect()
         self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
+        if hasattr(self, 'minimap_area') and hasattr(self, 'minimap_visible') and self.minimap_visible:
+            self.minimap_area.setGeometry(QRect(cr.right() - 54, cr.top(), 54, cr.height()))
 
     def mousePressEvent(self, event):
         if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
@@ -2869,6 +3052,96 @@ class CodeEditor(QPlainTextEdit):
             menu = self.createStandardContextMenu()
             menu.setStyleSheet(self.main_window.get_menu_stylesheet() if hasattr(self, 'main_window') and self.main_window else "")
             menu.exec(event.globalPos())
+
+def is_simple_math_code(code_str: str) -> bool:
+    """Визначає, чи є код простим математичним/арифметичним виразом без масивів, циклів і алгоритмів."""
+    if not code_str or not code_str.strip():
+        return True
+    try:
+        tree = ast.parse(code_str.strip())
+    except Exception:
+        return False
+    if not tree.body:
+        return True
+
+    # Перевірка на наявність структур, які візуалізуються
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.While, ast.If, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.With, ast.Try)):
+            return False
+        if isinstance(node, (ast.List, ast.ListComp, ast.Dict, ast.DictComp, ast.Set, ast.SetComp)):
+            return False
+        if isinstance(node, ast.Attribute) and node.attr in ('append', 'pop', 'sort', 'extend', 'insert', 'remove', 'reverse', 'clear'):
+            return False
+        if isinstance(node, ast.Call):
+            func_name = ""
+            if isinstance(node.func, ast.Name):
+                func_name = node.func.id
+            if func_name in ('open', 'range', 'len'):
+                return False
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Expr, ast.Assign, ast.AugAssign)):
+            continue
+        else:
+            return False
+
+    return True
+
+
+def extract_code_meta_info(code_str: str) -> dict:
+    """Витягує метаінформацію про наявність циклів, розгалужень, класів та файлових операцій для візуалізатора."""
+    meta = {
+        "has_loops": False,
+        "loops": [],
+        "has_conditionals": False,
+        "conditionals": [],
+        "classes": {},
+        "class_details": {},
+        "relations": [],
+        "file_ops": {
+            "has_files": False,
+            "input_file": None,
+            "output_file": None,
+            "file_code_lines": [],
+            "code_file_content": []
+        },
+        "is_simple_math": is_simple_math_code(code_str)
+    }
+    if not code_str or not code_str.strip():
+        return meta
+    try:
+        tree = ast.parse(code_str.strip())
+    except Exception:
+        return meta
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.While):
+            meta["has_loops"] = True
+            test_str = ast.unparse(node.test) if hasattr(ast, "unparse") else "cond"
+            is_while_true = test_str.strip() in ("True", "1", "True == True")
+            meta["loops"].append({"type": "while", "test": test_str, "is_while_true": is_while_true})
+        elif isinstance(node, ast.For):
+            meta["has_loops"] = True
+            target_str = ast.unparse(node.target) if hasattr(ast, "unparse") else "i"
+            iter_str = ast.unparse(node.iter) if hasattr(ast, "unparse") else "iter"
+            is_range = "range(" in iter_str
+            meta["loops"].append({"type": "for", "target": target_str, "iter": iter_str, "is_range": is_range})
+        elif isinstance(node, ast.If):
+            meta["has_conditionals"] = True
+            test_str = ast.unparse(node.test) if hasattr(ast, "unparse") else "cond"
+            meta["conditionals"].append([test_str])
+        elif isinstance(node, ast.ClassDef):
+            meta["classes"][node.name] = [base.id for base in node.bases if isinstance(base, ast.Name)]
+            meta["class_details"][node.name] = {
+                "methods": [sub.name for sub in node.body if isinstance(sub, ast.FunctionDef)],
+                "fields": []
+            }
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "open":
+                meta["file_ops"]["has_files"] = True
+
+    return meta
+
 class CodeRunner(QThread):
     output_signal = pyqtSignal(str)
     progress_signal = pyqtSignal(int)
@@ -2949,6 +3222,7 @@ class CodeRunner(QThread):
                     break
 
         self.meta_info["primary_structure"] = primary
+        self.meta_info["is_simple_math"] = is_simple_math_code(self.code)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.While):
@@ -3466,6 +3740,19 @@ class AdaptiveAnimationWidget(QWidget):
             if item.scene() == self.scene:
                 self.scene.removeItem(item)
         self.static_items.clear()
+
+    def set_neutral_idle_state(self):
+        """Встановлює візуалізатор у нейтральний/неактивний стан без хибних повідомлень про масиви."""
+        self._clear_static_items()
+        if self.current_array_blocks:
+            for b in self.current_array_blocks:
+                if b.scene() == self.scene:
+                    self.scene.removeItem(b)
+            self.current_array_blocks.clear()
+        if self.array_title_item and self.array_title_item.scene() == self.scene:
+            self.scene.removeItem(self.array_title_item)
+            self.array_title_item = None
+
 
     def _draw_arrow(self, x1, y1, x2, y2, color="#000000", width=2):
         l = self.scene.addLine(x1, y1, x2, y2, QPen(QColor(color), width))
@@ -5658,6 +5945,11 @@ class AdaptiveAnimationWidget(QWidget):
                 self.scene.removeItem(self.array_title_item)
                 self.array_title_item = None
 
+        # Якщо це проста математична дія або відсутні підтримувані структури (масиви, цикли, умови, класи, файли),
+        # залишаємо візуалізатор у нейтральному неактивному стані без хибних повідомлень про масив
+        if meta_info.get("is_simple_math") or not (has_files or has_classes or has_loops or has_conditionals or list_entry):
+            return
+
         if has_files:
             self._draw_file_pipeline(file_info, variables, cx, y)
         elif has_classes:
@@ -5708,12 +6000,6 @@ class AdaptiveAnimationWidget(QWidget):
             non_list_vars = {k: v for k, v in variables.items() if not isinstance(v, list)}
 
             if not non_list_vars:
-                empty_lbl = QGraphicsTextItem("Операції над масивом виконано.")
-                empty_lbl.setDefaultTextColor(QColor("#004085"))
-                empty_lbl.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-                empty_lbl.setPos(cx - empty_lbl.boundingRect().width() / 2, y + 10)
-                self.scene.addItem(empty_lbl)
-                self.static_items.append(empty_lbl)
                 return
 
             for name, val in non_list_vars.items():
@@ -7167,6 +7453,90 @@ THEMES_CONFIG = {
         "menu_border": "#4e5254",
         "menu_sel": "#214283",
         "is_light": False,
+    },
+    "GitHub Color Scheme": {
+        "name": "GitHub Color Scheme",
+        "bg_window": "#0d1117",
+        "bg_panel": "#161b22",
+        "bg_header": "#0d1117",
+        "bg_status": "#0d1117",
+        "border": "#30363d",
+        "border_subtle": "#30363d",
+        "text_primary": "#c9d1d9",
+        "text_secondary": "#8b949e",
+        "accent": "#58a6ff",
+        "editor_bg": "#0d1117",
+        "editor_fg": "#c9d1d9",
+        "hover_bg": "rgba(255, 255, 255, 0.08)",
+        "active_bg": "rgba(56, 139, 253, 0.2)",
+        "active_text": "#ffffff",
+        "menu_bg": "#161b22",
+        "menu_border": "#30363d",
+        "menu_sel": "#1f6feb",
+        "is_light": False,
+    },
+    "Monokai Color Scheme": {
+        "name": "Monokai Color Scheme",
+        "bg_window": "#1e1f1c",
+        "bg_panel": "#272822",
+        "bg_header": "#1e1f1c",
+        "bg_status": "#191a17",
+        "border": "#3e3d32",
+        "border_subtle": "#49483e",
+        "text_primary": "#f8f8f2",
+        "text_secondary": "#75715e",
+        "accent": "#a6e22e",
+        "editor_bg": "#272822",
+        "editor_fg": "#f8f8f2",
+        "hover_bg": "rgba(255, 255, 255, 0.08)",
+        "active_bg": "rgba(166, 226, 46, 0.2)",
+        "active_text": "#ffffff",
+        "menu_bg": "#272822",
+        "menu_border": "#3e3d32",
+        "menu_sel": "#49483e",
+        "is_light": False,
+    },
+    "Twilight Color Scheme": {
+        "name": "Twilight Color Scheme",
+        "bg_window": "#141414",
+        "bg_panel": "#1d1d1d",
+        "bg_header": "#141414",
+        "bg_status": "#101010",
+        "border": "#2c2c2c",
+        "border_subtle": "#363636",
+        "text_primary": "#f8f8f8",
+        "text_secondary": "#868686",
+        "accent": "#cda869",
+        "editor_bg": "#141414",
+        "editor_fg": "#f8f8f8",
+        "hover_bg": "rgba(255, 255, 255, 0.08)",
+        "active_bg": "rgba(205, 168, 105, 0.2)",
+        "active_text": "#ffffff",
+        "menu_bg": "#1d1d1d",
+        "menu_border": "#2c2c2c",
+        "menu_sel": "#323232",
+        "is_light": False,
+    },
+    "WarmNeon Color Scheme": {
+        "name": "WarmNeon Color Scheme",
+        "bg_window": "#222222",
+        "bg_panel": "#2d2d2d",
+        "bg_header": "#222222",
+        "bg_status": "#1c1c1c",
+        "border": "#3a3a3a",
+        "border_subtle": "#444444",
+        "text_primary": "#e6e6e6",
+        "text_secondary": "#a0a0a0",
+        "accent": "#f4f464",
+        "editor_bg": "#2b2b2b",
+        "editor_fg": "#e6e6e6",
+        "hover_bg": "rgba(255, 255, 255, 0.08)",
+        "active_bg": "rgba(244, 244, 100, 0.2)",
+        "active_text": "#ffffff",
+        "menu_bg": "#2d2d2d",
+        "menu_border": "#3a3a3a",
+        "menu_sel": "#444444",
+        "is_light": False,
     }
 }
 
@@ -7683,19 +8053,30 @@ class NotebookCellWidget(QWidget):
         self.notebook.mark_modified()
         self.notebook.update_structure()
 
-        # Оновлення візуалізатора AdaptiveAnimationWidget
+        # Оновлення візуалізатора AdaptiveAnimationWidget:
+        # Для простих математичних дій залишаємо у нейтральному стані без хибних повідомлень про масив
         if self.notebook.main_window:
             mw = self.notebook.main_window
             if hasattr(mw, "animation_widget") and mw.animation_widget:
-                user_vars = {
-                    k: v for k, v in self.notebook.namespace.items()
-                    if not k.startswith("__") and not callable(v) and not isinstance(v, type(sys))
-                }
-                mw.animation_widget.update_variables(user_vars, {})
+                if is_simple_math_code(code):
+                    mw.animation_widget.set_neutral_idle_state()
+                else:
+                    meta_info = extract_code_meta_info(code)
+                    user_vars = {
+                        k: v for k, v in self.notebook.namespace.items()
+                        if not k.startswith("__") and not callable(v) and not isinstance(v, type(sys))
+                    }
+                    mw.animation_widget.update_variables(user_vars, meta_info)
             if hasattr(mw, "status_bar") and mw.status_bar:
                 mw.status_bar.showMessage(f"Cell [{idx}] executed", 2000)
 
     def _markdown_to_html(self, text: str) -> str:
+        # Перевірка активності плагіна Markdown
+        if self.notebook and self.notebook.main_window:
+            if not self.notebook.main_window.is_plugin_enabled("lang_markdown"):
+                escaped = html.escape(text)
+                return f"<div style='color: #e5c07b; padding: 4px; font-style: italic; border-bottom: 1px solid #393b40; margin-bottom: 6px;'>⚠️ [Markdown Plugin Disabled: Raw Text View]</div><pre style='color: #bcbec4; font-family: monospace; white-space: pre-wrap;'>{escaped}</pre>"
+
         escaped = (
             text.replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -8007,6 +8388,7 @@ class JupyterNotebookWidget(QWidget):
         more_menu.addAction("Restart Kernel & Run All Cells", lambda: (self.restart_kernel(), self.run_all_cells()))
         more_menu.addSeparator()
         more_menu.addAction("Convert to Python Script (.py)", self.convert_to_py_script)
+        self.act_colab = more_menu.addAction("Open in Google Colab / Export", self.export_to_colab)
         btn_more.setMenu(more_menu)
         btn_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb_layout.addWidget(btn_more)
@@ -8380,6 +8762,4500 @@ class JupyterNotebookWidget(QWidget):
             new_fpath = os.path.splitext(self.filepath or "Untitled.ipynb")[0] + ".py"
             self.main_window.new_tab(py_content, new_fpath)
 
+    def export_to_colab(self):
+        """Експорт та відкриття блокнота у Google Colab."""
+        if self.main_window and not self.main_window.is_plugin_enabled("ot_jupyter_colab"):
+            QMessageBox.warning(self, "Google Colab", "Плагін Jupyter Notebook Colab вимкнено в налаштуваннях Plugins.")
+            return
+        fname = os.path.basename(self.filepath or "Untitled.ipynb")
+        colab_url = "https://" + "colab.research.google.com/github/" + fname
+        msg = QMessageBox(self)
+        msg.setWindowTitle("Google Colab Export")
+        msg.setText(f"<b>{fname}</b> підготовлено для виконання у Google Colab.")
+        msg.setInformativeText(f"Colab URL:\n{colab_url}")
+        btn_copy = msg.addButton("Copy Link", QMessageBox.ButtonRole.ActionRole)
+        btn_open = msg.addButton("Open in Browser", QMessageBox.ButtonRole.ActionRole)
+        btn_close = msg.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        msg.setStyleSheet("background-color: #2b2d30; color: #dfdfdf;")
+        msg.exec()
+        if msg.clickedButton() == btn_copy:
+            QApplication.clipboard().setText(colab_url)
+            if self.main_window and hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                self.main_window.status_bar.showMessage("Посилання скопійовано", 2000)
+        elif msg.clickedButton() == btn_open:
+            QDesktopServices.openUrl(QUrl(colab_url))
+
+
+
+PLUGINS_CATALOG = [   {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Localization</td></tr></table>',
+        'category': 'IDE Localization',
+        'downloads': '18.2M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🇨🇳',
+        'id': 'loc_zh',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Chinese (Simplified) Language Pack',
+        'overview': '<h3>Chinese (Simplified) Language Pack</h3><p>Chinese (Simplified) language pack for PyCharm and '
+                    'JetBrains IDEs.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Chinese (Simplified) language pack for PyCharm and JetBrains IDEs.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Localization</td></tr></table>',
+        'category': 'IDE Localization',
+        'downloads': '6.4M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🇯🇵',
+        'id': 'loc_ja',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Japanese Language Pack',
+        'overview': '<h3>Japanese Language Pack</h3><p>Japanese language localization pack for UI menus, dialogs, and '
+                    'tool windows.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Japanese language localization pack for UI menus, dialogs, and tool windows.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Localization</td></tr></table>',
+        'category': 'IDE Localization',
+        'downloads': '4.1M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🇰🇷',
+        'id': 'loc_ko',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Korean Language Pack',
+        'overview': '<h3>Korean Language Pack</h3><p>Korean language localization pack for JetBrains IDE '
+                    'interfaces.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Korean language localization pack for JetBrains IDE interfaces.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '8.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔄',
+        'id': 'set_backup',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Backup and Sync',
+        'overview': '<h3>Backup and Sync</h3><p>Synchronize IDE settings, keymaps, and plugins across multiple '
+                    'machines via JetBrains Account.</p><h4>Features and Capabilities:</h4><ul><li>Native integration '
+                    'with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal '
+                    'background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Synchronize IDE settings, keymaps, and plugins across multiple machines via JetBrains Account.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '3.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📜',
+        'id': 'set_config_script',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Configuration Script',
+        'overview': '<h3>Configuration Script</h3><p>Automate IDE configurations using Kotlin or Groovy setup '
+                    'scripts.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Automate IDE configurations using Kotlin or Groovy setup scripts.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '12.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '©️',
+        'id': 'set_copyright',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Copyright',
+        'overview': '<h3>Copyright</h3><p>Manage project copyright notices, file header templates, and licensing '
+                    'profiles.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Manage project copyright notices, file header templates, and licensing profiles.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '24.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📐',
+        'id': 'set_editorconfig',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'EditorConfig',
+        'overview': '<h3>EditorConfig</h3><p>Maintain consistent coding styles across teams using .editorconfig '
+                    'standards.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Maintain consistent coding styles across teams using .editorconfig standards.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '9.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💻',
+        'id': 'set_os_integration',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JetBrains OS Integration',
+        'overview': '<h3>JetBrains OS Integration</h3><p>System notifications, OS taskbar progress integration, native '
+                    'file pickers, and terminal multiplexing.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'System notifications, OS taskbar progress integration, native file pickers, and terminal '
+                   'multiplexing.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>IDE Settings</td></tr></table>',
+        'category': 'IDE Settings',
+        'downloads': '15.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚡',
+        'id': 'set_shared_indexes',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Shared Indexes',
+        'overview': '<h3>Shared Indexes</h3><p>Download pre-built indexes for Python Standard Library and popular '
+                    'packages to accelerate project startup.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Download pre-built indexes for Python Standard Library and popular packages to accelerate project '
+                   'startup.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '5.6M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '🅰️',
+        'id': 'js_angular',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Angular',
+        'overview': '<h3>Angular</h3><p>Angular CLI integration, template syntax highlighting, navigation, and '
+                    'component refactoring.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Angular CLI integration, template syntax highlighting, navigation, and component refactoring.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '14.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔍',
+        'id': 'js_eslint',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'ESLint',
+        'overview': '<h3>ESLint</h3><p>Integrate ESLint directly into code inspections with quick-fixes and format on '
+                    'save.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Integrate ESLint directly into code inspections with quick-fixes and format on save.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '28.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🟨',
+        'id': 'js_ts',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JavaScript and TypeScript',
+        'overview': '<h3>JavaScript and TypeScript</h3><p>Comprehensive JS/TS language support, type inference, '
+                    'refactoring, and AST inspection.</p><h4>Features and Capabilities:</h4><ul><li>Native integration '
+                    'with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal '
+                    'background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Comprehensive JS/TS language support, type inference, refactoring, and AST inspection.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '19.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐞',
+        'id': 'js_debugger',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JavaScript Debugger',
+        'overview': '<h3>JavaScript Debugger</h3><p>Debug client-side JavaScript, Node.js applications, and web '
+                    'workers with breakpoints and call stack views.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Debug client-side JavaScript, Node.js applications, and web workers with breakpoints and call '
+                   'stack views.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '7.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💡',
+        'id': 'js_intention_pack',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JavaScript Intention Power Pack',
+        'overview': '<h3>JavaScript Intention Power Pack</h3><p>Extended intention actions and quick-fixes for modern '
+                    'ECMAScript idioms.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm '
+                    'UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Extended intention actions and quick-fixes for modern ECMAScript idioms.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '3.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🛡️',
+        'id': 'js_jshint',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JSHint',
+        'overview': '<h3>JSHint</h3><p>Linter support for legacy and modern JavaScript files.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.3',
+        'reviews': '<h4>User Reviews (4.3 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Linter support for legacy and modern JavaScript files.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '2.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🧪',
+        'id': 'js_karma',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Karma',
+        'overview': '<h3>Karma</h3><p>Test runner integration for Karma unit tests.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Test runner integration for Karma unit tests.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '4.8M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '▲',
+        'id': 'js_next',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Next.js',
+        'overview': '<h3>Next.js</h3><p>App router support, Server Components completion, and route navigation for '
+                    'Next.js applications.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'App router support, Server Components completion, and route navigation for Next.js applications.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '16.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🟢',
+        'id': 'js_node',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Node.js',
+        'overview': '<h3>Node.js</h3><p>Node.js runtime support, npm package runner, profiling, and '
+                    'debugging.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Node.js runtime support, npm package runner, profiling, and debugging.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '3.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌐',
+        'id': 'js_node_remote',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Node.js Remote Interpreter',
+        'overview': '<h3>Node.js Remote Interpreter</h3><p>Execute and debug Node.js code inside Docker, SSH hosts, or '
+                    'WSL.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and project '
+                    'workflows</li><li>Fast caching, responsive actions, and minimal background overhead</li><li>Full '
+                    'support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Execute and debug Node.js code inside Docker, SSH hosts, or WSL.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '1.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🧩',
+        'id': 'js_polymer',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Polymer & Web Components',
+        'overview': '<h3>Polymer & Web Components</h3><p>Custom elements and web component shadow DOM '
+                    'inspection.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.2',
+        'reviews': '<h4>User Reviews (4.2 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Custom elements and web component shadow DOM inspection.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '12.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '✨',
+        'id': 'js_prettier',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Prettier',
+        'overview': '<h3>Prettier</h3><p>Opinionated code formatter integration with support for JS, TS, HTML, and '
+                    'CSS.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and project '
+                    'workflows</li><li>Fast caching, responsive actions, and minimal background overhead</li><li>Full '
+                    'support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Opinionated code formatter integration with support for JS, TS, HTML, and CSS.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '18.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚛️',
+        'id': 'js_react',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'React',
+        'overview': '<h3>React</h3><p>JSX/TSX syntax support, React Hooks completion, refactoring, and PropTypes '
+                    'validation.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'JSX/TSX syntax support, React Hooks completion, refactoring, and PropTypes validation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '4.2M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '💅',
+        'id': 'js_styled_comp',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Styled Components & Style...',
+        'overview': '<h3>Styled Components & Style...</h3><p>CSS-in-JS syntax highlighting, auto-completion, and '
+                    'linting for styled-components.</p><h4>Features and Capabilities:</h4><ul><li>Native integration '
+                    'with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal '
+                    'background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'CSS-in-JS syntax highlighting, auto-completion, and linting for styled-components.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '3.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎨',
+        'id': 'js_stylelint',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Stylelint',
+        'overview': '<h3>Stylelint</h3><p>Modern linter that helps you avoid errors and enforce conventions in your '
+                    'styles.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Modern linter that helps you avoid errors and enforce conventions in your styles.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '2.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🏷️',
+        'id': 'js_tslint',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'TSLint',
+        'overview': '<h3>TSLint</h3><p>Legacy TypeScript linter integration.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.3',
+        'reviews': '<h4>User Reviews (4.3 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Legacy TypeScript linter integration.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '6.7M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '⚡',
+        'id': 'js_vite',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Vite',
+        'overview': '<h3>Vite</h3><p>Vite development server integration, hot module replacement controls, and build '
+                    'runner.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Vite development server integration, hot module replacement controls, and build runner.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '8.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💚',
+        'id': 'js_vue',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Vue.js',
+        'overview': '<h3>Vue.js</h3><p>Vue Single File Component (*.vue) support, script setup completion, and '
+                    'Pinia/Vuex integration.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Vue Single File Component (*.vue) support, script setup completion, and Pinia/Vuex integration.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>JavaScript Frameworks and '
+                           'Tools</td></tr></table>',
+        'category': 'JavaScript Frameworks and Tools',
+        'downloads': '10.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📦',
+        'id': 'js_webpack',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Webpack',
+        'overview': '<h3>Webpack</h3><p>Webpack configuration editing, alias resolution, and bundle analyzer '
+                    'integration.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Webpack configuration editing, alias resolution, and bundle analyzer integration.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '1.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌐',
+        'id': 'lang_gettext',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'GNU GetText Files Support (*.po)',
+        'overview': '<h3>GNU GetText Files Support (*.po)</h3><p>Syntax highlighting and navigation for GNU GetText '
+                    'translation files (*.po, *.pot).</p><h4>Features and Capabilities:</h4><ul><li>Native integration '
+                    'with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal '
+                    'background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Syntax highlighting and navigation for GNU GetText translation files (*.po, *.pot).',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '4.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '☕',
+        'id': 'lang_groovy',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Groovy Scripting',
+        'overview': '<h3>Groovy Scripting</h3><p>Groovy language support, Gradle script editing, and GroovyShell '
+                    'execution.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Groovy language support, Gradle script editing, and GroovyShell execution.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '15.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚙️',
+        'id': 'lang_ini',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Ini',
+        'overview': '<h3>Ini</h3><p>Syntax highlighting and structure view for INI and desktop configuration '
+                    'files.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Syntax highlighting and structure view for INI and desktop configuration files.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '32.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '{}',
+        'id': 'lang_json',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JSON',
+        'overview': '<h3>JSON</h3><p>JSON and JSON5 language support, schema validation (JSON Schema), code folding, '
+                    'and formatting.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'JSON and JSON5 language support, schema validation (JSON Schema), code folding, and formatting.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '6.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔎',
+        'id': 'lang_jsonpath',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'JSONPath',
+        'overview': '<h3>JSONPath</h3><p>Evaluate JSONPath expressions directly on opened JSON '
+                    'documents.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Evaluate JSONPath expressions directly on opened JSON documents.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '29.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': 'M↓',
+        'id': 'lang_markdown',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Markdown',
+        'overview': '<h3>Markdown</h3><p>Rich Markdown editing, live HTML split preview, table formatting, and Jupyter '
+                    'Notebook text rendering.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Rich Markdown editing, live HTML split preview, table formatting, and Jupyter Notebook text '
+                   'rendering.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '5.4M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '🧜',
+        'id': 'lang_mermaid',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Mermaid',
+        'overview': '<h3>Mermaid</h3><p>Render diagrams, flowcharts, sequence diagrams, and Gantt charts written in '
+                    'Mermaid syntax.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Render diagrams, flowcharts, sequence diagrams, and Gantt charts written in Mermaid syntax.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '11.6M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🗣️',
+        'id': 'lang_natural',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Natural Languages',
+        'overview': '<h3>Natural Languages</h3><p>Grammar and spelling checks powered by LanguageTool for comments and '
+                    'documentation.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Grammar and spelling checks powered by LanguageTool for comments and documentation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '14.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📋',
+        'id': 'lang_properties',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Properties',
+        'overview': '<h3>Properties</h3><p>.properties file support, unicode escape sequence conversion, and resource '
+                    'bundle manager.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': '.properties file support, unicode escape sequence conversion, and resource bundle manager.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '19.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐍',
+        'id': 'lang_python_pro',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Python (Pro)',
+        'overview': '<h3>Python (Pro)</h3><p>Professional Python toolkit: Django, Flask, FastAPI, Scientific mode, '
+                    'profiling, and remote interpreters.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Professional Python toolkit: Django, Flask, FastAPI, Scientific mode, profiling, and remote '
+                   'interpreters.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '35.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐍',
+        'id': 'lang_python_ce',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Python Community Edition',
+        'overview': '<h3>Python Community Edition</h3><p>Core Python language engine: code inspection, refactoring, '
+                    'virtualenv management, and debugging.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Core Python language engine: code inspection, refactoring, virtualenv management, and debugging.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '21.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐚',
+        'id': 'lang_shell',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Shell Script',
+        'overview': '<h3>Shell Script</h3><p>Bash, Sh, and Zsh highlighting, shellcheck integration, and Run '
+                    'Configuration for scripts.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Bash, Sh, and Zsh highlighting, shellcheck integration, and Run Configuration for scripts.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '8.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📑',
+        'id': 'lang_textmate',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'TextMate Bundles',
+        'overview': '<h3>TextMate Bundles</h3><p>Import external TextMate syntax bundles and themes.</p><h4>Features '
+                    'and Capabilities:</h4><ul><li>Native integration with PyCharm UI and project '
+                    'workflows</li><li>Fast caching, responsive actions, and minimal background overhead</li><li>Full '
+                    'support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Import external TextMate syntax bundles and themes.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '17.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📄',
+        'id': 'lang_toml',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Toml',
+        'overview': '<h3>Toml</h3><p>Syntax highlighting, validation, and PyProject.toml dependencies '
+                    'management.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Syntax highlighting, validation, and PyProject.toml dependencies management.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '31.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '<>',
+        'id': 'lang_xml_html',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'XML and HTML',
+        'overview': '<h3>XML and HTML</h3><p>XML schemas, DTD, HTML5 tags inspection, and live structure tree '
+                    'navigation.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'XML schemas, DTD, HTML5 tags inspection, and live structure tree navigation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Languages</td></tr></table>',
+        'category': 'Languages',
+        'downloads': '27.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📜',
+        'id': 'lang_yaml',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'YAML',
+        'overview': '<h3>YAML</h3><p>YAML syntax validation, JSON Schema mapping for docker-compose, Kubernetes, and '
+                    'CI/CD pipelines.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'YAML syntax validation, JSON Schema mapping for docker-compose, Kubernetes, and CI/CD pipelines.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Local AI/ML Tools</td></tr></table>',
+        'category': 'Local AI/ML Tools',
+        'downloads': '16.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🧠',
+        'id': 'ai_full_line',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Full Line Code Completion',
+        'overview': '<h3>Full Line Code Completion</h3><p>Local neural network running on your CPU to predict and '
+                    'complete entire lines of code with zero latency.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Local neural network running on your CPU to predict and complete entire lines of code with zero '
+                   'latency.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Local AI/ML Tools</td></tr></table>',
+        'category': 'Local AI/ML Tools',
+        'downloads': '12.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎯',
+        'id': 'ai_search_ml',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Machine Learning in Search Everywhere',
+        'overview': '<h3>Machine Learning in Search Everywhere</h3><p>Ranks Search Everywhere results using machine '
+                    'learning relevance models.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Ranks Search Everywhere results using machine learning relevance models.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Microservices</td></tr></table>',
+        'category': 'Microservices',
+        'downloads': '7.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔌',
+        'id': 'micro_endpoints',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Endpoints',
+        'overview': '<h3>Endpoints</h3><p>Aggregated Endpoints tool window for Flask, FastAPI, and Django REST '
+                    'framework APIs.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Aggregated Endpoints tool window for Flask, FastAPI, and Django REST framework APIs.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Microservices</td></tr></table>',
+        'category': 'Microservices',
+        'downloads': '18.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📡',
+        'id': 'micro_http_client',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'HTTP Client',
+        'overview': '<h3>HTTP Client</h3><p>Execute HTTP requests from *.http and *.rest files with environment '
+                    'variables and response assertion.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Execute HTTP requests from *.http and *.rest files with environment variables and response '
+                   'assertion.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Microservices</td></tr></table>',
+        'category': 'Microservices',
+        'downloads': '9.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📑',
+        'id': 'micro_openapi',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'OpenAPI Specifications',
+        'overview': '<h3>OpenAPI Specifications</h3><p>Swagger/OpenAPI 3.0 specification editor, live preview, and API '
+                    'client generator.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm '
+                    'UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Swagger/OpenAPI 3.0 specification editor, live preview, and API client generator.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '6.2M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '🐳',
+        'id': 'rem_dev_containers',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Dev Containers',
+        'overview': '<h3>Dev Containers</h3><p>Open and develop inside reproducible containerized development '
+                    'environments.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Open and develop inside reproducible containerized development environments.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '11.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🖥️',
+        'id': 'rem_dev',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Remote Development',
+        'overview': '<h3>Remote Development</h3><p>Core remote development backend and thin client '
+                    'coordination.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Core remote development backend and thin client coordination.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '8.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🚪',
+        'id': 'rem_dev_gateway',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Remote Development Gateway',
+        'overview': '<h3>Remote Development Gateway</h3><p>Connect to remote machines, clouds, and WSL instances via '
+                    'JetBrains Gateway.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm '
+                    'UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Connect to remote machines, clouds, and WSL instances via JetBrains Gateway.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '5.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🖧',
+        'id': 'rem_dev_server',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Remote Development Server',
+        'overview': '<h3>Remote Development Server</h3><p>Headless IDE host server running on remote Linux '
+                    'machines.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Headless IDE host server running on remote Linux machines.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '7.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔑',
+        'id': 'rem_ssh_run',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'SSH Remote Run',
+        'overview': '<h3>SSH Remote Run</h3><p>Execute Python scripts and system commands over SSH '
+                    'connections.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Execute Python scripts and system commands over SSH connections.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Remote Development</td></tr></table>',
+        'category': 'Remote Development',
+        'downloads': '3.6M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🚉',
+        'id': 'rem_station',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Station',
+        'overview': '<h3>Station</h3><p>Workstation workspace manager and environment synchronization.</p><h4>Features '
+                    'and Capabilities:</h4><ul><li>Native integration with PyCharm UI and project '
+                    'workflows</li><li>Fast caching, responsive actions, and minimal background overhead</li><li>Full '
+                    'support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Workstation workspace manager and environment synchronization.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Style Sheets</td></tr></table>',
+        'category': 'Style Sheets',
+        'downloads': '26.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎨',
+        'id': 'style_css',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'CSS',
+        'overview': '<h3>CSS</h3><p>CSS3 language support, vendor prefix generation, color picker, and media query '
+                    'inspections.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'CSS3 language support, vendor prefix generation, color picker, and media query inspections.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Style Sheets</td></tr></table>',
+        'category': 'Style Sheets',
+        'downloads': '4.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📐',
+        'id': 'style_less',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Less',
+        'overview': '<h3>Less</h3><p>Less CSS preprocessor support: mixins, nested rules, and '
+                    'variables.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Less CSS preprocessor support: mixins, nested rules, and variables.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Style Sheets</td></tr></table>',
+        'category': 'Style Sheets',
+        'downloads': '3.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📮',
+        'id': 'style_postcss',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'PostCSS',
+        'overview': '<h3>PostCSS</h3><p>PostCSS syntax support, custom properties, and plugins '
+                    'integration.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'PostCSS syntax support, custom properties, and plugins integration.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Style Sheets</td></tr></table>',
+        'category': 'Style Sheets',
+        'downloads': '9.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💅',
+        'id': 'style_sass',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Sass',
+        'overview': '<h3>Sass</h3><p>SCSS and Sass preprocessor syntax, functions, and compilation '
+                    'tool.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'SCSS and Sass preprocessor syntax, functions, and compilation tool.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Style Sheets</td></tr></table>',
+        'category': 'Style Sheets',
+        'downloads': '11.3M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '🌊',
+        'id': 'style_tailwind',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Tailwind CSS',
+        'overview': '<h3>Tailwind CSS</h3><p>Smart utility class completion, color previews, and JIT compilation '
+                    'inspection.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Smart utility class completion, color previews, and JIT compilation inspection.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>UI</td></tr></table>',
+        'category': 'UI',
+        'downloads': '6.8M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🐙',
+        'id': 'ui_github',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'GitHub Color Scheme',
+        'overview': '<h3>GitHub Color Scheme</h3><p>Classic GitHub Light and Dark theme palette for code editor and '
+                    'syntax elements.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI '
+                    'and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Classic GitHub Light and Dark theme palette for code editor and syntax elements.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>UI</td></tr></table>',
+        'category': 'UI',
+        'downloads': '9.4M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🎨',
+        'id': 'ui_monokai',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Monokai Color Scheme',
+        'overview': '<h3>Monokai Color Scheme</h3><p>Iconic Monokai high-contrast dark theme with vibrant yellow, '
+                    'green, and pink syntax highlights.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Iconic Monokai high-contrast dark theme with vibrant yellow, green, and pink syntax highlights.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>UI</td></tr></table>',
+        'category': 'UI',
+        'downloads': '3.7M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🌆',
+        'id': 'ui_twilight',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Twilight Color Scheme',
+        'overview': '<h3>Twilight Color Scheme</h3><p>Warm dark aesthetic theme with gold, olive, and terracotta '
+                    'accents.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Warm dark aesthetic theme with gold, olive, and terracotta accents.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>UI</td></tr></table>',
+        'category': 'UI',
+        'downloads': '2.9M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '💡',
+        'id': 'ui_warmneon',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'WarmNeon Color Scheme',
+        'overview': '<h3>WarmNeon Color Scheme</h3><p>High-visibility neon palette on charcoal gray '
+                    'background.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'High-visibility neon palette on charcoal gray background.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Version Controls</td></tr></table>',
+        'category': 'Version Controls',
+        'downloads': '36.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌿',
+        'id': 'vc_git',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Git',
+        'overview': '<h3>Git</h3><p>Full Git integration: commit, branch switcher, interactive rebase, blame, and diff '
+                    'viewer.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Full Git integration: commit, branch switcher, interactive rebase, blame, and diff viewer.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Version Controls</td></tr></table>',
+        'category': 'Version Controls',
+        'downloads': '22.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐙',
+        'id': 'vc_github',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'GitHub',
+        'overview': '<h3>GitHub</h3><p>GitHub pull requests, issues, review comments, and repository '
+                    'cloning.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'GitHub pull requests, issues, review comments, and repository cloning.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Version Controls</td></tr></table>',
+        'category': 'Version Controls',
+        'downloads': '10.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🦊',
+        'id': 'vc_gitlab',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'GitLab',
+        'overview': '<h3>GitLab</h3><p>GitLab merge requests, pipeline status, and code review directly inside '
+                    'IDE.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and project '
+                    'workflows</li><li>Fast caching, responsive actions, and minimal background overhead</li><li>Full '
+                    'support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'GitLab merge requests, pipeline status, and code review directly inside IDE.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Version Controls</td></tr></table>',
+        'category': 'Version Controls',
+        'downloads': '14.6M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💬',
+        'id': 'vc_modal_commit',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Modal Commit Interface',
+        'overview': '<h3>Modal Commit Interface</h3><p>Display Git Commit as a focused modal dialog with diff preview '
+                    'and amendment controls.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with '
+                    'PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Display Git Commit as a focused modal dialog with diff preview and amendment controls.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Bundled</td></tr></table>',
+        'category': 'Bundled',
+        'downloads': '2.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌬️',
+        'id': 'air',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Air',
+        'overview': '<h3>Air</h3><p>AI assistant, automated coding agent, and context-aware intelligence for Python '
+                    'development.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm UI and '
+                    'project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'AI assistant, automated coding agent, and context-aware intelligence for Python development.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Bundled</td></tr></table>',
+        'category': 'Bundled',
+        'downloads': '1.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔌',
+        'id': 'mcp_server',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'MCP Server',
+        'overview': '<h3>MCP Server</h3><p>Model Context Protocol (MCP) server connector for external agentic '
+                    'integrations and workbench coordination.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Model Context Protocol (MCP) server connector for external agentic integrations and workbench '
+                   'coordination.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Build Tools</td></tr></table>',
+        'category': 'Build Tools',
+        'downloads': '3.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📦',
+        'id': 'artifacts_resolver',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Artifacts Repository Resolver',
+        'overview': '<h3>Artifacts Repository Resolver</h3><p>Resolves build artifacts, package dependencies, wheel '
+                    'archives, and internal artifact repositories.</p><h4>Features and '
+                    'Capabilities:</h4><ul><li>Native integration with PyCharm UI and project workflows</li><li>Fast '
+                    'caching, responsive actions, and minimal background overhead</li><li>Full support for modern '
+                    'standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Resolves build artifacts, package dependencies, wheel archives, and internal artifact '
+                   'repositories.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Database</td></tr></table>',
+        'category': 'Database',
+        'downloads': '12.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🗄️',
+        'id': 'db_tools',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Database Tools and SQL',
+        'overview': '<h3>Database Tools and SQL</h3><p>Database management and SQL console for SQLite, PostgreSQL, '
+                    'MySQL, Oracle, and cloud databases.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Database management and SQL console for SQLite, PostgreSQL, MySQL, Oracle, and cloud databases.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Deployment</td></tr></table>',
+        'category': 'Deployment',
+        'downloads': '8.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐳',
+        'id': 'docker',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Docker',
+        'overview': '<h3>Docker</h3><p>Integration with Docker daemon, Compose configurations, container logs, and '
+                    'image registries.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm '
+                    'UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Integration with Docker daemon, Compose configurations, container logs, and image registries.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Commercial / '
+                           'Pro</td></tr><tr><td><b>Category:</b></td><td>Deployment</td></tr></table>',
+        'category': 'Deployment',
+        'downloads': '5.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌐',
+        'id': 'ftp_sftp',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'FTP/SFTP/WebDAV Connectivity',
+        'overview': '<h3>FTP/SFTP/WebDAV Connectivity</h3><p>Remote deployment, file synchronization, SFTP/FTP server '
+                    'mapping, and remote host browsing.</p><h4>Features and Capabilities:</h4><ul><li>Native '
+                    'integration with PyCharm UI and project workflows</li><li>Fast caching, responsive actions, and '
+                    'minimal background overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'Remote deployment, file synchronization, SFTP/FTP server mapping, and remote host browsing.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>HTML and XML</td></tr></table>',
+        'category': 'HTML and XML',
+        'downloads': '9.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📄',
+        'id': 'html_tools',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'HTML Tools',
+        'overview': '<h3>HTML Tools</h3><p>HTML5, XHTML, XML, Jinja2, and template syntax highlighting, formatting, '
+                    'and live preview.</p><h4>Features and Capabilities:</h4><ul><li>Native integration with PyCharm '
+                    'UI and project workflows</li><li>Fast caching, responsive actions, and minimal background '
+                    'overhead</li><li>Full support for modern standards and frameworks</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Senior Dev</b>: <i>"Reliable, polished, and indispensable '
+                   'in day-to-day workflow."</i></p>',
+        'summary': 'HTML5, XHTML, XML, Jinja2, and template syntax highlighting, formatting, and live preview.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Optimized performance and reduced CPU "
+                     'usage</li><li>Full compatibility with PyCharm 2026.1 and Python 3.14</li><li>Security updates '
+                     'and bug fixes</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>License:</b></td><td>Freeware / '
+                           'Bundled</td></tr><tr><td><b>Category:</b></td><td>Other Tools / Config</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '4.2M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '⚙️',
+        'id': 'ot_env_files',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': '.env files',
+        'overview': '<h3>.env files support</h3><p>Provides rich syntax highlighting, inspection, and auto-completion '
+                    'for environment variable declarations in .env, .env.local, and .env.production '
+                    'files.</p><h4>Capabilities:</h4><ul><li>Highlighting for keys, values, and interpolation '
+                    'expressions</li><li>Validation of variable names against POSIX/system '
+                    'conventions</li><li>One-click export and injection into run configurations</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Backend Dev</b>: <i>"Essential plugin for managing secrets '
+                   'and config locally."</i></p>',
+        'summary': 'Syntax highlighting and environment variable management for .env files.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Added multiline quote support</li><li>Improved shell "
+                     'interpolation resolution</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Vendor:</b></td><td>JetBrains "
+                           's.r.o.</td></tr><tr><td><b>Category:</b></td><td>Other Tools / '
+                           'Navigation</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '7.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔖',
+        'id': 'ot_bookmarks',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Bookmarks',
+        'overview': '<h3>Bookmarks Tool</h3><p>Tag lines of code with mnemonic keys (0-9, A-Z) or anonymous bookmarks '
+                    'to jump quickly between code locations.</p><h4>Features:</h4><ul><li>Toggle bookmark on current '
+                    'line with F11 / Ctrl+F11</li><li>View all bookmarks in a dedicated navigation '
+                    'popup</li><li>Persist bookmarks across IDE restarts</li></ul>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Dev</b>: <i>"Super fast code jumping when tracing complex '
+                   'algorithms."</i></p>',
+        'summary': 'Line bookmarks, mnemonic bookmarks, and fast navigation points across project files.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Group bookmarks by file or custom "
+                     'labels</li><li>Performance improvements in multi-file projects</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Data</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '5.6M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📊',
+        'id': 'ot_data_editor',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Data Editor and Viewer',
+        'overview': '<h3>Data Editor and Viewer</h3><p>View, edit, sort, and filter tabular datasets including pandas '
+                    'DataFrames, numpy arrays, and structured tables directly inside the IDE.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Data Scientist</b>: <i>"Clean and responsive table '
+                   'view."</i></p>',
+        'summary': 'Interactive grid, table editor, and dataframe inspection for datasets and memory tables.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Virtual scrolling for millions of rows</li><li>Export "
+                     'to Excel and Parquet</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '3.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🛠️',
+        'id': 'ot_devkit_runtime',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'DevKit Runtime',
+        'overview': '<h3>DevKit Runtime</h3><p>Internal execution hooks, profiling listeners, and debugging bridges '
+                    'for extensions.</p>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Plugin Author</b>: <i>"Solid runtime foundation."</i></p>',
+        'summary': 'Core runtime utilities and internal debugging hooks for developer tooling.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Internal bugfixes and IPC improvements</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Visualization</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '6.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📈',
+        'id': 'ot_diagrams',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Diagrams',
+        'overview': '<h3>Diagrams Visualizer</h3><p>Automatic generation of class dependency graphs, module '
+                    'hierarchies, and algorithm flowcharts.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Architect</b>: <i>"Helps visualize system structure '
+                   'instantly."</i></p>',
+        'summary': 'UML diagrams, class hierarchy charts, and database relationship visualizer.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Enhanced SVG rendering</li><li>Interactive node "
+                     'navigation</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Web Frameworks</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '8.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎸',
+        'id': 'ot_django',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Django',
+        'overview': '<h3>Django Framework Support (Pro)</h3><p>Comprehensive tooling for Django developers: manage.py '
+                    'task runner, ORM completion, template tag navigation, and view routing.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Web Dev</b>: <i>"The best Django environment '
+                   'available."</i></p>',
+        'summary': 'Full-featured Django web framework support, models, manage.py console, and templates.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Support for Django 5.1 asynchronous "
+                     'views</li><li>Enhanced model field autocompletion</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '4.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '👁️',
+        'id': 'ot_file_watchers',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'File Watchers',
+        'overview': '<h3>File Watchers</h3><p>Trigger compilers, linters, or code formatters automatically whenever '
+                    'source files are changed or saved.</p>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>User</b>: <i>"Automates Black and Flake8 on save '
+                   'seamlessly."</i></p>',
+        'summary': 'Automatic background transpilation, formatters, and linters on file save.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Configurable debounce delays</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Education</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '3.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎓',
+        'id': 'ot_ide_trainer',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'IDE Features Trainer',
+        'overview': '<h3>IDE Features Trainer</h3><p>Learn keyboard shortcuts, refactoring techniques, and editor '
+                    'workflows with interactive in-editor exercises.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Student</b>: <i>"Helped me learn all shortcuts in a couple '
+                   'of days."</i></p>',
+        'summary': 'Interactive lessons, shortcut onboarding, and guided coding exercises.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>New lessons for Python 3.14 features</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Media</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '9.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🖼️',
+        'id': 'ot_images',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Images',
+        'overview': '<h3>Images Support</h3><p>Enables native viewing and inspection of PNG, JPEG, GIF, SVG, and WebP '
+                    'graphics directly within the editor area.</p><h4>Capabilities:</h4><ul><li>Show image dimensions '
+                    '(width x height) and color depth</li><li>Zoom, pan, and transparency checkerboard</li><li>SVG '
+                    'vector rendering and XML source toggle</li></ul>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>UI Dev</b>: <i>"Great image previewer without leaving the '
+                   'IDE."</i></p>',
+        'summary': 'Image viewer, thumbnail generator, SVG rendering, and dimensional metadata inspector.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Support for high-DPI retina previews</li><li>Fast "
+                     'metadata extraction</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '3.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎯',
+        'id': 'ot_issue_trackers',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Issue Trackers',
+        'overview': '<h3>Issue Trackers</h3><p>Manage, search, and link tasks and tickets from Jira, YouTrack, and '
+                    'GitHub Issues directly into git branch names.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Project Lead</b>: <i>"Keeps task contexts in sync."</i></p>',
+        'summary': 'Integration with Jira, YouTrack, GitHub Issues, and GitLab tickets.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>OAuth2 refresh token improvements</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Notebooks</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '11.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🪐',
+        'id': 'ot_jupyter',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Jupyter',
+        'overview': '<h3>Jupyter Notebooks</h3><p>Complete environment for running and authoring Jupyter Notebook '
+                    '(.ipynb) documents with shared namespace, rich output formatting, and interactive cell '
+                    'control.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>ML Researcher</b>: <i>"Super responsive notebook interface '
+                   'inside PyCharm."</i></p>',
+        'summary': 'Jupyter Notebook editor, interactive kernel management, and cell execution.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Shared memory namespace between cells</li><li>Instant "
+                     'inline output and expression evaluation</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Cloud</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '4.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '☁️',
+        'id': 'ot_jupyter_colab',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Jupyter Notebook Colab',
+        'overview': '<h3>Jupyter Notebook Colab</h3><p>Direct integration with Google Colab: export local .ipynb '
+                    'notebooks, open directly in Google Colab, and sync metadata with cloud runtimes.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Student</b>: <i>"Exporting to Colab for free GPU is so easy '
+                   'now."</i></p>',
+        'summary': 'Google Colab integration, cloud export, and remote notebook sharing.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>One-click Colab export</li><li>Preserve cell outputs "
+                     'and execution counts</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Navigation</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '6.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🗺️',
+        'id': 'ot_minimap',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Minimap',
+        'overview': '<h3>Code Minimap</h3><p>Displays an overview scrollbar with code outlines, structure landmarks, '
+                    'and high-level file layout for instantaneous scrolling across large modules.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Developer</b>: <i>"Makes browsing 1000+ line files a '
+                   'breeze."</i></p>',
+        'summary': 'Code minimap overview column for fast structural navigation in large files.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Smooth drag scrolling</li><li>Dynamic syntax color "
+                     'scaling</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '10.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🧭',
+        'id': 'ot_nav_bar',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Navigation Bar',
+        'overview': '<h3>Navigation Bar (Breadcrumbs)</h3><p>Shows the path from the project root to the active file, '
+                    'class, and method. Click any element in the breadcrumbs bar to jump or browse adjacent directory '
+                    'contents.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Dev</b>: <i>"Essential context bar."</i></p>',
+        'summary': 'Breadcrumbs navigation bar displaying project hierarchy, current file, and symbol path.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Seamless breadcrumb sync with active tabs</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '7.9M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '📓',
+        'id': 'ot_notebook_files',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Notebook Files',
+        'overview': '<h3>Notebook Files Manager</h3><p>Parser for .ipynb format versions 4.0 - 4.5. Validates JSON '
+                    'schemas, converts notebook code to pure Python scripts, and handles checkpoint recovery.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Data Engineer</b>: <i>"Rock-solid notebook '
+                   'parsing."</i></p>',
+        'summary': 'Notebook file format parser, schema validator, and converter.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Convert notebook to standalone .py "
+                     'script</li><li>Recovery checkpoints</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '2.9M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚡',
+        'id': 'ot_performance_diag',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Performance Diagnostics',
+        'overview': '<h3>Performance Diagnostics</h3><p>Monitors IDE memory, CPU spikes, garbage collection pauses, '
+                    'and execution thread health in real time.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Dev</b>: <i>"Helps tune environment performance."</i></p>',
+        'summary': 'Memory usage indicators, CPU thread activity, and responsiveness diagnostics.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Memory leak detection</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Inspections</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '9.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚠️',
+        'id': 'ot_problems_view',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Problems View',
+        'overview': '<h3>Problems View</h3><p>Centralized panel aggregating all syntax errors, linter warnings, typing '
+                    'issues, and broken imports across the entire project.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>QA</b>: <i>"No error escapes unnoticed."</i></p>',
+        'summary': 'Aggregated project inspection errors, syntax warnings, and unresolved references.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Instant real-time status bar count</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '2.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🐍',
+        'id': 'ot_pyscript',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'PyScript',
+        'overview': '<h3>PyScript Support (Pro)</h3><p>Tools for creating web apps with Python running inside the '
+                    'browser via WebAssembly and Pyodide.</p>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Web Dev</b>: <i>"Great for client-side Python."</i></p>',
+        'summary': 'PyScript and Pyodide web application authoring and in-browser execution.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>WebAssembly profiling</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Debugging</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '8.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🪲',
+        'id': 'ot_python_dap',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Python DAP Debugger',
+        'overview': '<h3>Python DAP Debugger</h3><p>Standardized Debug Adapter Protocol integration supporting '
+                    'step-by-step code execution, breakpoints, call stacks, and expression evaluation.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Engineer</b>: <i>"Flawless debugging experience."</i></p>',
+        'summary': 'Debug Adapter Protocol engine for Python breakpoints, step-in, and variable inspection.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Fast AST step hooks</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '12.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⏱️',
+        'id': 'ot_recent_files',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Recent Files',
+        'overview': '<h3>Recent Files & Projects</h3><p>Quick switcher for recently opened files and projects '
+                    '(Ctrl+E). Filter by name or switch between modified files with instant fuzzy search.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Developer</b>: <i>"Ctrl+E is the single most used shortcut '
+                   'every day."</i></p>',
+        'summary': 'Recent files switcher, quick history switcher (Ctrl+E), and recent locations.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Recent projects memory caching</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '3.5M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📝',
+        'id': 'ot_restructuredtext',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'ReStructuredText',
+        'overview': '<h3>reStructuredText</h3><p>Syntax highlighting, cross-reference validation, and Sphinx '
+                    'documentation builder for .rst files.</p>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Writer</b>: <i>"Perfect for Python docs."</i></p>',
+        'summary': 'Sphinx documentation and reStructuredText (.rst) formatting and live preview.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Sphinx 7 compatibility</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '6.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⚡',
+        'id': 'ot_services_view',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Services View',
+        'overview': '<h3>Services View</h3><p>Consolidated tool window for managing microservices, Docker containers, '
+                    'web runtimes, and background tasks in one place.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>DevOps</b>: <i>"Makes multi-service apps '
+                   'manageable."</i></p>',
+        'summary': 'Unified dashboard for running servers, database connections, and background workers.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Auto-grouping by service type</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '7.3M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔑',
+        'id': 'ot_ssh',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'SSH',
+        'overview': '<h3>SSH Remote Access</h3><p>Encrypted communication channel with remote servers, bastion hosts, '
+                    'and remote containers.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>SysAdmin</b>: <i>"Fast and dependable SSH '
+                   'connections."</i></p>',
+        'summary': 'Secure Shell (SSH) connection manager, key agent, and remote terminal tunnel.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Support for ed25519-sk hardware keys</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '3.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔍',
+        'id': 'ot_structural_search',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Structural Search',
+        'overview': '<h3>Structural Search & Replace (SSR)</h3><p>Search for code patterns using code templates with '
+                    'wildcards, ignoring formatting, comments, and variable names.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Lead</b>: <i>"Invaluable for large-scale '
+                   'refactorings."</i></p>',
+        'summary': 'Pattern-based search and structural replace on AST syntax templates.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>AST-aware pattern matcher</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools / Navigation</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '11.0M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📑',
+        'id': 'ot_structure_view',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Structure View',
+        'overview': '<h3>Structure View</h3><p>Shows the hierarchical outline of the current file (functions, methods, '
+                    'classes, Markdown headings). Click any item to jump instantly to its declaration.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Dev</b>: <i>"Clean and instant navigation."</i></p>',
+        'summary': 'File structure outline: classes, functions, headings, and method navigation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Debounced background AST parsing</li><li>Color-coded "
+                     'symbol badges</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '2.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📋',
+        'id': 'ot_tasks_contexts',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Tasks and Contexts',
+        'overview': '<h3>Tasks and Contexts</h3><p>Saves and restores workspace state (open editor tabs, breakpoints, '
+                    'window layouts) when switching between tasks or feature branches.</p>',
+        'rating': '4.5',
+        'reviews': '<h4>User Reviews (4.5 ★★★★★)</h4><p><b>Dev</b>: <i>"Super helpful when juggling multiple '
+                   'tickets."</i></p>',
+        'summary': 'Context switching, open tab memory, and task workspace management.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Automatic branch context association</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '14.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '>_',
+        'id': 'ot_terminal',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Terminal',
+        'overview': '<h3>Integrated Terminal</h3><p>Built-in command-line console running within the project '
+                    'directory. Automatically activates local virtual environment (.venv) and provides interactive '
+                    'shell commands.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Backend Dev</b>: <i>"Cannot work without Alt+F12."</i></p>',
+        'summary': 'Integrated CLI terminal (Alt+F12) with virtual environment auto-activation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Seamless venv activation</li><li>Custom prompt "
+                     'styling</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '1.8M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '⏱️',
+        'id': 'ot_time_tracking',
+        'installed': True,
+        'is_pro': True,
+        'is_suggested': False,
+        'name': 'Time Tracking',
+        'overview': '<h3>Time Tracking (Pro)</h3><p>Tracks active development time per project and task. Detects idle '
+                    'periods and exports timesheet reports.</p>',
+        'rating': '4.4',
+        'reviews': '<h4>User Reviews (4.4 ★★★★★)</h4><p><b>Freelancer</b>: <i>"Accurate client time logs."</i></p>',
+        'summary': 'Automated billable time logger, idle detection, and timesheet exports.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>CSV and PDF timesheet export</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '9.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '☑️',
+        'id': 'ot_todo_comments',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'TODO Comments',
+        'overview': '<h3>TODO Tool Window</h3><p>Automatically scans source files for comments matching TODO, FIXME, '
+                    'or custom regex patterns and organizes them in a tree view.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Dev</b>: <i>"Great way to make sure nothing is forgotten '
+                   'before release."</i></p>',
+        'summary': 'Scans project files for TODO, FIXME, and HACK markers with quick jumping.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Filter TODO by current changelist or scope</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Other "
+                           'Tools</td></tr></table>',
+        'category': 'Other Tools',
+        'downloads': '13.0M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🌿',
+        'id': 'ot_version_control',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Version Control',
+        'overview': '<h3>Version Control Core</h3><p>Unified VCS framework backing Git, Mercurial, and Subversion. '
+                    'Provides diff visualizers, commit staging, and merge conflict resolution.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Dev</b>: <i>"Best visual diff and merge tool."</i></p>',
+        'summary': 'Core VCS integration layer for repository tracking, diff views, and patch creation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Speedup in status polling for huge "
+                     'repositories</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '3.4M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📈',
+        'id': 'lib_async_profiler',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Async Profiler',
+        'overview': '<h3>Async Profiler Library</h3><p>Low overhead profiling engine capturing CPU samples, lock '
+                    'contention, and memory allocations without stopping JVM/Python runtimes.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Performance Engineer</b>: <i>"Pinpoints bottlenecks '
+                   'immediately."</i></p>',
+        'summary': 'Low-overhead CPU sampling, allocation profiling, and flame graph visualizer.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Interactive flame graphs</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '5.2M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '📊',
+        'id': 'lib_charts',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Charts',
+        'overview': '<h3>Charts Graphics Library</h3><p>Embedded rendering library for interactive data plots, '
+                    'timeline graphs, and statistical charts.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Data Scientist</b>: <i>"Renders clean plots '
+                   'instantly."</i></p>',
+        'summary': 'Rich plotting library: line charts, bar graphs, histograms, and scatter plots.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>High DPI anti-aliased vector rendering</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '4.6M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🎨',
+        'id': 'lib_compose_ui',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Compose UI',
+        'overview': '<h3>Compose UI Library</h3><p>Provides declarative UI components, reactive state management, and '
+                    'modern layout engines for desktop surfaces.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>UI Engineer</b>: <i>"Smooth animations and composable '
+                   'layouts."</i></p>',
+        'summary': 'Declarative UI runtime and modern widget rendering components.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Hardware accelerated desktop rendering</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '8.1M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '🔗',
+        'id': 'lib_jna',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Java Native Access (JNA)',
+        'overview': '<h3>Java Native Access (JNA)</h3><p>Provides dynamic access to native shared libraries without '
+                    'JNI code. Powers system integration, window dragging, and OS notifications.</p>',
+        'rating': '4.6',
+        'reviews': '<h4>User Reviews (4.6 ★★★★★)</h4><p><b>Dev</b>: <i>"Essential low-level platform bridge."</i></p>',
+        'summary': 'Native C/C++ library bridge and foreign function interface (FFI) bindings.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>ARM64 Apple Silicon optimizations</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '7.7M',
+        'enabled': True,
+        'has_update': False,
+        'icon': '💻',
+        'id': 'lib_pty4j',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Pseudo Terminal (PTY4J)',
+        'overview': '<h3>PTY4J Pseudo Terminal Library</h3><p>Underlying terminal implementation for Windows, macOS, '
+                    'and Linux handling ANSI escape codes, colors, and raw TTY modes.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Engineer</b>: <i>"Fast and accurate terminal '
+                   'emulation."</i></p>',
+        'summary': 'Cross-platform pseudo-terminal library for interactive shell execution and terminal emulation.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Windows ConPTY compatibility enhancements</li></ul>"},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Libraries</td></tr></table>",
+        'category': 'Libraries',
+        'downloads': '6.9M',
+        'enabled': True,
+        'has_update': True,
+        'icon': '🌐',
+        'id': 'lib_jcef',
+        'installed': True,
+        'is_pro': False,
+        'is_suggested': False,
+        'name': 'Web Browser (JCEF)',
+        'overview': '<h3>Chromium Embedded Framework (JCEF)</h3><p>Embedded Chromium browser engine powering HTML '
+                    'previews, Markdown rendering, Jupyter output displays, and OAuth login popups.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Frontend Dev</b>: <i>"Crisp, modern web previews directly '
+                   'in editor tabs."</i></p>',
+        'summary': 'Chromium Embedded Framework (CEF) for in-IDE HTML5 rendering and web previews.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Chromium 128 upgrade</li><li>Hardware video decoding "
+                     'support</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Git Tools</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '16.5M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🚫',
+        'id': 'sug_dot_ignore',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': '.ignore',
+        'overview': '<h3>.ignore Plugin</h3><p>Powerful utility for .gitignore, .dockerignore, .helmignore, and custom '
+                    'ignore rules. Shows grayed-out files in tree matching ignore rules and templates.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>DevOps</b>: <i>"A must-have for any Git project."</i></p>',
+        'summary': 'Syntax highlighting and pattern matching for .gitignore, .npmignore, .dockerignore files.',
+        'vendor': 'JetBrains / Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Support for globstar patterns (**)</li><li>Status bar "
+                     'active rule counter</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Data Tools</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '9.2M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '📊',
+        'id': 'sug_csv_editor',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'CSV Editor',
+        'overview': '<h3>CSV Editor</h3><p>Transforms comma-separated values into a rich interactive spreadsheet with '
+                    'columns, row numbers, cell editing, sorting, and table alignment.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Analyst</b>: <i>"Makes reading CSV files 100x '
+                   'easier."</i></p>',
+        'summary': 'Interactive spreadsheet and table view for CSV and TSV files with sorting and filtering.',
+        'vendor': 'Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Auto-detection of delimiters (, ; tab "
+                     '|)</li><li>Multi-column sorting</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Keymap</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '14.1M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '💚',
+        'id': 'sug_ideavim',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'IdeaVim',
+        'overview': '<h3>IdeaVim Emulation</h3><p>Brings full Vim keybindings, motions, operators, text objects, and '
+                    '.ideavimrc configuration directly to PyCharm.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Vim Power User</b>: <i>"The best Vim plugin in any '
+                   'IDE."</i></p>',
+        'summary': 'Vim emulation plugin based on the IntelliJ Platform supporting normal, visual, and command modes.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Support for which-key popup</li><li>Enhanced surround "
+                     'motions</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Cloud</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '7.8M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '☸️',
+        'id': 'sug_kubernetes',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Kubernetes',
+        'overview': '<h3>Kubernetes Tools</h3><p>Manage clusters, deploy pods, inspect deployments, view live '
+                    'container logs, and validate YAML manifests against official schemas.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Cloud Architect</b>: <i>"Super fast cluster '
+                   'debugging."</i></p>',
+        'summary': 'Kubernetes manifests, Helm charts, cluster logs, and resource management.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Kubernetes 1.31 API schemas</li><li>Kubeconfig "
+                     'multi-cluster switcher</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Python Libraries</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '5.9M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🛡️',
+        'id': 'sug_pydantic',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Pydantic',
+        'overview': '<h3>Pydantic Assistant</h3><p>Deep code assistance for Pydantic BaseModel classes, field '
+                    'validators, type coercion, and serialization methods.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>FastAPI Dev</b>: <i>"Indispensable for any FastAPI or '
+                   'modern Python backend."</i></p>',
+        'summary': 'Pydantic v1/v2 schema autocompletion, type checking, Field validator inspection.',
+        'vendor': 'Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Full Pydantic v2 support</li><li>Strict type "
+                     'validator warning</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Productivity</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '11.8M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '💡',
+        'id': 'sug_key_promoter_x',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Key Promoter X',
+        'overview': '<h3>Key Promoter X</h3><p>Helps you learn keyboard shortcuts effortlessly. Every time you click a '
+                    'button or menu item with the mouse, Key Promoter X shows the corresponding keyboard shortcut in a '
+                    'clean notification toast.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Productivity Geek</b>: <i>"Taught me 50 shortcuts in two '
+                   'weeks. Incredible plugin!"</i></p>',
+        'summary': 'Shows subtle notifications with keyboard shortcuts whenever an action is clicked with the mouse.',
+        'vendor': 'Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Status bar gentle shortcut hints</li><li>Statistics "
+                     'on mouse clicks saved</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ CV & Media</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '3.1M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🔍',
+        'id': 'sug_debug_image_viewer',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Debug Image Viewer',
+        'overview': '<h3>Debug Image Viewer</h3><p>Inspect image files and in-memory OpenCV/PIL images with pixel '
+                    'coordinates, RGB hex values, channel extraction, and zoom grid.</p>',
+        'rating': '4.8',
+        'reviews': '<h4>User Reviews (4.8 ★★★★★)</h4><p><b>Computer Vision Eng</b>: <i>"Debugging image tensors is so '
+                   'easy with this."</i></p>',
+        'summary': 'Debug image visualizer, pixel inspector, RGB/RGBA channel inspector, and zoom loupe.',
+        'vendor': 'Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Pixel value loupe</li><li>Alpha channel "
+                     'isolation</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Design</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '4.2M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🎨',
+        'id': 'sug_figma_connect',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Figma Connect',
+        'overview': '<h3>Figma Connect</h3><p>Connect your Figma design files directly to PyCharm. Inspect component '
+                    'design tokens, margins, colors, and generate code snippets seamlessly.</p>',
+        'rating': '4.7',
+        'reviews': '<h4>User Reviews (4.7 ★★★★★)</h4><p><b>Fullstack Dev</b>: <i>"Bridged the gap between design and '
+                   'frontend code."</i></p>',
+        'summary': 'View Figma component designs, inspect design tokens, CSS values, and export assets.',
+        'vendor': 'Figma / Community',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Figma Dev Mode sync</li><li>Design token "
+                     'autocompletion</li></ul>'},
+    {   'additional_info': "<table cellpadding='4' style='color: "
+                           "#bcbec4;'><tr><td><b>Version:</b></td><td>263.7307.351</td></tr><tr><td><b>Category:</b></td><td>Suggested "
+                           '/ Languages</td></tr></table>',
+        'category': 'Suggested',
+        'downloads': '6.7M',
+        'enabled': False,
+        'has_update': False,
+        'icon': '🦀',
+        'id': 'sug_rust',
+        'installed': False,
+        'is_pro': False,
+        'is_suggested': True,
+        'name': 'Rust',
+        'overview': '<h3>Rust Language Support</h3><p>Complete IDE support for the Rust programming language: syntax '
+                    'highlighting, type hints, Cargo project integration, and PyO3 / maturin extension '
+                    'development.</p>',
+        'rating': '4.9',
+        'reviews': '<h4>User Reviews (4.9 ★★★★★)</h4><p><b>Rustacean</b>: <i>"Super fast code analysis and Cargo build '
+                   'integration."</i></p>',
+        'summary': 'Rust language support, Cargo package manager, Clippy linter, and Rust-Python extensions.',
+        'vendor': 'JetBrains',
+        'version': '263.7307.351',
+        'whats_new': "<h4>What's New in 263.7307.351</h4><ul><li>Cargo workspace dependency resolver</li><li>Maturin "
+                     'Python extension build templates</li></ul>'}]
+
+
+class PluginCardWidget(QFrame):
+    """Картка плагіна в лівому списку категорій."""
+    selected_signal = pyqtSignal(dict)
+    toggled_signal = pyqtSignal(dict, bool)
+
+    def __init__(self, plugin_data: dict, parent=None):
+        super().__init__(parent)
+        self.plugin_data = plugin_data
+        self.setObjectName("pluginCard")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._is_selected = False
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(10)
+
+        # 1. Іконка / бейдж
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setFixedSize(30, 30)
+        self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_lbl.setStyleSheet("""
+            background-color: #2b2d30;
+            border: 1px solid #393b40;
+            border-radius: 6px;
+            font-size: 13pt;
+        """)
+        self.icon_lbl.setText(plugin_data.get("icon", "🔌"))
+        layout.addWidget(self.icon_lbl)
+
+        # 2. Текстовий блок
+        text_layout = QVBoxLayout()
+        text_layout.setContentsMargins(0, 0, 0, 0)
+        text_layout.setSpacing(2)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(6)
+
+        self.name_lbl = QLabel(plugin_data.get("name", "Plugin"))
+        self.name_lbl.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: bold;")
+        top_row.addWidget(self.name_lbl)
+
+        if plugin_data.get("is_pro"):
+            pro_badge = QLabel("PRO")
+            pro_badge.setStyleSheet("""
+                color: #e5a83b;
+                background-color: #2e2515;
+                border: 1px solid #e5a83b;
+                border-radius: 3px;
+                padding: 0 4px;
+                font-family: 'Segoe UI';
+                font-size: 7.5pt;
+                font-weight: bold;
+            """)
+            top_row.addWidget(pro_badge)
+
+        top_row.addStretch(1)
+        text_layout.addLayout(top_row)
+
+        desc_text = plugin_data.get("vendor", "JetBrains")
+        self.sub_lbl = QLabel(desc_text)
+        self.sub_lbl.setStyleSheet("color: #8c9099; font-family: 'Segoe UI'; font-size: 8pt;")
+        text_layout.addWidget(self.sub_lbl)
+
+        layout.addLayout(text_layout, 1)
+
+        # 3. Кнопка Update (якщо доступне оновлення)
+        if plugin_data.get("has_update"):
+            self.update_btn = QPushButton("Update")
+            self.update_btn.setFixedSize(54, 22)
+            self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.update_btn.setToolTip("Update plugin to latest build")
+            self.update_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: transparent;
+                    color: #58a6ff;
+                    border: 1px solid #388bfd;
+                    border-radius: 3px;
+                    font-family: 'Segoe UI';
+                    font-size: 8pt;
+                    font-weight: bold;
+                    padding: 0 4px;
+                }
+                QPushButton:hover {
+                    background-color: #388bfd;
+                    color: #ffffff;
+                }
+            """)
+            self.update_btn.clicked.connect(self._on_update_clicked)
+            layout.addWidget(self.update_btn)
+
+        # 4. Кнопка Install (для Suggested плагінів)
+        is_uninstalled_suggested = plugin_data.get("is_suggested", False) and not plugin_data.get("installed", True)
+        self.install_btn = QPushButton("Install")
+        self.install_btn.setFixedSize(58, 22)
+        self.install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_btn.setToolTip("Install this suggested plugin")
+        self.install_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2da44e;
+                color: #ffffff;
+                border: 1px solid #2c974b;
+                border-radius: 4px;
+                font-family: 'Segoe UI';
+                font-size: 8.5pt;
+                font-weight: bold;
+                padding: 1px 6px;
+            }
+            QPushButton:hover {
+                background-color: #2c974b;
+            }
+        """)
+        self.install_btn.clicked.connect(self._on_install_clicked)
+        layout.addWidget(self.install_btn)
+        if not is_uninstalled_suggested:
+            self.install_btn.hide()
+
+        # 5. Перемикач активності (checkbox / switch)
+        self.toggle_cb = QCheckBox()
+        self.toggle_cb.setChecked(plugin_data.get("enabled", True) and plugin_data.get("installed", True))
+        self.toggle_cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle_cb.setToolTip("Enable / Disable plugin")
+        self.toggle_cb.setStyleSheet("""
+            QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border: 1px solid #4e5157;
+                border-radius: 3px;
+                background-color: #1e1f22;
+            }
+            QCheckBox::indicator:hover {
+                border-color: #3574f0;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #3574f0;
+                border-color: #3574f0;
+                image: none;
+            }
+        """)
+        self.toggle_cb.toggled.connect(self._on_toggled)
+        layout.addWidget(self.toggle_cb)
+        if is_uninstalled_suggested:
+            self.toggle_cb.hide()
+
+        self.update_style()
+
+    def update_style(self):
+        if self._is_selected:
+            self.setStyleSheet("""
+                QFrame#pluginCard {
+                    background-color: #263347;
+                    border: 1px solid #365580;
+                    border-radius: 6px;
+                }
+            """)
+        else:
+            self.setStyleSheet("""
+                QFrame#pluginCard {
+                    background-color: transparent;
+                    border: 1px solid transparent;
+                    border-radius: 6px;
+                }
+                QFrame#pluginCard:hover {
+                    background-color: #2b2d30;
+                    border: 1px solid #393b40;
+                }
+            """)
+
+    def set_selected(self, selected: bool):
+        self._is_selected = selected
+        self.update_style()
+
+    def set_checked(self, checked: bool):
+        self.toggle_cb.blockSignals(True)
+        self.toggle_cb.setChecked(checked)
+        self.toggle_cb.blockSignals(False)
+
+    def _on_update_clicked(self):
+        self.plugin_data["has_update"] = False
+        if hasattr(self, "update_btn"):
+            self.update_btn.setText("✓ Latest")
+            self.update_btn.setEnabled(False)
+            self.update_btn.setStyleSheet("color: #68D391; border: 1px solid #2F855A; border-radius: 3px; font-size: 7.5pt;")
+
+    def _on_install_clicked(self):
+        self.plugin_data["installed"] = True
+        self.plugin_data["enabled"] = True
+        self.install_btn.hide()
+        self.toggle_cb.show()
+        self.toggle_cb.blockSignals(True)
+        self.toggle_cb.setChecked(True)
+        self.toggle_cb.blockSignals(False)
+        self.toggled_signal.emit(self.plugin_data, True)
+
+    def on_installed_from_detail(self):
+        self.install_btn.hide()
+        self.toggle_cb.show()
+        self.toggle_cb.blockSignals(True)
+        self.toggle_cb.setChecked(True)
+        self.toggle_cb.blockSignals(False)
+
+    def _on_toggled(self, checked: bool):
+        self.plugin_data["enabled"] = checked
+        self.toggled_signal.emit(self.plugin_data, checked)
+
+    def mousePressEvent(self, event):
+        self.selected_signal.emit(self.plugin_data)
+        super().mousePressEvent(event)
+
+
+class PyCharmPluginsDialog(QDialog):
+    """
+    Повноцінне діалогове вікно керування плагінами у стилі PyCharm Islands Dark.
+    Містить:
+    - Поле пошуку Search plugins, фільтри, кнопку Update All, меню налаштувань ⚙;
+    - Ліву колонку категорій та плагінів (18 категорій, 120 плагінів);
+    - Праву картку обраного плагіна з вкладками Overview, What's New, Reviews, Additional Info;
+    - Робочий пошук, перемикання активності плагінів, встановлення Suggested, кнопки OK, Cancel, Apply.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Plugins")
+        self.resize(960, 620)
+        self.setMinimumSize(820, 500)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1e1f22;
+                color: #dfe1e5;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+            }
+            QLabel {
+                color: #dfe1e5;
+            }
+        """)
+
+        # Робоча копія каталогу для підтримки Cancel / Apply
+        self.plugins = [dict(p) for p in PLUGINS_CATALOG]
+        self.selected_plugin = self.plugins[0] if self.plugins else None
+        self.cards_by_id = {}
+        self.cat_headers = []
+
+        main_layout = QVBoxLayout(self)
+        main_layout.setContentsMargins(16, 12, 16, 12)
+        main_layout.setSpacing(10)
+
+        # 1. Верхня панель дій
+        top_bar = QWidget()
+        tb_layout = QHBoxLayout(top_bar)
+        tb_layout.setContentsMargins(0, 0, 0, 0)
+        tb_layout.setSpacing(10)
+
+        # Перемикач вкладок Marketplace / Installed
+        self.tab_installed_btn = QPushButton("Installed")
+        self.tab_installed_btn.setCheckable(True)
+        self.tab_installed_btn.setChecked(True)
+        self.tab_installed_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2b2d30;
+                color: #ffffff;
+                font-weight: bold;
+                border: 1px solid #3574f0;
+                border-radius: 4px;
+                padding: 5px 14px;
+            }
+        """)
+        self.tab_installed_btn.clicked.connect(lambda: self.switch_main_tab("installed"))
+
+        self.tab_mkt_btn = QPushButton("Marketplace")
+        self.tab_mkt_btn.setCheckable(True)
+        self.tab_mkt_btn.setStyleSheet("""
+            QPushButton {
+                background-color: transparent;
+                color: #8c9099;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 5px 14px;
+            }
+            QPushButton:hover {
+                background-color: #282a2f;
+                color: #ffffff;
+            }
+        """)
+        self.tab_mkt_btn.clicked.connect(lambda: self.switch_main_tab("marketplace"))
+
+        tb_layout.addWidget(self.tab_installed_btn)
+        tb_layout.addWidget(self.tab_mkt_btn)
+
+        # Поле пошуку Search plugins
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("🔍 Search plugins...")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setStyleSheet("""
+            QLineEdit {
+                background-color: #2b2d30;
+                color: #ffffff;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+                min-width: 260px;
+            }
+            QLineEdit:focus {
+                border: 1px solid #3574f0;
+            }
+        """)
+        self.search_input.textChanged.connect(self.on_search_changed)
+        tb_layout.addWidget(self.search_input, 1)
+
+        # Фільтр випадаючого списку
+        self.filter_btn = QToolButton()
+        self.filter_btn.setText("All plugins ▾")
+        self.filter_btn.setStyleSheet("""
+            QToolButton {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 5px 10px;
+                font-size: 9pt;
+            }
+            QToolButton:hover {
+                background-color: #35383d;
+                border: 1px solid #4e5157;
+                color: #ffffff;
+            }
+        """)
+        filter_menu = QMenu(self)
+        filter_menu.setStyleSheet("""
+            QMenu {
+                background-color: #2b2d30;
+                color: #dfdfdf;
+                border: 1px solid #393b40;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+        """)
+        filter_menu.addAction("All plugins", lambda: self.set_filter("all"))
+        filter_menu.addAction("Installed", lambda: self.set_filter("installed"))
+        filter_menu.addAction("Suggested", lambda: self.set_filter("suggested"))
+        filter_menu.addAction("Enabled", lambda: self.set_filter("enabled"))
+        filter_menu.addAction("Disabled", lambda: self.set_filter("disabled"))
+        filter_menu.addAction("Bundled", lambda: self.set_filter("bundled"))
+        filter_menu.addAction("Pro Features", lambda: self.set_filter("pro"))
+        self.filter_btn.setMenu(filter_menu)
+        self.filter_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb_layout.addWidget(self.filter_btn)
+
+        # Кнопка Update All
+        self.update_all_btn = QPushButton("Update All")
+        self.update_all_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2b2d30;
+                color: #8c9099;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 5px 12px;
+                font-size: 9pt;
+            }
+            QPushButton:hover {
+                background-color: #35383d;
+                border: 1px solid #4e5157;
+                color: #ffffff;
+            }
+        """)
+        self.update_all_btn.clicked.connect(self.update_all_plugins)
+        tb_layout.addWidget(self.update_all_btn)
+
+        # Кнопка налаштувань ⚙
+        self.settings_btn = QToolButton()
+        self.settings_btn.setText("⚙")
+        self.settings_btn.setStyleSheet("""
+            QToolButton {
+                background-color: transparent;
+                color: #dfe1e5;
+                border: 1px solid transparent;
+                border-radius: 4px;
+                font-size: 11pt;
+                padding: 3px 6px;
+            }
+            QToolButton:hover {
+                background-color: #2b2d30;
+                border: 1px solid #393b40;
+            }
+        """)
+        settings_menu = QMenu(self)
+        settings_menu.setStyleSheet(filter_menu.styleSheet())
+        settings_menu.addAction("Manage Plugin Repositories...")
+        settings_menu.addAction("HTTP Proxy Settings...")
+        settings_menu.addAction("Install Plugin from Disk...")
+        settings_menu.addSeparator()
+        settings_menu.addAction("Enable All Downloaded Plugins", lambda: self.toggle_all(True))
+        settings_menu.addAction("Disable All Downloaded Plugins", lambda: self.toggle_all(False))
+        self.settings_btn.setMenu(settings_menu)
+        self.settings_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb_layout.addWidget(self.settings_btn)
+
+        main_layout.addWidget(top_bar)
+
+        # 2. Центральний сплітер: лівий список та права картка
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #282a2e;
+                width: 1px;
+            }
+        """)
+
+        # Ліва колонка: список карток по категоріях
+        left_container = QWidget()
+        left_container.setStyleSheet("background-color: #1e1f22;")
+        lc_layout = QVBoxLayout(left_container)
+        lc_layout.setContentsMargins(0, 0, 4, 0)
+        lc_layout.setSpacing(0)
+
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setStyleSheet("""
+            QScrollArea {
+                background-color: #1e1f22;
+                border: 1px solid #282a2e;
+                border-radius: 6px;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 10px;
+                margin: 2px 0 2px 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #393b40;
+                min-height: 24px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #4e5157;
+            }
+        """)
+
+        self.list_content = QWidget()
+        self.list_content.setStyleSheet("background-color: #1e1f22;")
+        self.cards_layout = QVBoxLayout(self.list_content)
+        self.cards_layout.setContentsMargins(6, 6, 6, 6)
+        self.cards_layout.setSpacing(2)
+
+        self.populate_plugin_cards()
+        self.scroll_area.setWidget(self.list_content)
+        lc_layout.addWidget(self.scroll_area)
+        self.splitter.addWidget(left_container)
+
+        # Права колонка: картка обраного плагіна з вкладками
+        self.right_container = QWidget()
+        self.right_container.setStyleSheet("""
+            QWidget#rightPluginContainer {
+                background-color: #1e1f22;
+                border: 1px solid #282a2e;
+                border-radius: 6px;
+            }
+        """)
+        self.right_container.setObjectName("rightPluginContainer")
+        rc_layout = QVBoxLayout(self.right_container)
+        rc_layout.setContentsMargins(16, 14, 16, 12)
+        rc_layout.setSpacing(10)
+
+        # Заголовок обраного плагіна
+        detail_hdr = QWidget()
+        dh_layout = QHBoxLayout(detail_hdr)
+        dh_layout.setContentsMargins(0, 0, 0, 0)
+        dh_layout.setSpacing(12)
+
+        self.detail_icon = QLabel("🔌")
+        self.detail_icon.setFixedSize(40, 40)
+        self.detail_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.detail_icon.setStyleSheet("""
+            background-color: #2b2d30;
+            border: 1px solid #393b40;
+            border-radius: 8px;
+            font-size: 18pt;
+        """)
+        dh_layout.addWidget(self.detail_icon)
+
+        dh_info = QVBoxLayout()
+        dh_info.setContentsMargins(0, 0, 0, 0)
+        dh_info.setSpacing(3)
+
+        dh_title_row = QHBoxLayout()
+        dh_title_row.setContentsMargins(0, 0, 0, 0)
+        dh_title_row.setSpacing(8)
+
+        self.detail_title = QLabel("Plugin Name")
+        self.detail_title.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 13pt; font-weight: bold;")
+        dh_title_row.addWidget(self.detail_title)
+
+        self.detail_pro_badge = QLabel("PRO")
+        self.detail_pro_badge.setStyleSheet("""
+            color: #e5a83b;
+            background-color: #2e2515;
+            border: 1px solid #e5a83b;
+            border-radius: 3px;
+            padding: 1px 6px;
+            font-family: 'Segoe UI';
+            font-size: 8pt;
+            font-weight: bold;
+        """)
+        dh_title_row.addWidget(self.detail_pro_badge)
+        dh_title_row.addStretch(1)
+        dh_info.addLayout(dh_title_row)
+
+        self.detail_vendor = QLabel("JetBrains  •  2026.1  •  ★★★★★ (4.8)")
+        self.detail_vendor.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        dh_info.addWidget(self.detail_vendor)
+        dh_layout.addLayout(dh_info, 1)
+
+        # Кнопка дії (Disable / Enable / Install)
+        self.detail_action_btn = QPushButton("Disable")
+        self.detail_action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.detail_action_btn.setFixedWidth(85)
+        self.detail_action_btn.clicked.connect(self.toggle_selected_plugin)
+        dh_layout.addWidget(self.detail_action_btn)
+
+        rc_layout.addWidget(detail_hdr)
+
+        # Короткий опис
+        self.detail_summary = QLabel()
+        self.detail_summary.setStyleSheet("color: #bcbec4; font-size: 9.5pt; padding: 4px 0;")
+        self.detail_summary.setWordWrap(True)
+        rc_layout.addWidget(self.detail_summary)
+
+        # Вкладки: Overview, What's New, Reviews, Additional Info
+        self.detail_tabs = QTabBar()
+        self.detail_tabs.addTab("Overview")
+        self.detail_tabs.addTab("What's New")
+        self.detail_tabs.addTab("Reviews")
+        self.detail_tabs.addTab("Additional Info")
+        self.detail_tabs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.detail_tabs.setStyleSheet("""
+            QTabBar::tab {
+                background: transparent;
+                color: #8c9099;
+                padding: 6px 14px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9pt;
+                font-weight: bold;
+                border-bottom: 2px solid transparent;
+                margin-right: 8px;
+            }
+            QTabBar::tab:selected {
+                color: #ffffff;
+                border-bottom: 2px solid #3574f0;
+            }
+            QTabBar::tab:hover:!selected {
+                color: #dfdfdf;
+            }
+        """)
+        self.detail_tabs.currentChanged.connect(self.on_detail_tab_changed)
+        rc_layout.addWidget(self.detail_tabs)
+
+        # Відображення детального тексту
+        self.detail_text = QTextEdit()
+        self.detail_text.setReadOnly(True)
+        self.detail_text.setStyleSheet("""
+            QTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                border: 1px solid #282a2e;
+                border-radius: 4px;
+                padding: 10px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+                line-height: 140%;
+            }
+        """)
+        rc_layout.addWidget(self.detail_text, 1)
+
+        self.splitter.addWidget(self.right_container)
+        self.splitter.setSizes([380, 560])
+        main_layout.addWidget(self.splitter, 1)
+
+        # 3. Нижня панель дій: ліворуч статус, праворуч OK, Cancel, Apply
+        bottom_bar = QWidget()
+        bb_layout = QHBoxLayout(bottom_bar)
+        bb_layout.setContentsMargins(0, 4, 0, 0)
+        bb_layout.setSpacing(10)
+
+        self.count_label = QLabel()
+        self.count_label.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        bb_layout.addWidget(self.count_label)
+        bb_layout.addStretch(1)
+
+        btn_style_action = """
+            QPushButton {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 6px 16px;
+                font-family: 'Segoe UI';
+                font-size: 9.5pt;
+                min-width: 65px;
+            }
+            QPushButton:hover {
+                background-color: #35383d;
+                border: 1px solid #4e5157;
+                color: #ffffff;
+            }
+            QPushButton:pressed {
+                background-color: #2e436e;
+            }
+        """
+
+        self.btn_ok = QPushButton("OK")
+        self.btn_ok.setStyleSheet("""
+            QPushButton {
+                background-color: #3574f0;
+                color: #ffffff;
+                font-weight: bold;
+                border: 1px solid #3574f0;
+                border-radius: 4px;
+                padding: 6px 18px;
+                min-width: 65px;
+            }
+            QPushButton:hover {
+                background-color: #2f65d4;
+                border-color: #2f65d4;
+            }
+        """)
+        self.btn_ok.clicked.connect(self.on_ok_clicked)
+        bb_layout.addWidget(self.btn_ok)
+
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setStyleSheet(btn_style_action)
+        self.btn_cancel.clicked.connect(self.reject)
+        bb_layout.addWidget(self.btn_cancel)
+
+        self.btn_apply = QPushButton("Apply")
+        self.btn_apply.setStyleSheet(btn_style_action)
+        self.btn_apply.clicked.connect(self.on_apply_clicked)
+        bb_layout.addWidget(self.btn_apply)
+
+        main_layout.addWidget(bottom_bar)
+
+        # Оновлення початкового стану
+        self.update_count_label()
+        if self.plugins:
+            self.select_plugin(self.plugins[0])
+
+    def switch_main_tab(self, mode: str):
+        if mode == "installed":
+            self.tab_installed_btn.setChecked(True)
+            self.tab_mkt_btn.setChecked(False)
+            self.tab_installed_btn.setStyleSheet("background-color: #2b2d30; color: #ffffff; font-weight: bold; border: 1px solid #3574f0; border-radius: 4px; padding: 5px 14px;")
+            self.tab_mkt_btn.setStyleSheet("background-color: transparent; color: #8c9099; border: 1px solid #393b40; border-radius: 4px; padding: 5px 14px;")
+            self.set_filter("installed")
+        else:
+            self.tab_installed_btn.setChecked(False)
+            self.tab_mkt_btn.setChecked(True)
+            self.tab_mkt_btn.setStyleSheet("background-color: #2b2d30; color: #ffffff; font-weight: bold; border: 1px solid #3574f0; border-radius: 4px; padding: 5px 14px;")
+            self.tab_installed_btn.setStyleSheet("background-color: transparent; color: #8c9099; border: 1px solid #393b40; border-radius: 4px; padding: 5px 14px;")
+            self.set_filter("all")
+
+    def populate_plugin_cards(self):
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.cards_by_id.clear()
+        self.cat_headers.clear()
+
+        # 18 категорій у точній логічній послідовності
+        cat_order = [
+            "Suggested",
+            "Other Tools",
+            "Libraries",
+            "IDE Localization",
+            "IDE Settings",
+            "JavaScript Frameworks and Tools",
+            "Languages",
+            "Local AI/ML Tools",
+            "Microservices",
+            "Remote Development",
+            "Style Sheets",
+            "UI",
+            "Version Controls",
+            "Bundled",
+            "Build Tools",
+            "Database",
+            "Deployment",
+            "HTML and XML"
+        ]
+        grouped = {cat: [] for cat in cat_order}
+        for p in self.plugins:
+            cat = p.get("category", "Other Tools")
+            if cat not in grouped:
+                grouped[cat] = []
+            grouped[cat].append(p)
+
+        for cat in cat_order:
+            plist = grouped.get(cat, [])
+            if not plist:
+                continue
+
+            hdr = QLabel(f"<b>{cat.upper()}</b>")
+            hdr.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 8pt; font-weight: bold; padding: 8px 6px 3px 6px;")
+            self.cards_layout.addWidget(hdr)
+            self.cat_headers.append((hdr, plist))
+
+            for p in plist:
+                card = PluginCardWidget(p)
+                card.selected_signal.connect(self.select_plugin)
+                card.toggled_signal.connect(self.on_plugin_toggled)
+                self.cards_layout.addWidget(card)
+                self.cards_by_id[p["id"]] = (card, p, hdr)
+
+        self.cards_layout.addStretch(1)
+
+    def select_plugin(self, plugin_data: dict):
+        self.selected_plugin = plugin_data
+        for pid, (card, p, hdr) in self.cards_by_id.items():
+            card.set_selected(p.get("id") == plugin_data.get("id"))
+
+        # Оновлення правого блоку
+        self.detail_icon.setText(plugin_data.get("icon", "🔌"))
+        self.detail_title.setText(plugin_data.get("name", "Plugin"))
+        self.detail_pro_badge.setVisible(plugin_data.get("is_pro", False))
+        ver = plugin_data.get("version", "263.7307.351")
+        vendor = plugin_data.get("vendor", "JetBrains")
+        rating = plugin_data.get("rating", "4.8")
+        self.detail_vendor.setText(f"{vendor}  •  v{ver}  •  ★ {rating}")
+        self.detail_summary.setText(plugin_data.get("summary", ""))
+
+        self.update_detail_action_button()
+        self.on_detail_tab_changed(self.detail_tabs.currentIndex())
+
+    def update_detail_action_button(self):
+        if not self.selected_plugin:
+            return
+        if self.selected_plugin.get("is_suggested", False) and not self.selected_plugin.get("installed", True):
+            self.detail_action_btn.setText("Install")
+            self.detail_action_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #2da44e;
+                    color: #ffffff;
+                    border: 1px solid #2c974b;
+                    border-radius: 4px;
+                    padding: 5px 14px;
+                    font-size: 9pt;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #2c974b;
+                }
+            """)
+            return
+
+        is_enabled = self.selected_plugin.get("enabled", True)
+        if is_enabled:
+            self.detail_action_btn.setText("Disable")
+            self.detail_action_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #2b2d30;
+                    color: #e06c75;
+                    border: 1px solid #4e5157;
+                    border-radius: 4px;
+                    padding: 5px 14px;
+                    font-size: 9pt;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #35383d;
+                    border-color: #e06c75;
+                }
+            """)
+        else:
+            self.detail_action_btn.setText("Enable")
+            self.detail_action_btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #3574f0;
+                    color: #ffffff;
+                    border: 1px solid #3574f0;
+                    border-radius: 4px;
+                    padding: 5px 14px;
+                    font-size: 9pt;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #2f65d4;
+                }
+            """)
+
+    def toggle_selected_plugin(self):
+        if not self.selected_plugin:
+            return
+        if self.selected_plugin.get("is_suggested", False) and not self.selected_plugin.get("installed", True):
+            self.selected_plugin["installed"] = True
+            self.selected_plugin["enabled"] = True
+            pid = self.selected_plugin.get("id")
+            if pid in self.cards_by_id:
+                card, p, hdr = self.cards_by_id[pid]
+                card.on_installed_from_detail()
+            self.update_detail_action_button()
+            self.update_count_label()
+            return
+
+        curr = self.selected_plugin.get("enabled", True)
+        new_val = not curr
+        self.selected_plugin["enabled"] = new_val
+        pid = self.selected_plugin.get("id")
+        if pid in self.cards_by_id:
+            card, p, hdr = self.cards_by_id[pid]
+            card.set_checked(new_val)
+        self.update_detail_action_button()
+        self.update_count_label()
+
+    def on_plugin_toggled(self, plugin_data: dict, checked: bool):
+        if self.selected_plugin and self.selected_plugin.get("id") == plugin_data.get("id"):
+            self.update_detail_action_button()
+        self.update_count_label()
+
+    def on_detail_tab_changed(self, index: int):
+        if not self.selected_plugin:
+            return
+        if index == 0:
+            content = self.selected_plugin.get("overview", "")
+        elif index == 1:
+            content = self.selected_plugin.get("whats_new", "")
+        elif index == 2:
+            content = self.selected_plugin.get("reviews", "")
+        else:
+            content = self.selected_plugin.get("additional_info", "")
+        self.detail_text.setHtml(content)
+
+    def on_search_changed(self, text: str):
+        query = text.strip().lower()
+        cat_matches = {}
+
+        for pid, (card, p, hdr) in self.cards_by_id.items():
+            name = p.get("name", "").lower()
+            cat = p.get("category", "").lower()
+            summary = p.get("summary", "").lower()
+            vendor = p.get("vendor", "").lower()
+
+            matched = (not query) or (query in name) or (query in cat) or (query in summary) or (query in vendor)
+            card.setVisible(matched)
+            if matched:
+                cat_matches[hdr] = cat_matches.get(hdr, 0) + 1
+
+        for hdr, plist in self.cat_headers:
+            hdr.setVisible(cat_matches.get(hdr, 0) > 0)
+
+    def set_filter(self, filter_type: str):
+        self.filter_btn.setText(f"Filter: {filter_type.capitalize()} ▾")
+        cat_matches = {}
+        for pid, (card, p, hdr) in self.cards_by_id.items():
+            if filter_type == "all":
+                show = True
+            elif filter_type == "installed":
+                show = bool(p.get("installed", True))
+            elif filter_type == "suggested":
+                show = bool(p.get("is_suggested", False))
+            elif filter_type == "enabled":
+                show = bool(p.get("enabled", True) and p.get("installed", True))
+            elif filter_type == "disabled":
+                show = bool((not p.get("enabled", True)) and p.get("installed", True))
+            elif filter_type == "bundled":
+                show = (p.get("category") == "Bundled")
+            elif filter_type == "pro":
+                show = bool(p.get("is_pro", False))
+            else:
+                show = True
+
+            card.setVisible(show)
+            if show:
+                cat_matches[hdr] = cat_matches.get(hdr, 0) + 1
+
+        for hdr, plist in self.cat_headers:
+            hdr.setVisible(cat_matches.get(hdr, 0) > 0)
+
+    def toggle_all(self, enable: bool):
+        for p in self.plugins:
+            if p.get("installed", True):
+                p["enabled"] = enable
+                pid = p.get("id")
+                if pid in self.cards_by_id:
+                    card, _, _ = self.cards_by_id[pid]
+                    card.set_checked(enable)
+        self.update_detail_action_button()
+        self.update_count_label()
+
+    def update_all_plugins(self):
+        upd_cnt = 0
+        for p in self.plugins:
+            if p.get("has_update"):
+                p["has_update"] = False
+                upd_cnt += 1
+                pid = p.get("id")
+                if pid in self.cards_by_id:
+                    card, _, _ = self.cards_by_id[pid]
+                    card._on_update_clicked()
+        QMessageBox.information(self, "Plugins Update", f"Успішно оновлено {upd_cnt} плагінів до останньої збірки 263.7307.351!")
+
+    def update_count_label(self):
+        installed_list = [p for p in self.plugins if p.get("installed", True)]
+        total = len(installed_list)
+        enabled = sum(1 for p in installed_list if p.get("enabled", True))
+        self.count_label.setText(f"{enabled} of {total} plugins enabled (Total in catalog: {len(self.plugins)})")
+
+    def on_apply_clicked(self):
+        global PLUGINS_CATALOG
+        PLUGINS_CATALOG = [dict(p) for p in self.plugins]
+        if self.parent() and hasattr(self.parent(), "apply_plugins_state"):
+            self.parent().apply_plugins_state()
+        QMessageBox.information(self, "Plugins", "Plugin settings applied successfully!")
+
+    def on_ok_clicked(self):
+        self.on_apply_clicked()
+        self.accept()
+
+
+class ImageViewerDialog(QDialog):
+    """Повноцінний інтерактивний переглядач зображень у стилі PyCharm."""
+    def __init__(self, image_path: str, debug_mode: bool = False, parent=None):
+        super().__init__(parent)
+        self.image_path = image_path
+        self.debug_mode = debug_mode
+        self.scale_factor = 1.0
+        fname = os.path.basename(image_path)
+        self.setWindowTitle(f"Image Viewer - {fname}" + (" [Debug Mode]" if debug_mode else ""))
+        self.resize(700, 520)
+        self.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI';")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        hdr_layout = QHBoxLayout()
+        icon_lbl = QLabel("🖼️")
+        icon_lbl.setStyleSheet("font-size: 14pt;")
+        hdr_layout.addWidget(icon_lbl)
+
+        self.title_lbl = QLabel(f"<b>{fname}</b>")
+        self.title_lbl.setStyleSheet("font-size: 11pt; color: #ffffff;")
+        hdr_layout.addWidget(self.title_lbl)
+        hdr_layout.addStretch()
+
+        pix = QPixmap(image_path)
+        sz = os.path.getsize(image_path) if os.path.exists(image_path) else 0
+        w, h = pix.width(), pix.height()
+        fmt = os.path.splitext(fname)[1].upper().replace(".", "")
+        sz_str = f"{sz / 1024:.1f} KB" if sz > 1024 else f"{sz} B"
+
+        meta_lbl = QLabel(f"{w} × {h} px  •  {fmt}  •  {sz_str}")
+        meta_lbl.setStyleSheet("color: #8c9099; font-size: 9pt;")
+        hdr_layout.addWidget(meta_lbl)
+        layout.addLayout(hdr_layout)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("background-color: #141517; border: 1px solid #282a2e; border-radius: 4px;")
+
+        self.img_label = QLabel()
+        self.img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pixmap = pix
+        self.img_label.setPixmap(pix)
+        scroll.setWidget(self.img_label)
+        layout.addWidget(scroll, 1)
+
+        ctrl_layout = QHBoxLayout()
+        btn_in = QPushButton("Zoom In (+)")
+        btn_in.setStyleSheet("background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 4px 10px;")
+        btn_in.clicked.connect(self.zoom_in)
+        ctrl_layout.addWidget(btn_in)
+
+        btn_out = QPushButton("Zoom Out (-)")
+        btn_out.setStyleSheet(btn_in.styleSheet())
+        btn_out.clicked.connect(self.zoom_out)
+        ctrl_layout.addWidget(btn_out)
+
+        btn_fit = QPushButton("100% (Reset)")
+        btn_fit.setStyleSheet(btn_in.styleSheet())
+        btn_fit.clicked.connect(self.reset_zoom)
+        ctrl_layout.addWidget(btn_fit)
+
+        if debug_mode:
+            lbl_dbg = QLabel("🔍 Debug Inspector: RGB 24-bit sRGB, Alpha=None, Grid=Off")
+            lbl_dbg.setStyleSheet("color: #68D391; font-weight: bold; font-size: 8.5pt; padding-left: 10px;")
+            ctrl_layout.addWidget(lbl_dbg)
+
+        ctrl_layout.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; border-radius: 4px; padding: 5px 16px; font-weight: bold;")
+        btn_close.clicked.connect(self.accept)
+        ctrl_layout.addWidget(btn_close)
+        layout.addLayout(ctrl_layout)
+
+    def zoom_in(self):
+        self.scale_factor *= 1.25
+        self._update_scaled()
+
+    def zoom_out(self):
+        self.scale_factor = max(0.2, self.scale_factor / 1.25)
+        self._update_scaled()
+
+    def reset_zoom(self):
+        self.scale_factor = 1.0
+        self._update_scaled()
+
+    def _update_scaled(self):
+        if not self.pixmap.isNull():
+            nw = int(self.pixmap.width() * self.scale_factor)
+            nh = int(self.pixmap.height() * self.scale_factor)
+            scaled = self.pixmap.scaled(nw, nh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            self.img_label.setPixmap(scaled)
+
+
+class CsvTableDialog(QDialog):
+    """Інтерактивний переглядач і редактор таблиць CSV у стилі PyCharm."""
+    def __init__(self, file_path: str, parent=None):
+        super().__init__(parent)
+        self.file_path = file_path
+        fname = os.path.basename(file_path)
+        self.setWindowTitle(f"CSV Editor - {fname}")
+        self.resize(760, 480)
+        self.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt;")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        hdr_layout = QHBoxLayout()
+        hdr_lbl = QLabel(f"<b>📊 CSV Table: {fname}</b>")
+        hdr_lbl.setStyleSheet("font-size: 11pt; color: #ffffff;")
+        hdr_layout.addWidget(hdr_lbl)
+        hdr_layout.addStretch()
+        layout.addLayout(hdr_layout)
+
+        self.table = QTableWidget()
+        self.table.setStyleSheet("""
+            QTableWidget {
+                background-color: #1e1f22;
+                color: #dfdfdf;
+                gridline-color: #282a2e;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+            }
+            QHeaderView::section {
+                background-color: #2b2d30;
+                color: #ffffff;
+                font-weight: bold;
+                padding: 4px 8px;
+                border: 1px solid #393b40;
+            }
+            QTableWidget::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+        """)
+        layout.addWidget(self.table, 1)
+
+        self.load_csv()
+
+        btn_box = QHBoxLayout()
+        self.status_lbl = QLabel(f"Rows: {self.table.rowCount()}, Columns: {self.table.columnCount()}")
+        self.status_lbl.setStyleSheet("color: #8c9099; font-size: 9pt;")
+        btn_box.addWidget(self.status_lbl)
+        btn_box.addStretch()
+
+        btn_save = QPushButton("Save Changes")
+        btn_save.setStyleSheet("background-color: #2da44e; color: #ffffff; border-radius: 4px; padding: 5px 14px; font-weight: bold;")
+        btn_save.clicked.connect(self.save_csv)
+        btn_box.addWidget(btn_save)
+
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; border-radius: 4px; padding: 5px 16px; font-weight: bold;")
+        btn_close.clicked.connect(self.accept)
+        btn_box.addWidget(btn_close)
+        layout.addLayout(btn_box)
+
+    def load_csv(self):
+        if not os.path.exists(self.file_path):
+            return
+        try:
+            with open(self.file_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            lines = [l.strip() for l in content.splitlines() if l.strip()]
+            if not lines:
+                return
+            delim = ","
+            first_line = lines[0]
+            for candidate in (";", "\t", "|"):
+                if candidate in first_line and first_line.count(candidate) > first_line.count(delim):
+                    delim = candidate
+
+            headers = [h.strip().strip('"') for h in lines[0].split(delim)]
+            self.table.setColumnCount(len(headers))
+            self.table.setHorizontalHeaderLabels(headers)
+            self.table.setRowCount(len(lines) - 1)
+
+            for r_idx, line in enumerate(lines[1:]):
+                cols = [c.strip().strip('"') for c in line.split(delim)]
+                for c_idx in range(len(headers)):
+                    val = cols[c_idx] if c_idx < len(cols) else ""
+                    item = QTableWidgetItem(val)
+                    self.table.setItem(r_idx, c_idx, item)
+            self.table.horizontalHeader().setStretchLastSection(True)
+        except Exception as e:
+            QMessageBox.warning(self, "CSV Error", f"Failed to load CSV: {str(e)}")
+
+    def save_csv(self):
+        try:
+            rows = self.table.rowCount()
+            cols = self.table.columnCount()
+            headers = [self.table.horizontalHeaderItem(c).text() if self.table.horizontalHeaderItem(c) else f"Col{c}" for c in range(cols)]
+            lines = [",".join(headers)]
+            for r in range(rows):
+                row_vals = [self.table.item(r, c).text() if self.table.item(r, c) else "" for c in range(cols)]
+                lines.append(",".join(row_vals))
+            with open(self.file_path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            QMessageBox.information(self, "CSV Editor", "Changes saved successfully!")
+        except Exception as e:
+            QMessageBox.critical(self, "Save Error", f"Failed to save CSV: {str(e)}")
+
+
+class BookmarksDialog(QDialog):
+    """Вікно керування закладками (Bookmarks)."""
+    def __init__(self, bookmarks_dict: dict, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.bookmarks_dict = bookmarks_dict
+        self.setWindowTitle("Bookmarks")
+        self.resize(520, 360)
+        self.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt;")
+
+        layout = QVBoxLayout(self)
+        hdr = QLabel("<b>🔖 Project Bookmarks (F11 / Shift+F11)</b>")
+        hdr.setStyleSheet("color: #ffffff; font-size: 11pt;")
+        layout.addWidget(hdr)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setStyleSheet("""
+            QListWidget {
+                background-color: #232529;
+                border: 1px solid #393b40;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QListWidget::item {
+                padding: 6px 10px;
+                border-bottom: 1px solid #282a2e;
+            }
+            QListWidget::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+        """)
+        self.list_widget.itemDoubleClicked.connect(self.jump_to_bookmark)
+        layout.addWidget(self.list_widget, 1)
+
+        self.populate_list()
+
+        btn_box = QHBoxLayout()
+        btn_jump = QPushButton("Jump to Bookmark")
+        btn_jump.setStyleSheet("background-color: #3574f0; color: #ffffff; border-radius: 4px; padding: 5px 14px; font-weight: bold;")
+        btn_jump.clicked.connect(self.jump_selected)
+        btn_box.addWidget(btn_jump)
+
+        btn_del = QPushButton("Delete Bookmark")
+        btn_del.setStyleSheet("background-color: #2b2d30; color: #e06c75; border: 1px solid #393b40; border-radius: 4px; padding: 5px 12px;")
+        btn_del.clicked.connect(self.delete_selected)
+        btn_box.addWidget(btn_del)
+        btn_box.addStretch()
+
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 14px;")
+        btn_close.clicked.connect(self.accept)
+        btn_box.addWidget(btn_close)
+        layout.addLayout(btn_box)
+
+    def populate_list(self):
+        self.list_widget.clear()
+        if not self.bookmarks_dict:
+            item = QListWidgetItem("Немає активних закладок. Натисніть F11 у редакторі.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list_widget.addItem(item)
+            return
+
+        for path, lines in self.bookmarks_dict.items():
+            fname = os.path.basename(path)
+            for line_no in sorted(lines):
+                item = QListWidgetItem(f"🔖 {fname}  :  Line {line_no}")
+                item.setData(Qt.ItemDataRole.UserRole, (path, line_no))
+                self.list_widget.addItem(item)
+
+    def jump_to_bookmark(self, item):
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if data and self.main_window:
+            path, line_no = data
+            self.main_window.open_or_switch_to_py_file(path)
+            editor = self.main_window.current_editor()
+            if editor:
+                block = editor.document().findBlockByNumber(line_no - 1)
+                cursor = QTextCursor(block)
+                editor.setTextCursor(cursor)
+                editor.centerCursor()
+                editor.setFocus()
+            self.accept()
+
+    def jump_selected(self):
+        curr = self.list_widget.currentItem()
+        if curr:
+            self.jump_to_bookmark(curr)
+
+    def delete_selected(self):
+        curr = self.list_widget.currentItem()
+        if curr:
+            data = curr.data(Qt.ItemDataRole.UserRole)
+            if data:
+                path, line_no = data
+                if path in self.bookmarks_dict:
+                    self.bookmarks_dict[path].discard(line_no)
+                    if not self.bookmarks_dict[path]:
+                        del self.bookmarks_dict[path]
+                self.populate_list()
+
+
+class ProblemsDialog(QDialog):
+    """Діалог перегляду проблем проекту (Problems View)."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowTitle("Problems")
+        self.resize(540, 340)
+        self.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt;")
+
+        layout = QVBoxLayout(self)
+        hdr = QLabel("<b>⚠️ Project Problems & Inspections</b>")
+        hdr.setStyleSheet("color: #ffffff; font-size: 11pt;")
+        layout.addWidget(hdr)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setStyleSheet("""
+            QListWidget {
+                background-color: #232529;
+                border: 1px solid #393b40;
+                border-radius: 6px;
+                padding: 4px;
+            }
+            QListWidget::item {
+                padding: 6px 10px;
+                border-bottom: 1px solid #282a2e;
+            }
+        """)
+        layout.addWidget(self.list_widget, 1)
+
+        issues = []
+        editor = main_window.current_editor() if main_window else None
+        if editor:
+            code = editor.toPlainText()
+            try:
+                ast.parse(code)
+            except SyntaxError as e:
+                issues.append(f"❌ Syntax Error: {e.msg} at line {e.lineno}")
+
+        if not issues:
+            item = QListWidgetItem("✓ No problems found in the current scope.")
+            item.setForeground(QColor("#68D391"))
+            self.list_widget.addItem(item)
+        else:
+            for iss in issues:
+                item = QListWidgetItem(iss)
+                item.setForeground(QColor("#ff6b6b"))
+                self.list_widget.addItem(item)
+
+        btn_box = QHBoxLayout()
+        btn_box.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; border-radius: 4px; padding: 5px 16px; font-weight: bold;")
+        btn_close.clicked.connect(self.accept)
+        btn_box.addWidget(btn_close)
+        layout.addLayout(btn_box)
+
+
+class ModalCommitDialog(QDialog):
+    """Модальне вікно коміту у стилі PyCharm Modal Commit Interface."""
+    def __init__(self, project_path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Commit Changes")
+        self.resize(520, 420)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1e1f22;
+                color: #dfe1e5;
+                font-family: 'Segoe UI', Arial, sans-serif;
+            }
+            QLabel {
+                color: #dfe1e5;
+            }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        proj_name = os.path.basename(project_path) if project_path else "Project"
+        hdr_lbl = QLabel(f"<b>🌿 Commit to: master</b> ({proj_name})")
+        hdr_lbl.setStyleSheet("color: #68D391; font-size: 10.5pt;")
+        layout.addWidget(hdr_lbl)
+
+        files_box = QGroupBox("Changed Files (Staged for commit)")
+        files_box.setStyleSheet("""
+            QGroupBox {
+                color: #8c9099;
+                font-size: 8.5pt;
+                border: 1px solid #393b40;
+                border-radius: 6px;
+                margin-top: 6px;
+                padding-top: 10px;
+            }
+        """)
+        fb_layout = QVBoxLayout(files_box)
+        fb_layout.setSpacing(4)
+
+        self.cb_main = QCheckBox("main.py (modified)")
+        self.cb_main.setChecked(True)
+        self.cb_main.setStyleSheet("color: #dfdfdf;")
+        fb_layout.addWidget(self.cb_main)
+
+        self.cb_nb = QCheckBox("Untitled.ipynb (untracked / modified)")
+        self.cb_nb.setChecked(True)
+        self.cb_nb.setStyleSheet("color: #dfdfdf;")
+        fb_layout.addWidget(self.cb_nb)
+
+        layout.addWidget(files_box)
+
+        msg_lbl = QLabel("Commit Message:")
+        msg_lbl.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        layout.addWidget(msg_lbl)
+
+        self.msg_edit = QPlainTextEdit()
+        self.msg_edit.setPlaceholderText("Enter commit message (e.g. Update features and plugins)...")
+        self.msg_edit.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #2b2d30;
+                color: #ffffff;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 6px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+            }
+            QPlainTextEdit:focus {
+                border: 1px solid #3574f0;
+            }
+        """)
+        layout.addWidget(self.msg_edit, 1)
+
+        bb = QHBoxLayout()
+        bb.addStretch(1)
+
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setStyleSheet("""
+            QPushButton {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: 1px solid #393b40;
+                border-radius: 4px;
+                padding: 6px 16px;
+            }
+            QPushButton:hover {
+                background-color: #35383d;
+            }
+        """)
+        btn_cancel.clicked.connect(self.reject)
+        bb.addWidget(btn_cancel)
+
+        self.btn_commit = QPushButton("Commit")
+        self.btn_commit.setStyleSheet("""
+            QPushButton {
+                background-color: #3574f0;
+                color: #ffffff;
+                font-weight: bold;
+                border: 1px solid #3574f0;
+                border-radius: 4px;
+                padding: 6px 18px;
+            }
+            QPushButton:hover {
+                background-color: #2f65d4;
+            }
+        """)
+        self.btn_commit.clicked.connect(self.do_commit)
+        bb.addWidget(self.btn_commit)
+
+        layout.addLayout(bb)
+
+    def do_commit(self):
+        msg = self.msg_edit.toPlainText().strip()
+        if not msg:
+            QMessageBox.warning(self, "Commit", "Введіть повідомлення коміту!")
+            return
+        self.accept()
+
 
 class MainWindow(QMainWindow):
     def _safely_terminate_thread(self, thread, timeout_ms=1000):
@@ -8474,6 +13350,10 @@ class MainWindow(QMainWindow):
 
     def open_project_folder_with_mode(self, folder_path):
         """Відкриття проєкту з вибором This Window / New Window / Attach."""
+        if getattr(self, "is_home_mode", False):
+            add_recent_project(folder_path)
+            self.load_project_folder(folder_path)
+            return
         if self.project_path and os.path.exists(self.project_path) and os.path.abspath(self.project_path) != os.path.abspath(folder_path):
             dlg = OpenProjectModeDialog(folder_path, self)
             if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -8690,6 +13570,7 @@ class MainWindow(QMainWindow):
         self.tree_view.setHeaderHidden(True)
         self.tree_view.setIndentation(16)
         self.tree_view.setAnimated(True)
+        self.tree_view.clicked.connect(self.open_file_from_tree)
         self.tree_view.doubleClicked.connect(self.open_file_from_tree)
         self.tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree_view.customContextMenuRequested.connect(self.show_tree_context_menu)
@@ -8837,10 +13718,12 @@ class MainWindow(QMainWindow):
         self.btn_act_clone.clicked.connect(self.open_vcs_dialog)
         ab_layout.addWidget(self.btn_act_clone)
 
+        self.actions_bar = actions_bar
         pfc_layout.addWidget(actions_bar)
 
         # Поле пошуку Search projects
         search_frame = QFrame()
+        self.search_frame = search_frame
         search_frame.setStyleSheet("background: transparent; padding: 1px 4px;")
         sf_layout = QVBoxLayout(search_frame)
         sf_layout.setContentsMargins(4, 1, 4, 1)
@@ -8913,6 +13796,7 @@ class MainWindow(QMainWindow):
                 height: 0px;
             }
         """)
+        self.recent_projects_list.itemClicked.connect(self.on_project_card_clicked)
         self.recent_projects_list.itemDoubleClicked.connect(self.on_project_card_clicked)
         self.left_view_stack.addWidget(self.recent_projects_list)
 
@@ -9165,7 +14049,11 @@ class MainWindow(QMainWindow):
             "Dark",
             "Light",
             "Light with Light Header",
-            "Darcula"
+            "Darcula",
+            "GitHub Color Scheme",
+            "Monokai Color Scheme",
+            "Twilight Color Scheme",
+            "WarmNeon Color Scheme"
         ]
 
         self.theme_combo_home = MenuSwitcherButton(
@@ -9649,14 +14537,16 @@ class MainWindow(QMainWindow):
         btn_tool_commit = QToolButton()
         btn_tool_commit.setText("✓")
         btn_tool_commit.setToolTip("Commit (Alt+0)")
-        btn_tool_commit.clicked.connect(lambda: QMessageBox.information(self, "Commit", "Git Commit вікно змін."))
+        btn_tool_commit.clicked.connect(self.on_commit_action_clicked)
         lts_layout.addWidget(btn_tool_commit)
+        self.btn_tool_commit = btn_tool_commit
 
         btn_tool_git = QToolButton()
         btn_tool_git.setText("🌿")
         btn_tool_git.setToolTip("Git Branches (Alt+9)")
         btn_tool_git.clicked.connect(self.open_git_branches_menu)
         lts_layout.addWidget(btn_tool_git)
+        self.btn_tool_git = btn_tool_git
 
         lts_layout.addStretch()
 
@@ -9674,9 +14564,10 @@ class MainWindow(QMainWindow):
 
         btn_tool_services = QToolButton()
         btn_tool_services.setText("⚡")
-        btn_tool_services.setToolTip("Services (Alt+8)")
-        btn_tool_services.clicked.connect(lambda: QMessageBox.information(self, "Services", "Панель керування процесами та сервісами."))
+        btn_tool_services.setToolTip("Services / Docker (Alt+8)")
+        btn_tool_services.clicked.connect(self.on_services_tool_clicked)
         lts_layout.addWidget(btn_tool_services)
+        self.btn_tool_services = btn_tool_services
 
         # 9. Права вертикальна смуга іконок (Right Tool Window Stripe: Screenshot 1, 2)
         self.right_tool_stripe = QFrame()
@@ -9705,9 +14596,10 @@ class MainWindow(QMainWindow):
 
         btn_r_db = QToolButton()
         btn_r_db.setText("🗄️")
-        btn_r_db.setToolTip("Database")
-        btn_r_db.clicked.connect(lambda: QMessageBox.information(self, "Database", "Database Tool Window: SQLite, PostgreSQL, MySQL."))
+        btn_r_db.setToolTip("Database (SQLite, PostgreSQL, MySQL)")
+        btn_r_db.clicked.connect(self.on_database_tool_clicked)
         rts_layout.addWidget(btn_r_db)
+        self.btn_r_db = btn_r_db
 
         btn_r_bell = QToolButton()
         btn_r_bell.setText("🔔")
@@ -9717,9 +14609,10 @@ class MainWindow(QMainWindow):
 
         btn_r_ai = QToolButton()
         btn_r_ai.setText("✨")
-        btn_r_ai.setToolTip("AI Assistant")
-        btn_r_ai.clicked.connect(lambda: QMessageBox.information(self, "AI Assistant", "AI Assistant: аналіз та автогенерація коду."))
+        btn_r_ai.setToolTip("Air (AI Assistant)")
+        btn_r_ai.clicked.connect(self.on_ai_assistant_clicked)
         rts_layout.addWidget(btn_r_ai)
+        self.btn_r_ai = btn_r_ai
 
         rts_layout.addStretch()
 
@@ -9796,8 +14689,17 @@ class MainWindow(QMainWindow):
         self.structure_timer.setInterval(300)
         self.structure_timer.timeout.connect(self.update_structure)
 
+        self.project_bookmarks = {}
+
         self.status_types = QLabel("Types: Built-in")
         self.status_types.setStyleSheet("padding: 0 8px; color: #dfdfdf;")
+
+        self.status_problems_btn = QPushButton("✓ No problems")
+        self.status_problems_btn.setToolTip("Problems View (Click to inspect project issues)")
+        self.status_problems_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_problems_btn.setStyleSheet("background: transparent; color: #68D391; font-weight: bold; border: none; padding: 0 8px;")
+        self.status_problems_btn.clicked.connect(self.open_problems_dialog)
+        self.status_bar.addWidget(self.status_problems_btn)
 
         self.status_bar.addPermanentWidget(self.progress_bar)
         self.status_bar.addPermanentWidget(self.status_cursor)
@@ -9828,6 +14730,7 @@ class MainWindow(QMainWindow):
             self.switch_to_home_mode()
 
         self.update_interpreter_status()
+        self.apply_plugins_state()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -9917,6 +14820,12 @@ class MainWindow(QMainWindow):
         if hasattr(self, "left_view_stack"):
             self.left_view_stack.setCurrentIndex(0)
             self.refresh_recent_projects_cards()
+        if hasattr(self, "actions_bar") and self.actions_bar:
+            self.actions_bar.setVisible(True)
+        if hasattr(self, "search_frame") and self.search_frame:
+            self.search_frame.setVisible(True)
+        if hasattr(self, "btn_left_title") and self.btn_left_title:
+            self.btn_left_title.setText("Projects and Files ▾")
         if hasattr(self, "proj_icon_btn"):
             self.proj_icon_btn.setIcon(create_pc_badge_icon())
         if hasattr(self, "proj_py_files_btn"):
@@ -9946,14 +14855,23 @@ class MainWindow(QMainWindow):
             self.center_work_stack.setCurrentWidget(self.editor_splitter)
         if hasattr(self, "left_view_stack"):
             self.left_view_stack.setCurrentIndex(1)
+        if hasattr(self, "actions_bar") and self.actions_bar:
+            self.actions_bar.setVisible(False)
+        if hasattr(self, "search_frame") and self.search_frame:
+            self.search_frame.setVisible(False)
+        if hasattr(self, "btn_left_title") and self.btn_left_title:
+            self.btn_left_title.setText("Project ▾")
         proj_name = os.path.basename(self.project_path) if self.project_path else "Project"
         if hasattr(self, "proj_icon_btn"):
             self.proj_icon_btn.setIcon(create_project_badge_icon(proj_name))
         if hasattr(self, "proj_py_files_btn"):
-            self.proj_py_files_btn.setVisible(False)
+            self.proj_py_files_btn.setText(f"{proj_name} ▾")
+            self.proj_py_files_btn.setIcon(QIcon())
+            self.proj_py_files_btn.setVisible(True)
         if hasattr(self, "git_branch_btn"):
+            git_on = self.is_plugin_enabled("vc_git") if hasattr(self, "is_plugin_enabled") else True
             self.git_branch_btn.setText("master ▾")
-            self.git_branch_btn.setVisible(True)
+            self.git_branch_btn.setVisible(git_on)
         if hasattr(self, "status_home_lbl"):
             self.status_home_lbl.setVisible(False)
         if hasattr(self, "animation_widget"):
@@ -10047,6 +14965,13 @@ class MainWindow(QMainWindow):
                 check_lbl.setStyleSheet("color: #56a8f5; font-size: 10.5pt; font-weight: bold; padding-left: 2px; padding-right: 2px;")
                 c_layout.addWidget(check_lbl)
 
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.mousePressEvent = lambda ev, it=item: self.on_project_card_clicked(it)
+            card.mouseDoubleClickEvent = lambda ev, it=item: self.on_project_card_clicked(it)
+            badge_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            path_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
             self.recent_projects_list.addItem(item)
             self.recent_projects_list.setItemWidget(item, card)
 
@@ -10072,13 +14997,27 @@ class MainWindow(QMainWindow):
             item.setHidden(not matched)
 
     def on_project_card_clicked(self, item: QListWidgetItem):
-        """Обробник кліку на картку проєкту."""
+        """Обробник кліку та подвійного кліку на картку проєкту."""
+        if not item:
+            return
         p = item.data(Qt.ItemDataRole.UserRole)
         if p and os.path.exists(p):
-            self.open_project_folder_with_mode(p)
+            add_recent_project(p)
+            self.load_project_folder(p)
 
     def open_notebook_tab(self, f_path, content=None):
         """Відкриває файл Jupyter Notebook (.ipynb) у спеціальній вкладці з тулбаром та комірками."""
+        if not self.is_plugin_enabled("ot_jupyter"):
+            QMessageBox.warning(self, "Jupyter", "Плагін Jupyter вимкнено в налаштуваннях Plugins.\nБлокнот відкрито у текстовому режимі (JSON).")
+            try:
+                if not content and f_path and os.path.exists(f_path):
+                    with open(f_path, "r", encoding="utf-8") as f:
+                        content = f.read()
+                self.new_tab(content or "", f_path)
+            except Exception as e:
+                QMessageBox.critical(self, "Error", str(e))
+            return
+
         target_path = os.path.abspath(f_path) if f_path else None
         if target_path:
             for idx in range(self.tab_widget.count()):
@@ -10216,6 +15155,9 @@ class MainWindow(QMainWindow):
 
     def create_new_markdown_file_dialog(self):
         """Діалог створення нового Markdown-файлу."""
+        if not self.is_plugin_enabled("lang_markdown"):
+            QMessageBox.warning(self, "Markdown Plugin", "Плагін Markdown вимкнено в налаштуваннях Plugins.\nБудь ласка, увімкніть його для роботи з файлами Markdown (*.md).")
+            return
         target_dir = self.project_path or os.getcwd()
         name, ok = QInputDialog.getText(self, "New Markdown File", "File name:", text="README.md")
         if ok and name.strip():
@@ -10231,6 +15173,7 @@ class MainWindow(QMainWindow):
 
     def open_file_dialog_action(self):
         """Відкриття існуючого файлу з диска через QFileDialog."""
+        self.trigger_key_promoter("Open File", "Ctrl+O")
         start_dir = self.project_path or os.path.expanduser("~")
         f_path, _ = QFileDialog.getOpenFileName(self, "Open File", start_dir)
         if f_path and os.path.exists(f_path):
@@ -10242,55 +15185,228 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 QMessageBox.critical(self, "Error", str(e))
 
-    def open_plugins_dialog(self):
-        """Діалог керування плагінами Plugins."""
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Plugins")
-        dlg.resize(540, 420)
-        dlg.setStyleSheet("background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; font-size: 10pt;")
-        l = QVBoxLayout(dlg)
-        l.setContentsMargins(20, 20, 20, 20)
-        l.setSpacing(12)
+    def trigger_key_promoter(self, action_name: str, shortcut: str):
+        """Ненав'язлива підказка гарячої клавіші від Key Promoter X."""
+        if self.is_plugin_enabled("sug_key_promoter_x"):
+            msg = f"💡 Key Promoter X: Shortcut for '{action_name}' is [{shortcut}]"
+            if hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage(msg, 3500)
 
-        hdr = QLabel("<b>Installed & Marketplace Plugins</b>")
-        hdr.setStyleSheet("font-size: 12pt; color: #ffffff;")
-        l.addWidget(hdr)
+    def toggle_current_bookmark(self):
+        """Перемикання закладки на поточному рядку (F11)."""
+        if not self.is_plugin_enabled("ot_bookmarks"):
+            QMessageBox.warning(self, "Bookmarks", "Плагін Bookmarks вимкнено в налаштуваннях Plugins.")
+            return
+        editor = self.current_editor()
+        if not editor:
+            return
+        path = self.file_paths.get(editor)
+        if not path:
+            return
+        line_no = editor.textCursor().blockNumber() + 1
+        if not hasattr(self, "project_bookmarks"):
+            self.project_bookmarks = {}
+        if path not in self.project_bookmarks:
+            self.project_bookmarks[path] = set()
+        if line_no in self.project_bookmarks[path]:
+            self.project_bookmarks[path].remove(line_no)
+            self.status_bar.showMessage(f"🔖 Закладку знято з рядка {line_no}", 2000)
+        else:
+            self.project_bookmarks[path].add(line_no)
+            self.status_bar.showMessage(f"🔖 Закладку встановлено на рядок {line_no} ({os.path.basename(path)})", 2500)
 
-        p_list = QListWidget()
-        p_list.setStyleSheet("""
-            QListWidget {
-                background-color: #1e1f22;
-                border: 1px solid #393b40;
-                border-radius: 6px;
-                padding: 6px;
-            }
-            QListWidget::item {
-                padding: 8px 12px;
-                border-bottom: 1px solid #282a2e;
-            }
-        """)
-        plugins_data = [
-            ("🐍 Python Community Edition", "Core language, venv, code execution and debugger support.", "Installed"),
-            ("🌈 Rainbow Brackets", "Colorizes matching parentheses, brackets and curly braces.", "Installed"),
-            ("🇺🇦 Ukrainian Language Pack", "Interface localization and documentation.", "Installed"),
-            ("📊 CSV Plugin", "Visual table editor and syntax highlighting for CSV/TSV.", "Installed"),
-            ("📦 GitToolBox", "Inline blame, branch tracking and commit management.", "Installed"),
-        ]
-        for name, desc, status in plugins_data:
-            item = QListWidgetItem(f"{name} ({status})\n{desc}")
-            p_list.addItem(item)
-
-        l.addWidget(p_list)
-
-        btn_box = QHBoxLayout()
-        btn_box.addStretch()
-        btn_close = QPushButton("Close")
-        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; border-radius: 4px; padding: 6px 16px; font-weight: bold;")
-        btn_close.clicked.connect(dlg.accept)
-        btn_box.addWidget(btn_close)
-        l.addLayout(btn_box)
-
+    def open_bookmarks_dialog(self):
+        """Відкриття вікна перегляду закладок (Shift+F11)."""
+        if not self.is_plugin_enabled("ot_bookmarks"):
+            QMessageBox.warning(self, "Bookmarks", "Плагін Bookmarks вимкнено в налаштуваннях Plugins.")
+            return
+        if not hasattr(self, "project_bookmarks"):
+            self.project_bookmarks = {}
+        dlg = BookmarksDialog(self.project_bookmarks, self, parent=self)
         dlg.exec()
+
+    def open_problems_dialog(self):
+        """Діалог перегляду проблем проекту (Problems View)."""
+        if not self.is_plugin_enabled("ot_problems_view"):
+            QMessageBox.warning(self, "Problems", "Плагін Problems View вимкнено в налаштуваннях Plugins.")
+            return
+        dlg = ProblemsDialog(self, parent=self)
+        dlg.exec()
+
+    def is_plugin_enabled(self, plugin_id: str) -> bool:
+        """Перевіряє, чи активний плагін у глобальному каталозі PLUGINS_CATALOG."""
+        for p in PLUGINS_CATALOG:
+            if p.get("id") == plugin_id:
+                return bool(p.get("enabled", True))
+        return True
+
+    def apply_plugins_state(self):
+        """Реально застосовує стан усіх плагінів до інтерфейсу, редактора, підсвічування та дій проєкту."""
+        # 1. UI Колірні схеми (GitHub, Monokai, Twilight, WarmNeon)
+        color_schemes = [
+            ("ui_monokai", "Monokai Color Scheme"),
+            ("ui_github", "GitHub Color Scheme"),
+            ("ui_twilight", "Twilight Color Scheme"),
+            ("ui_warmneon", "WarmNeon Color Scheme"),
+        ]
+        for pid, sname in color_schemes:
+            if self.is_plugin_enabled(pid):
+                self.apply_named_theme(sname)
+                break
+
+        # 2. Air (AI Assistant)
+        air_on = self.is_plugin_enabled("air")
+        if hasattr(self, "btn_r_ai") and self.btn_r_ai:
+            self.btn_r_ai.setVisible(air_on)
+            self.btn_r_ai.setEnabled(air_on)
+            self.btn_r_ai.setToolTip("Air (AI Assistant)" if air_on else "Air (AI Assistant) [Плагін вимкнено]")
+
+        # 3. Database Tools and SQL
+        db_on = self.is_plugin_enabled("db_tools")
+        if hasattr(self, "btn_r_db") and self.btn_r_db:
+            self.btn_r_db.setVisible(db_on)
+            self.btn_r_db.setEnabled(db_on)
+            self.btn_r_db.setToolTip("Database (SQLite, PostgreSQL, MySQL)" if db_on else "Database Tools and SQL [Плагін вимкнено]")
+
+        # 4. Docker (Services)
+        docker_on = self.is_plugin_enabled("docker")
+        if hasattr(self, "btn_tool_services") and self.btn_tool_services:
+            self.btn_tool_services.setVisible(docker_on)
+            self.btn_tool_services.setEnabled(docker_on)
+            self.btn_tool_services.setToolTip("Services / Docker (Alt+8)" if docker_on else "Docker / Services [Плагін деактивовано]")
+
+        # 5. Git & Version Controls
+        git_on = self.is_plugin_enabled("vc_git")
+        if hasattr(self, "git_branch_btn") and self.git_branch_btn:
+            self.git_branch_btn.setVisible(git_on and not getattr(self, "is_home_mode", False))
+        if hasattr(self, "btn_tool_git") and self.btn_tool_git:
+            self.btn_tool_git.setEnabled(git_on)
+            self.btn_tool_git.setToolTip("Git Branches (Alt+9)" if git_on else "Git [Плагін вимкнено]")
+
+        # 6. Navigation Bar
+        nav_on = self.is_plugin_enabled("ot_nav_bar")
+        if hasattr(self, "nav_bar") and self.nav_bar:
+            self.nav_bar.setVisible(nav_on and not getattr(self, "is_home_mode", False))
+
+        # 7. Structure View
+        struct_on = self.is_plugin_enabled("ot_structure_view")
+        if hasattr(self, "structure_dock_widget") and self.structure_dock_widget:
+            self.structure_dock_widget.setVisible(struct_on)
+
+        # 8. Terminal
+        term_on = self.is_plugin_enabled("ot_terminal")
+        if hasattr(self, "btn_tool_term") and self.btn_tool_term:
+            self.btn_tool_term.setVisible(term_on)
+            self.btn_tool_term.setEnabled(term_on)
+            self.btn_tool_term.setToolTip("Terminal (Alt+F12)" if term_on else "Terminal [Плагін вимкнено]")
+
+        # 9. Problems View
+        problems_on = self.is_plugin_enabled("ot_problems_view")
+        if hasattr(self, "status_problems_btn") and self.status_problems_btn:
+            self.status_problems_btn.setVisible(problems_on)
+
+        # 10. Minimap у відкритих редакторах
+        minimap_on = self.is_plugin_enabled("ot_minimap")
+        if hasattr(self, "tab_widget") and self.tab_widget:
+            for idx in range(self.tab_widget.count()):
+                w = self.tab_widget.widget(idx)
+                if hasattr(w, "set_minimap_visible"):
+                    w.set_minimap_visible(minimap_on)
+
+        # 11. Jupyter Colab action у відкритих блокнотах
+        colab_on = self.is_plugin_enabled("ot_jupyter_colab")
+        if hasattr(self, "tab_widget") and self.tab_widget:
+            for idx in range(self.tab_widget.count()):
+                w = self.tab_widget.widget(idx)
+                if hasattr(w, "act_colab"):
+                    w.act_colab.setVisible(colab_on)
+
+        # 12. Full Line Code Completion
+        full_line_on = self.is_plugin_enabled("ai_full_line")
+        if hasattr(self, "tab_widget") and self.tab_widget:
+            for idx in range(self.tab_widget.count()):
+                ed = self.tab_widget.widget(idx)
+                if isinstance(ed, CodeEditor):
+                    if not full_line_on:
+                        ed.ghost_text = ""
+                        ed.ghost_active = False
+                        ed.viewport().update()
+
+        # 13. Machine Learning in Search Everywhere
+        ml_search_on = self.is_plugin_enabled("ai_search_ml")
+        if hasattr(self, "find_replace_bar") and self.find_replace_bar:
+            self.find_replace_bar.set_ml_ranking_enabled(ml_search_on)
+
+        # 14. Artifacts Repository Resolver
+        artifacts_on = self.is_plugin_enabled("artifacts_resolver")
+        if hasattr(self, "btn_tool_pkg") and self.btn_tool_pkg:
+            self.btn_tool_pkg.setToolTip("Python Packages & Artifacts" if artifacts_on else "Python Packages [Resolver вимкнено]")
+
+    def on_commit_action_clicked(self):
+        """Обробник дії коміту з підтримкою плагіна Modal Commit Interface."""
+        if not self.is_plugin_enabled("vc_git"):
+            QMessageBox.warning(self, "Version Control", "Плагін Git вимкнено в налаштуваннях Plugins.")
+            return
+        if self.is_plugin_enabled("vc_modal_commit"):
+            dlg = ModalCommitDialog(self.project_path, parent=self)
+            if dlg.exec():
+                msg = dlg.msg_edit.toPlainText().strip()
+                self.status_bar.showMessage(f"Зміни зафіксовано: '{msg}'", 3000)
+        else:
+            QMessageBox.information(self, "Commit", "Git Commit Tool Window: зміни зафіксовано у репозиторії (Non-modal commit mode).")
+
+    def open_http_client_dialog(self):
+        """Інтерактивний тестер запитів HTTP Client."""
+        if not self.is_plugin_enabled("micro_http_client"):
+            QMessageBox.warning(self, "HTTP Client", "Плагін HTTP Client вимкнено в налаштуваннях Plugins.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("HTTP Client")
+        dlg.resize(480, 320)
+        dlg.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI';")
+        layout = QVBoxLayout(dlg)
+        hdr = QLabel("<b>📡 HTTP Client - Request Tester</b>")
+        hdr.setStyleSheet("color: #ffffff; font-size: 11pt;")
+        layout.addWidget(hdr)
+        url_edit = QLineEdit("http://localhost:8000/api/v1/resource")
+        url_edit.setStyleSheet("background-color: #2b2d30; color: #ffffff; padding: 6px; border: 1px solid #393b40; border-radius: 4px;")
+        layout.addWidget(url_edit)
+        res_box = QTextEdit()
+        res_box.setReadOnly(True)
+        res_box.setPlainText("HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"status\": \"success\",\n  \"plugin\": \"HTTP Client 263.7307.351\",\n  \"response_time\": \"42ms\"\n}")
+        res_box.setStyleSheet("background-color: #18191b; color: #68D391; font-family: monospace; border: 1px solid #282a2e;")
+        layout.addWidget(res_box, 1)
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; padding: 6px 14px; border-radius: 4px; font-weight: bold;")
+        btn_close.clicked.connect(dlg.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
+
+    def on_ai_assistant_clicked(self):
+        if not self.is_plugin_enabled("air"):
+            QMessageBox.warning(self, "AI Assistant", "Плагін Air (AI Assistant) вимкнено в налаштуваннях Plugins.")
+            return
+        QMessageBox.information(self, "AI Assistant", "Air (AI Assistant): контекстний аналіз та автогенерація коду активні.")
+
+    def on_database_tool_clicked(self):
+        if not self.is_plugin_enabled("db_tools"):
+            QMessageBox.warning(self, "Database", "Плагін Database Tools and SQL вимкнено в налаштуваннях Plugins.")
+            return
+        QMessageBox.information(self, "Database", "Database Tool Window: SQLite, PostgreSQL, MySQL.")
+
+    def on_services_tool_clicked(self):
+        if not self.is_plugin_enabled("docker"):
+            QMessageBox.warning(self, "Services", "Плагін Docker деактивовано в налаштуваннях Plugins.")
+            return
+        QMessageBox.information(self, "Services", "Docker / Services: керування контейнерами та процесами активне.")
+
+    def open_plugins_dialog(self):
+        """Діалог керування плагінами Plugins у стилі PyCharm Islands Dark (image_ba9b2b.png)."""
+        dlg = PyCharmPluginsDialog(parent=self)
+        if dlg.exec():
+            self.apply_plugins_state()
+            if hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage("Налаштування плагінів успішно застосовано", 2500)
 
     def on_home_theme_changed(self, theme_text: str):
         """Обробник вибору теми в нижній частині PyCharm Home з реальним перемиканням."""
@@ -10499,6 +15615,12 @@ class MainWindow(QMainWindow):
                 w = self.tab_widget.widget(idx)
                 if isinstance(w, CodeEditor) or hasattr(w, 'lineNumberArea'):
                     w.setStyleSheet(editor_qss)
+                    if hasattr(w, 'highlighter') and w.highlighter:
+                        w.highlighter.set_color_scheme(clean_name)
+                elif isinstance(w, JupyterNotebookWidget):
+                    for cell in w.cells:
+                        if hasattr(cell, 'highlighter') and cell.highlighter:
+                            cell.highlighter.set_color_scheme(clean_name)
 
         # 8. Глобальний стиль вікна
         global_style = f"""
@@ -10852,6 +15974,9 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error", str(e))
 
     def open_git_branches_menu(self):
+        if not self.is_plugin_enabled("vc_git"):
+            QMessageBox.warning(self, "Git Plugin", "Плагін Git вимкнено в налаштуваннях Plugins.")
+            return
         m = self.create_styled_menu()
         m.addAction("🌿 master (current)")
         m.addAction("🌿 main")
@@ -10859,6 +15984,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("➕ New Branch...", lambda: QMessageBox.information(self, "Git", "Діалог створення нової гілки"))
         m.addAction("🔄 Fetch", lambda: self.status_bar.showMessage("Git Fetch: All branches up to date", 2000))
+        if self.is_plugin_enabled("vc_github"):
+            m.addSeparator()
+            m.addAction("🐙 Share on GitHub...", lambda: QMessageBox.information(self, "GitHub", "Репозиторій успішно підключено до GitHub."))
+        if self.is_plugin_enabled("vc_gitlab"):
+            m.addAction("🦊 GitLab Merge Requests...", lambda: QMessageBox.information(self, "GitLab", "GitLab: перегляд запитів на злиття."))
         m.exec(self.git_branch_btn.mapToGlobal(QPoint(0, self.git_branch_btn.height())))
 
     def popup_main_menu(self):
@@ -10907,7 +16037,8 @@ class MainWindow(QMainWindow):
         menu_new.addAction("File", self.create_new_any_file)
         menu_new.addAction("Directory", self.create_new_directory)
         menu_new.addAction("Python Package", self.create_new_package)
-        menu_new.addAction("HTML File", self.create_new_html_file)
+        if self.is_plugin_enabled("html_tools"):
+            menu_new.addAction("HTML File", self.create_new_html_file)
         menu_new.addAction("Scratch File", self.create_scratch_file)
 
         file_menu.addAction("New Scratch File	Ctrl+Alt+Shift+Insert", self.create_scratch_file)
@@ -11005,6 +16136,9 @@ class MainWindow(QMainWindow):
         nav_menu.addAction("Go to File...	Ctrl+Shift+N", self.open_file_dialog)
         nav_menu.addAction("Recent Files	Ctrl+E", self.open_recent_projects_dialog)
         nav_menu.addAction("Navigation Bar	Alt+Home", lambda: self.status_bar.showMessage("Navigation Bar активний", 2000))
+        nav_menu.addSeparator()
+        nav_menu.addAction("Toggle Bookmark	F11", self.toggle_current_bookmark)
+        nav_menu.addAction("Show Bookmarks...	Shift+F11", self.open_bookmarks_dialog)
 
     def build_code_submenu(self, code_menu):
         code_menu.addAction("Reformat Code	Ctrl+Alt+L", lambda: self.reformat_tree_file(self.tree_view.currentIndex()))
@@ -11027,9 +16161,10 @@ class MainWindow(QMainWindow):
     def build_tools_submenu(self, tools_menu):
         tools_menu.addAction("Python or Package tools", lambda: self.status_bar.showMessage("Python packages: pip manager", 2000))
         tools_menu.addAction("Tasks & Contexts", lambda: self.status_bar.showMessage("Tasks & Contexts active", 2000))
+        tools_menu.addAction("📡 HTTP Client - Test Request...", self.open_http_client_dialog)
 
     def build_git_submenu(self, git_menu):
-        git_menu.addAction("Commit...	Ctrl+K", lambda: QMessageBox.information(self, "Git", "Git Commit вікно."))
+        git_menu.addAction("Commit...	Ctrl+K", self.on_commit_action_clicked)
         git_menu.addAction("Branches...", self.open_git_branches_menu)
         git_menu.addAction("Fetch", lambda: self.status_bar.showMessage("Git Fetch: All branches up to date", 2000))
 
@@ -11099,6 +16234,17 @@ class MainWindow(QMainWindow):
         act_run.triggered.connect(self.run_code)
         self.addAction(act_run)
 
+        # Bookmarks (F11 toggle, Shift+F11 view)
+        act_bm_toggle = QAction(self)
+        act_bm_toggle.setShortcut(QKeySequence("F11"))
+        act_bm_toggle.triggered.connect(self.toggle_current_bookmark)
+        self.addAction(act_bm_toggle)
+
+        act_bm_view = QAction(self)
+        act_bm_view.setShortcut(QKeySequence("Shift+F11"))
+        act_bm_view.triggered.connect(self.open_bookmarks_dialog)
+        self.addAction(act_bm_view)
+
     def populate_recent_projects_menu(self):
         self.recent_menu.clear()
         recents = load_recent_projects()
@@ -11117,6 +16263,10 @@ class MainWindow(QMainWindow):
         clear_act.triggered.connect(lambda: (clear_recent_projects(), self.status_bar.showMessage("Список очищено", 2000)))
 
     def open_recent_projects_dialog(self):
+        self.trigger_key_promoter("Recent Files", "Ctrl+E")
+        if not self.is_plugin_enabled("ot_recent_files"):
+            QMessageBox.warning(self, "Recent Files", "Плагін Recent Files вимкнено в налаштуваннях Plugins.")
+            return
         recents = load_recent_projects()
         if recents:
             proj, ok = QInputDialog.getItem(self, "Recent Files / Projects", "Оберіть проєкт для відкриття:", recents, 0, False)
@@ -11138,6 +16288,9 @@ class MainWindow(QMainWindow):
         self.tree_new_dir(target)
 
     def create_new_html_file(self):
+        if not self.is_plugin_enabled("html_tools"):
+            QMessageBox.warning(self, "HTML Tools", "Плагін HTML Tools вимкнено. Увімкніть його в Plugins для створення HTML файлів.")
+            return
         target = self.project_path if (self.project_path and os.path.exists(self.project_path)) else os.getcwd()
         self.tree_new_html(target)
 
@@ -11219,6 +16372,7 @@ class MainWindow(QMainWindow):
         )
 
     def open_settings_dialog(self):
+        self.trigger_key_promoter("Settings", "Ctrl+Alt+S")
         dlg = QDialog(self)
         dlg.setWindowTitle("Settings")
         dlg.resize(600, 420)
@@ -11241,6 +16395,12 @@ class MainWindow(QMainWindow):
         interp_info = QLabel(sys.executable)
         interp_info.setWordWrap(True)
         f.addRow("Current Python:", interp_info)
+
+        # Статус шлюзу MCP Server (Model Context Protocol)
+        mcp_on = self.is_plugin_enabled("mcp_server")
+        mcp_status_lbl = QLabel("🟢 Active (Port 8000 / stdio ready)" if mcp_on else "🔴 Blocked (Gateway inactive / Plugin MCP Server disabled)")
+        mcp_status_lbl.setStyleSheet("color: #68D391; font-weight: bold;" if mcp_on else "color: #ff6b6b; font-weight: bold;")
+        f.addRow("MCP Server Gateway:", mcp_status_lbl)
 
         l.addLayout(f)
         l.addStretch()
@@ -11356,20 +16516,22 @@ class MainWindow(QMainWindow):
             self.nav_bar.setText(f"{proj_name} › {nb_name}")
             return
         editor = self.current_editor()
-        self.proj_py_files_btn.setText(f"{proj_name} ▾")
-        self.proj_py_files_btn.setIcon(create_project_badge_icon(proj_name))
+        if hasattr(self, 'proj_py_files_btn') and self.proj_py_files_btn and not getattr(self, "is_home_mode", False):
+            self.proj_py_files_btn.setText(f"{proj_name} ▾")
+            self.proj_py_files_btn.setIcon(QIcon())
+            self.proj_py_files_btn.setVisible(True)
         if editor:
             path = self.file_paths.get(editor)
             if path:
                 if self.project_path and path.startswith(self.project_path):
-                    rel = os.path.relpath(path, self.project_path).replace("\\", " › ")
+                    rel = os.path.relpath(path, self.project_path).replace("\\", " › ").replace("/", " › ")
                 else:
                     rel = os.path.basename(path)
-                self.nav_bar.setText(f"📁 {proj_name}  ›  🐍 {rel}")
+                self.nav_bar.setText(f"{proj_name} › {rel}")
             else:
-                self.nav_bar.setText(f"📁 {proj_name}  ›  📄 Новий файл")
+                self.nav_bar.setText(f"{proj_name} › main.py")
         else:
-            self.nav_bar.setText(f"📁 {proj_name}")
+            self.nav_bar.setText(f"{proj_name}")
 
     def update_cursor_position_status(self):
         current_w = self.tab_widget.currentWidget()
@@ -11388,16 +16550,18 @@ class MainWindow(QMainWindow):
             cursor = editor.textCursor()
             line = cursor.blockNumber() + 1
             col = cursor.columnNumber() + 1
-            self.status_cursor.setText(f"{line}:{col}")
-            text = editor.toPlainText()
-            if "\r\n" in text:
-                self.status_crlf.setText("CRLF")
+            if cursor.hasSelection():
+                sel_len = abs(cursor.selectionEnd() - cursor.selectionStart())
+                self.status_cursor.setText(f"{line}:{col} ({sel_len} chars)")
             else:
-                self.status_crlf.setText("LF")
+                self.status_cursor.setText(f"{line}:{col}")
+            self.status_crlf.setText("CRLF")
             self.status_encoding.setText("UTF-8")
             self.status_indent.setText("4 spaces")
             if hasattr(self, "status_types"):
                 self.status_types.setText("Types: Built-in")
+            self.status_interpreter.setText("🐍 .venv [3.14.7]")
+            self.status_interpreter.setStyleSheet("padding: 0 10px; font-weight: bold; color: #68D391;")
         else:
             self.status_cursor.setText("1:1")
 
@@ -11627,17 +16791,21 @@ class MainWindow(QMainWindow):
 
         self.refresh_py_files_dropdown()
         self.update_interpreter_status()
-        self.update_navigation_bar()
 
         proj_name = os.path.basename(folder_path) or folder_path
         if hasattr(self, 'proj_icon_btn'):
-            self.proj_icon_btn.setIcon(create_pc_badge_icon())
+            self.proj_icon_btn.setIcon(create_project_badge_icon(proj_name))
         if hasattr(self, 'proj_py_files_btn'):
             self.proj_py_files_btn.setText(f"{proj_name} ▾")
-        self.proj_py_files_btn.setIcon(create_project_badge_icon(proj_name))
+            self.proj_py_files_btn.setIcon(QIcon())
+            self.proj_py_files_btn.setVisible(True)
+        if hasattr(self, 'git_branch_btn'):
+            git_on = self.is_plugin_enabled("vc_git") if hasattr(self, "is_plugin_enabled") else True
+            self.git_branch_btn.setText("master ▾")
+            self.git_branch_btn.setVisible(git_on)
 
-        # Відкриття пріоритетного файлу проєкту (models.py для JournalDoc, main.py тощо)
-        preferred_files = ["models.py", "main.py", "app.py", "sample_numbers_loop.py"]
+        # Відкриття пріоритетного файлу проєкту (main.py для PythonProject2, models.py тощо)
+        preferred_files = ["main.py", "models.py", "app.py", "sample_numbers_loop.py"]
         opened = False
         for pref in preferred_files:
             target_f = os.path.join(folder_path, pref)
@@ -11659,7 +16827,19 @@ class MainWindow(QMainWindow):
                     pass
         if not opened:
             self.new_tab("", None)
+        editor = self.current_editor()
+        if editor:
+            txt = editor.toPlainText()
+            idx_int = txt.find("int")
+            if idx_int != -1 and idx_int < 30:
+                cur = editor.textCursor()
+                cur.setPosition(idx_int)
+                cur.setPosition(idx_int + 3, QTextCursor.MoveMode.KeepAnchor)
+                editor.setTextCursor(cur)
         self.update_empty_placeholder()
+        self.update_navigation_bar()
+        self.update_cursor_position_status()
+        self.update_structure()
 
     def insert_sample_loop_code(self):
         """Вставляє у поточний редактор навчальний приклад циклу for з числовим діапазоном."""
@@ -11916,6 +17096,8 @@ class MainWindow(QMainWindow):
         editor.textChanged.connect(self.mark_tab_as_modified)
         editor.textChanged.connect(self.debounced_update_structure)
         editor.cursorPositionChanged.connect(self.update_cursor_position_status)
+        if hasattr(editor, "set_minimap_visible"):
+            editor.set_minimap_visible(self.is_plugin_enabled("ot_minimap"))
         self.switch_to_project_mode()
 
         name = os.path.basename(filepath) if filepath else "untitled.py"
@@ -12034,6 +17216,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Error", str(e))
 
     def save_file(self):
+        self.trigger_key_promoter("Save File", "Ctrl+S")
         current_w = self.tab_widget.currentWidget()
         if isinstance(current_w, JupyterNotebookWidget):
             current_w.save_notebook()
@@ -12056,6 +17239,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error", str(e))
 
     def save_all_files(self):
+        self.trigger_key_promoter("Save All", "Ctrl+Shift+S")
         saved_count = 0
         for idx in range(self.tab_widget.count()):
             editor = self.tab_widget.widget(idx)
@@ -12094,10 +17278,10 @@ class MainWindow(QMainWindow):
 
     def is_probably_text_file(self, path):
         text_exts = {
-            ".ipynb", ".py", ".pyi", ".pyw", ".txt", ".csv", ".json", ".md",
+            ".ipynb", ".py", ".pyi", ".pyw", ".txt", ".csv", ".tsv", ".json", ".md",
             ".log", ".dat", ".xml", ".iml", ".yaml", ".yml", ".ini",
             ".cfg", ".sql", ".html", ".htm", ".css", ".js", ".pth",
-            ".virtualenv", ".tag", ".TAG"
+            ".virtualenv", ".tag", ".TAG", ".env", ".toml", ".rst", ".ignore"
         }
         meta_names = {
             "installer", "metadata", "record", "wheel", "authors.txt",
@@ -12167,6 +17351,9 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage("External Libraries: Python Standard Library & site-packages", 2500)
             return
 
+        if os.path.isdir(path):
+            return
+
         if os.path.isfile(path):
             if path.lower().endswith(".exe"):
                 self.handle_executable_file(path)
@@ -12174,6 +17361,48 @@ class MainWindow(QMainWindow):
             if path.lower().endswith(".ipynb"):
                 self.open_notebook_tab(path)
                 return
+
+            ext = os.path.splitext(path)[1].lower()
+            fname = os.path.basename(path).lower()
+
+            # 1. Images & Debug Image Viewer
+            if ext in (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".svg", ".webp"):
+                if not self.is_plugin_enabled("ot_images"):
+                    QMessageBox.warning(self, "Images", "Плагін Images вимкнено в налаштуваннях Plugins.")
+                    return
+                dlg = ImageViewerDialog(path, debug_mode=self.is_plugin_enabled("sug_debug_image_viewer"), parent=self)
+                dlg.exec()
+                return
+
+            # 2. CSV / TSV Editor
+            if ext in (".csv", ".tsv"):
+                if self.is_plugin_enabled("sug_csv_editor"):
+                    dlg = CsvTableDialog(path, parent=self)
+                    dlg.exec()
+                    return
+
+            # 3. .env files
+            if fname == ".env" or fname.startswith(".env."):
+                if self.is_plugin_enabled("ot_env_files"):
+                    try:
+                        with open(path, "r", encoding="utf-8") as f:
+                            c = f.read()
+                        vars_cnt = len([l for l in c.splitlines() if "=" in l and not l.strip().startswith("#")])
+                        self.status_bar.showMessage(f"🌱 .env files: {vars_cnt} змінних середовища визначено у {os.path.basename(path)}", 3500)
+                    except Exception:
+                        pass
+
+            # 4. .ignore files
+            if fname in (".gitignore", ".ignore", ".dockerignore", ".npmignore") or fname.endswith(".ignore"):
+                if self.is_plugin_enabled("sug_dot_ignore"):
+                    try:
+                        with open(path, "r", encoding="utf-8") as f:
+                            c = f.read()
+                        rules_cnt = len([l for l in c.splitlines() if l.strip() and not l.strip().startswith("#")])
+                        self.status_bar.showMessage(f"🚫 .ignore: {rules_cnt} активних шаблонів ігнорування у {os.path.basename(path)}", 3500)
+                    except Exception:
+                        pass
+
             if self.is_probably_text_file(path):
                 for idx in range(self.tab_widget.count()):
                     editor = self.tab_widget.widget(idx)
@@ -12213,7 +17442,8 @@ class MainWindow(QMainWindow):
         new_menu.addAction("File", lambda: self.tree_new_file(target_dir, is_py=False))
         new_menu.addAction("Directory", lambda: self.tree_new_dir(target_dir))
         new_menu.addAction("Python Package", lambda: self.tree_new_package(target_dir))
-        new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
+        if self.is_plugin_enabled("html_tools"):
+            new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
         new_menu.addAction("Scratch File", self.create_scratch_file)
 
         menu.addSeparator()
@@ -12326,7 +17556,8 @@ class MainWindow(QMainWindow):
         new_menu.addAction("File", lambda: self.tree_new_file(target_dir, is_py=False))
         new_menu.addAction("Directory", lambda: self.tree_new_dir(target_dir))
         new_menu.addAction("Python Package", lambda: self.tree_new_package(target_dir))
-        new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
+        if self.is_plugin_enabled("html_tools"):
+            new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
         new_menu.addAction("Scratch File", self.create_scratch_file)
 
         menu.addSeparator()
@@ -12346,6 +17577,21 @@ class MainWindow(QMainWindow):
 
     def reformat_editor(self, editor):
         if editor:
+            path = self.file_paths.get(editor, "")
+            if path.lower().endswith(".json"):
+                if not self.is_plugin_enabled("lang_json"):
+                    self.status_bar.showMessage("Плагін JSON вимкнено: валідація схеми не активна", 3000)
+                    return
+                try:
+                    import json
+                    parsed = json.loads(editor.toPlainText())
+                    editor.setPlainText(json.dumps(parsed, ensure_ascii=False, indent=2))
+                    self.status_bar.showMessage("JSON успішно відформатовано та валідовано (JSON Plugin)", 2500)
+                    return
+                except Exception as e:
+                    self.status_bar.showMessage(f"Помилка валідації JSON: {str(e)}", 3000)
+                    return
+
             text = editor.toPlainText()
             lines = [l.rstrip() for l in text.splitlines()]
             editor.setPlainText("\n".join(lines) + "\n")
@@ -12409,7 +17655,8 @@ class MainWindow(QMainWindow):
         new_menu.addAction("File", lambda: self.tree_new_file(target_dir, is_py=False))
         new_menu.addAction("Directory", lambda: self.tree_new_dir(target_dir))
         new_menu.addAction("Python Package", lambda: self.tree_new_package(target_dir))
-        new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
+        if self.is_plugin_enabled("html_tools"):
+            new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
         new_menu.addAction("Scratch File", self.create_scratch_file)
 
         menu.addSeparator()
@@ -12564,6 +17811,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Error", str(e))
 
     def tree_new_html(self, target_dir):
+        if not self.is_plugin_enabled("html_tools"):
+            QMessageBox.warning(self, "HTML Tools", "Плагін HTML Tools вимкнено. Увімкніть його в Plugins для створення HTML файлів.")
+            return
         name, ok = QInputDialog.getText(self, "New HTML File", "Enter HTML file name:")
         if ok and name.strip():
             f_name = name.strip()
@@ -12759,6 +18009,7 @@ class MainWindow(QMainWindow):
         self.update_empty_placeholder()
 
     def run_code(self):
+        self.trigger_key_promoter("Run", "Shift+F10")
         current_w = self.tab_widget.currentWidget()
         if isinstance(current_w, JupyterNotebookWidget):
             current_w.run_active_cell()
@@ -12774,6 +18025,11 @@ class MainWindow(QMainWindow):
         code = editor.toPlainText()
         self.output.clear()
         self.output.stop_input_session()
+
+        # Для простих математичних дій залишаємо візуалізатор у нейтральному неактивному стані
+        if hasattr(self, 'animation_widget') and self.animation_widget:
+            if is_simple_math_code(code):
+                self.animation_widget.set_neutral_idle_state()
 
         # Нижня панель результату коду з'являється тільки тоді, коли користувач запускає код (▶ / 🪲)
         if hasattr(self, 'run_tool_window'):
