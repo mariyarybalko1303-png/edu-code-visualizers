@@ -47,7 +47,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtCore import (
     QTimer, QSize, QRect, QRectF, QPoint, QPointF, QDir, QUrl, pyqtSignal,
-    QThread, QRegularExpression, QStringListModel,
+    QThread, QRegularExpression, QStringListModel, QModelIndex,
     QPropertyAnimation, QParallelAnimationGroup, QSequentialAnimationGroup, QEasingCurve
 )
 
@@ -2073,6 +2073,528 @@ class MinimapArea(QWidget):
             idx += 1
 
 
+class IntentionAction:
+    """Модель однієї контекстної дії (intention / quick-fix) для лампочки в редакторі."""
+    def __init__(self, action_id, title, subtitle="", icon="💡", description="", preview_before="", preview_after="", payload=None):
+        self.action_id = action_id
+        self.title = title
+        self.subtitle = subtitle
+        self.icon = icon
+        self.description = description
+        self.preview_before = preview_before
+        self.preview_after = preview_after
+        self.payload = payload or {}
+
+
+class IntentionBulbButton(QToolButton):
+    """Компактна кнопка-лампочка з випадаючою стрілкою ▾ у стилі PyCharm."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(30, 20)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Show Context Actions (Alt+Enter)")
+        self._hovered = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        if self._hovered:
+            painter.setBrush(QBrush(QColor("#35383d")))
+            painter.setPen(QPen(QColor("#4e5157"), 1))
+        else:
+            painter.setBrush(QBrush(QColor(43, 45, 48, 225)))
+            painter.setPen(QPen(QColor(78, 81, 87, 180), 1))
+        painter.drawRoundedRect(rect, 4, 4)
+
+        # Малюємо векторну жовту лампочку ліворуч
+        bulb_cx = 10.0
+        bulb_cy = 8.0
+        glow_color = QColor("#ffd56b") if self._hovered else QColor("#f2c94c")
+        painter.setBrush(QBrush(glow_color))
+        painter.setPen(QPen(QColor("#d9a426"), 1.0))
+        painter.drawEllipse(QPointF(bulb_cx, bulb_cy), 4.2, 4.2)
+
+        # Цоколь лампочки
+        painter.setBrush(QBrush(QColor("#8c9099")))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(QRectF(bulb_cx - 2.3, bulb_cy + 4.0, 4.6, 2.8), 1, 1)
+        painter.drawRoundedRect(QRectF(bulb_cx - 1.6, bulb_cy + 7.2, 3.2, 1.4), 0.5, 0.5)
+
+        # Промінчики зверху/збоку при наведенні
+        if self._hovered:
+            painter.setPen(QPen(QColor("#ffd56b"), 1.0))
+            painter.drawLine(QPointF(bulb_cx, 1.5), QPointF(bulb_cx, 2.8))
+            painter.drawLine(QPointF(4.0, 4.0), QPointF(5.3, 5.1))
+            painter.drawLine(QPointF(16.0, 4.0), QPointF(14.7, 5.1))
+
+        # Маленька стрілка ▾ праворуч
+        arrow_x = 22.0
+        arrow_y = 9.0
+        tri = QPolygonF([
+            QPointF(arrow_x - 3.0, arrow_y - 1.5),
+            QPointF(arrow_x + 3.0, arrow_y - 1.5),
+            QPointF(arrow_x, arrow_y + 2.5),
+        ])
+        painter.setBrush(QBrush(QColor("#dfe1e5" if self._hovered else "#a0a6b2")))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(tri)
+        painter.end()
+
+
+class IntentionMenuPopup(QFrame):
+    """Випадаюче меню контекстних підказок Islands Dark із бічною карткою прев'ю (Ctrl+Q)."""
+    action_triggered = pyqtSignal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.actions_list = []
+        self.preview_visible = True
+
+        self.setStyleSheet("""
+            IntentionMenuPopup {
+                background-color: transparent;
+            }
+            QFrame#intentionMainBox {
+                background-color: #2b2d30;
+                border: 1px solid #43454a;
+                border-radius: 6px;
+            }
+            QFrame#intentionPreviewBox {
+                background-color: #1e1f22;
+                border: 1px solid #43454a;
+                border-radius: 6px;
+            }
+            QListWidget#intentionList {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: none;
+                outline: none;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+                padding: 4px;
+            }
+            QListWidget#intentionList::item {
+                padding: 6px 10px;
+                border-radius: 4px;
+                margin: 1px 2px;
+            }
+            QListWidget#intentionList::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+            QListWidget#intentionList::item:hover:!selected {
+                background-color: #35383d;
+            }
+        """)
+
+        root_layout = QHBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(6)
+
+        # Ліва панель: список дій + нижня підказка Ctrl+Q
+        self.main_box = QFrame()
+        self.main_box.setObjectName("intentionMainBox")
+        self.main_box.setMinimumWidth(295)
+        self.main_box.setMaximumWidth(340)
+        main_layout = QVBoxLayout(self.main_box)
+        main_layout.setContentsMargins(0, 4, 0, 0)
+        main_layout.setSpacing(0)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setObjectName("intentionList")
+        self.list_widget.setMouseTracking(True)
+        self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.currentRowChanged.connect(self._on_row_changed)
+        self.list_widget.itemEntered.connect(self._on_item_hovered)
+        self.list_widget.itemClicked.connect(self._on_item_clicked)
+        main_layout.addWidget(self.list_widget, 1)
+
+        footer = QFrame()
+        footer.setStyleSheet("background-color: #232529; border-top: 1px solid #393b40; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px;")
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(10, 5, 10, 5)
+        self.footer_lbl = QLabel("Press <b>Ctrl+Q</b> to toggle preview")
+        self.footer_lbl.setStyleSheet("color: #8c9099; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
+        fl.addWidget(self.footer_lbl)
+        fl.addStretch()
+        hint_enter = QLabel("Enter")
+        hint_enter.setStyleSheet("color: #6f737a; font-family: 'Segoe UI'; font-size: 8pt; background: transparent;")
+        fl.addWidget(hint_enter)
+        main_layout.addWidget(footer)
+
+        root_layout.addWidget(self.main_box)
+
+        # Права бічна картка: опис та попередній перегляд змін
+        self.preview_box = QFrame()
+        self.preview_box.setObjectName("intentionPreviewBox")
+        self.preview_box.setFixedWidth(360)
+        pv_layout = QVBoxLayout(self.preview_box)
+        pv_layout.setContentsMargins(12, 10, 12, 10)
+        pv_layout.setSpacing(8)
+
+        self.pv_title = QLabel("")
+        self.pv_title.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 10pt; font-weight: bold; background: transparent;")
+        self.pv_title.setWordWrap(True)
+        pv_layout.addWidget(self.pv_title)
+
+        self.pv_desc = QLabel("")
+        self.pv_desc.setStyleSheet("color: #a0a6b2; font-family: 'Segoe UI'; font-size: 9pt; background: transparent;")
+        self.pv_desc.setWordWrap(True)
+        pv_layout.addWidget(self.pv_desc)
+
+        self.pv_code_lbl = QLabel("Preview:")
+        self.pv_code_lbl.setStyleSheet("color: #8c9099; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: bold; background: transparent;")
+        pv_layout.addWidget(self.pv_code_lbl)
+
+        self.pv_code = QTextEdit()
+        self.pv_code.setReadOnly(True)
+        self.pv_code.setStyleSheet("""
+            QTextEdit {
+                background-color: #18191b;
+                color: #bcbec4;
+                border: 1px solid #2b2d30;
+                border-radius: 4px;
+                padding: 8px;
+                font-family: 'JetBrains Mono', 'Consolas', monospace;
+                font-size: 9pt;
+            }
+        """)
+        self.pv_code.setMaximumHeight(170)
+        pv_layout.addWidget(self.pv_code, 1)
+
+        root_layout.addWidget(self.preview_box)
+
+    def set_actions(self, actions):
+        self.actions_list = list(actions)
+        self.list_widget.clear()
+        for act in self.actions_list:
+            text = f"{act.icon}  {act.title}"
+            if act.subtitle:
+                text += f"   ({act.subtitle})"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, act)
+            self.list_widget.addItem(item)
+        if self.actions_list:
+            self.list_widget.setCurrentRow(0)
+            self._update_preview(self.actions_list[0])
+        h = min(310, max(120, len(self.actions_list) * 32 + 42))
+        self.main_box.setFixedHeight(h)
+        self.preview_box.setFixedHeight(max(h, 210))
+        self.preview_box.setVisible(self.preview_visible)
+        self.adjustSize()
+
+    def _on_item_hovered(self, item):
+        if item:
+            row = self.list_widget.row(item)
+            self.list_widget.setCurrentRow(row)
+
+    def _on_row_changed(self, row):
+        if 0 <= row < len(self.actions_list):
+            self._update_preview(self.actions_list[row])
+
+    def _on_item_clicked(self, item):
+        if item:
+            act = item.data(Qt.ItemDataRole.UserRole)
+            self.hide()
+            if act:
+                self.action_triggered.emit(act)
+
+    def _update_preview(self, act: IntentionAction):
+        self.pv_title.setText(f"{act.icon} {act.title}")
+        self.pv_desc.setText(act.description or "Apply context action to current code.")
+        before_html = html.escape(act.preview_before or "").replace("\n", "<br>").replace(" ", "&nbsp;")
+        after_html = html.escape(act.preview_after or "").replace("\n", "<br>").replace(" ", "&nbsp;")
+        parts = []
+        if before_html:
+            parts.append(f"<div style='color:#8c9099;'># Before</div><div style='color:#e06c75;'>{before_html}</div>")
+        if after_html:
+            parts.append(f"<div style='color:#8c9099; margin-top:6px;'># After</div><div style='color:#6aab73;'>{after_html}</div>")
+        self.pv_code.setHtml("".join(parts) if parts else "<i>No code diff preview</i>")
+
+    def toggle_preview(self):
+        self.preview_visible = not self.preview_visible
+        self.preview_box.setVisible(self.preview_visible)
+        self.adjustSize()
+
+    def keyPressEvent(self, event):
+        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and event.key() == Qt.Key.Key_Q:
+            self.toggle_preview()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            item = self.list_widget.currentItem()
+            if item:
+                self._on_item_clicked(item)
+                event.accept()
+                return
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            cur = self.list_widget.currentRow()
+            nxt = (cur + (1 if event.key() == Qt.Key.Key_Down else -1)) % max(1, len(self.actions_list))
+            self.list_widget.setCurrentRow(nxt)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class IntentionEngine:
+    """Динамічний генератор контекстних підказок для будь-якого рядка або виділення Python."""
+    @staticmethod
+    def _infer_types_from_ast(code: str) -> dict:
+        inferred = {}
+        try:
+            tree = ast.parse(code)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+                    if isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Name):
+                        if node.iter.func.id == "range":
+                            inferred[node.target.id] = "int"
+                        elif node.iter.func.id == "enumerate":
+                            inferred[node.target.id] = "tuple"
+                elif isinstance(node, ast.Assign):
+                    val = node.value
+                    t_name = IntentionEngine._expr_type(val)
+                    if t_name:
+                        for tgt in node.targets:
+                            if isinstance(tgt, ast.Name):
+                                inferred[tgt.id] = t_name
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    if isinstance(node.annotation, ast.Name):
+                        inferred[node.target.id] = node.annotation.id
+        except Exception:
+            pass
+        return inferred
+
+    @staticmethod
+    def _expr_type(node):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool):
+                return "bool"
+            if isinstance(node.value, int):
+                return "int"
+            if isinstance(node.value, float):
+                return "float"
+            if isinstance(node.value, str):
+                return "str"
+        if isinstance(node, ast.List):
+            return "list"
+        if isinstance(node, ast.Dict):
+            return "dict"
+        if isinstance(node, ast.Set):
+            return "set"
+        if isinstance(node, ast.Tuple):
+            return "tuple"
+        if isinstance(node, ast.JoinedStr):
+            return "str"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("int", "float", "str", "list", "dict", "set", "tuple", "bool", "len"):
+                return "int" if node.func.id == "len" else node.func.id
+            if node.func.id == "input":
+                return "str"
+        return None
+
+    @staticmethod
+    def generate_intentions(code: str, line_text: str, line_no: int, selected_text: str = "") -> list:
+        stripped = line_text.strip()
+        if not stripped or stripped.startswith("#"):
+            return []
+
+        indent = re.match(r"^\s*", line_text).group(0)
+        types_map = IntentionEngine._infer_types_from_ast(code)
+        actions = []
+
+        # 1. Рядкові літерали або input(...) -> Inject language or reference, Extract string
+        str_match = re.search(r'(?P<lit>(?:f|r|u)?(?:"[^"\n]*"|\'[^\'\n]*\'))', stripped)
+        if str_match:
+            lit = str_match.group("lit")
+            inner = lit.strip("fru\"'")
+            short_inner = (inner[:26] + "...") if len(inner) > 26 else inner
+            actions.append(IntentionAction(
+                action_id="inject_language",
+                title="Inject language or reference",
+                icon="💉",
+                description=f'Treat "{short_inner}" as code of the chosen language (SQL, JSON, HTML, RegExp) or reference.',
+                preview_before=line_text,
+                preview_after=f"{indent}# language=SQL\n{line_text}",
+                payload={"literal": lit, "inner": inner, "indent": indent}
+            ))
+            actions.append(IntentionAction(
+                action_id="extract_string",
+                title="Extract string to variable",
+                subtitle=f'"{short_inner}"',
+                icon="📌",
+                description="Extract the string literal into a local variable above this line.",
+                preview_before=line_text,
+                preview_after=f"{indent}text_value = {lit}\n{line_text.replace(lit, 'text_value', 1)}",
+                payload={"literal": lit, "indent": indent}
+            ))
+
+        # 2. Змінна, аргумент або вираз -> Insert type assertion + Add debug print
+        target_var = None
+        if selected_text.strip() and re.match(r"^[a-zA-Z_]\w*$", selected_text.strip()):
+            target_var = selected_text.strip()
+        else:
+            assign_m = re.match(r"^([a-zA-Z_]\w*)\s*(?::[^=]+)?=", stripped)
+            for_m = re.match(r"^for\s+([a-zA-Z_]\w*)\s+in\s+", stripped)
+            call_arg_m = re.search(r"\b(?:print|len|int|float|str|sum|range|sorted)\(\s*([a-zA-Z_]\w*)", stripped)
+            if assign_m:
+                target_var = assign_m.group(1)
+            elif for_m:
+                target_var = for_m.group(1)
+            elif call_arg_m:
+                target_var = call_arg_m.group(1)
+            else:
+                # Шукаємо будь-який ідентифікатор у рядку (окрім ключових слів)
+                kw_skip = {"if", "elif", "else", "for", "while", "def", "class", "return", "try", "except", "with", "import", "from", "as", "in", "and", "or", "not", "print", "True", "False", "None"}
+                for tok in re.findall(r"\b([a-zA-Z_]\w*)\b", stripped):
+                    if tok not in kw_skip:
+                        target_var = tok
+                        break
+
+        if target_var:
+            inferred_t = types_map.get(target_var, "object")
+            is_header = stripped.endswith(":")
+            assert_indent = f"{indent}    " if is_header else indent
+            assert_stmt = f"{assert_indent}assert isinstance({target_var}, {inferred_t})"
+            actions.append(IntentionAction(
+                action_id="insert_type_assertion",
+                title="Insert type assertion",
+                subtitle=f"{target_var}: {inferred_t}",
+                icon="💡",
+                description=f"Insert runtime type check for '{target_var}' using inferred type '{inferred_t}'.",
+                preview_before=line_text,
+                preview_after=(f"{line_text}\n{assert_stmt}" if is_header else f"{assert_stmt}\n{line_text}"),
+                payload={"var": target_var, "type_name": inferred_t, "indent": assert_indent, "after_header": is_header}
+            ))
+
+            dbg_indent = f"{indent}    " if is_header else indent
+            dbg_stmt = f'{dbg_indent}print(f"[DEBUG] {target_var}={{{target_var}!r}}")'
+            actions.append(IntentionAction(
+                action_id="add_debug_print",
+                title="Add debug print",
+                subtitle=target_var,
+                icon="🔍",
+                description=f"Insert a quick debug print statement for '{target_var}' without breaking indentation.",
+                preview_before=line_text,
+                preview_after=f"{line_text}\n{dbg_stmt}",
+                payload={"expr": target_var, "indent": dbg_indent}
+            ))
+
+        # 3. Функції (def) без type hints -> Add type hints
+        def_m = re.match(r"^def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)\s*:\s*$", stripped)
+        if def_m and "->" not in stripped:
+            fname, params_raw = def_m.group(1), def_m.group(2).strip()
+            new_params = []
+            for p in [x.strip() for x in params_raw.split(",") if x.strip()]:
+                if p in ("self", "cls") or ":" in p or p.startswith("*"):
+                    new_params.append(p)
+                else:
+                    new_params.append(f"{p}: Any")
+            after_def = f"{indent}def {fname}({', '.join(new_params)}) -> None:"
+            actions.append(IntentionAction(
+                action_id="add_type_hints",
+                title="Add type hints to function",
+                subtitle=fname,
+                icon="🏷️",
+                description="Annotate function parameters and return type.",
+                preview_before=line_text,
+                preview_after=after_def,
+                payload={"new_line": after_def}
+            ))
+
+        # 4. Виділений блок або рядок -> Extract to function
+        if selected_text.strip() and not stripped.startswith(("def ", "class ", "import ", "from ")):
+            actions.append(IntentionAction(
+                action_id="extract_function",
+                title="Extract to function",
+                icon="⚙️",
+                description="Extract the selected code fragment into a reusable helper function.",
+                preview_before=selected_text.strip(),
+                preview_after=f"{indent}def extracted_action():\n{indent}    {selected_text.strip()}\n\n{indent}extracted_action()",
+                payload={"indent": indent}
+            ))
+
+        # 5. Обгортання у try / except (для будь-якого виконуваного рядка або виділення)
+        if not stripped.startswith(("except", "finally", "else:", "elif ")):
+            block_src = selected_text if selected_text.strip() else line_text
+            indented_lines = "\n".join(
+                (f"{indent}    {ln.lstrip()}" if ln.strip() else "")
+                for ln in block_src.splitlines()
+            )
+            after_try = f"{indent}try:\n{indented_lines}\n{indent}except Exception as e:\n{indent}    print(f\"Error: {{e}}\")"
+            actions.append(IntentionAction(
+                action_id="wrap_try_except",
+                title="Surround with try / except",
+                icon="🛡️",
+                description="Wrap current line or selected block with try / except Exception handling.",
+                preview_before=block_src,
+                preview_after=after_try,
+                payload={"indent": indent}
+            ))
+
+        # 6. Універсальні дії для будь-якого коду: Add to agent context + Reformat/Inspect line
+        actions.append(IntentionAction(
+            action_id="add_to_agent_context",
+            title="Add to agent context",
+            icon="✨",
+            description="Pin current file and line/selection to Air (AI Assistant) session context.",
+            preview_before=line_text,
+            preview_after=f"# [Air Context] Line {line_no}: {stripped}",
+            payload={"line_no": line_no, "snippet": selected_text.strip() or stripped}
+        ))
+
+        reformatted = IntentionEngine._reformat_single_line(line_text)
+        if reformatted != line_text:
+            actions.append(IntentionAction(
+                action_id="reformat_line",
+                title="Reformat line (PEP 8)",
+                icon="🧹",
+                description="Clean up trailing spaces and operator spacing on the current line.",
+                preview_before=line_text,
+                preview_after=reformatted,
+                payload={"new_line": reformatted}
+            ))
+        else:
+            actions.append(IntentionAction(
+                action_id="inspect_line",
+                title="Inspect line",
+                icon="🔎",
+                description="Check current line syntax, length (PEP 8), and potential issues.",
+                preview_before=line_text,
+                preview_after=f"# Line {line_no}: {len(line_text)} chars — syntax check",
+                payload={"line_no": line_no}
+            ))
+
+        return actions
+
+    @staticmethod
+    def _reformat_single_line(line_text: str) -> str:
+        indent = re.match(r"^\s*", line_text).group(0)
+        body = line_text.strip()
+        body = re.sub(r"\s*,\s*", ", ", body)
+        body = re.sub(r"\s{2,}", " ", body)
+        return f"{indent}{body}"
+
+
 class CodeEditor(QPlainTextEdit):
     breakpointToggled = pyqtSignal(int)
 
@@ -2133,6 +2655,16 @@ class CodeEditor(QPlainTextEdit):
         self.completer = None
         self.setup_completer()
         self.setMouseTracking(True)
+
+        # Інтерактивна лампочка намірів (Intention / Quick-Fix Bulb)
+        self.intention_bulb = IntentionBulbButton(self)
+        self.intention_bulb.hide()
+        self.intention_bulb.clicked.connect(self.show_intention_menu)
+        self.intention_popup = IntentionMenuPopup(self)
+        self.intention_popup.action_triggered.connect(self.apply_intention_action)
+        self.cursorPositionChanged.connect(self.update_intention_bulb_position)
+        self.verticalScrollBar().valueChanged.connect(lambda _v: self.update_intention_bulb_position())
+        self.textChanged.connect(self.update_intention_bulb_position)
 
     def apply_editor_typography(self):
         """Задає комфортний міжрядковий інтервал (135% ProportionalHeight) та відступи документа."""
@@ -2500,6 +3032,12 @@ class CodeEditor(QPlainTextEdit):
         cursor.endEditBlock()
 
     def keyPressEvent(self, event):
+        # 0. Гаряча клавіша виклику лампочки намірів (Alt+Enter)
+        if (event.modifiers() & Qt.KeyboardModifier.AltModifier) and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.show_intention_menu()
+            event.accept()
+            return
+
         # 1. Швидкі клавіші IDE
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             if event.key() == Qt.Key.Key_Slash:
@@ -2887,6 +3425,8 @@ class CodeEditor(QPlainTextEdit):
         self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.lineNumberAreaWidth(), cr.height()))
         if hasattr(self, 'minimap_area') and hasattr(self, 'minimap_visible') and self.minimap_visible:
             self.minimap_area.setGeometry(QRect(cr.right() - 54, cr.top(), 54, cr.height()))
+        if hasattr(self, 'intention_bulb'):
+            self.update_intention_bulb_position()
 
     def mousePressEvent(self, event):
         if hasattr(self, 'completer_popup') and self.completer_popup and self.completer_popup.isVisible():
@@ -2897,6 +3437,216 @@ class CodeEditor(QPlainTextEdit):
         if event.pos().x() < self.lineNumberAreaWidth():
             self.handle_line_number_click(event.pos().y())
         super().mousePressEvent(event)
+
+    def update_intention_bulb_position(self):
+        if not hasattr(self, 'intention_bulb') or self.isReadOnly():
+            return
+        cursor = self.textCursor()
+        block = cursor.block()
+        line_text = block.text()
+        if not line_text.strip() or line_text.strip().startswith("#"):
+            self.intention_bulb.hide()
+            return
+
+        cr = self.cursorRect(cursor)
+        vp = self.viewport()
+        y = vp.y() + cr.top() + max(0, (cr.height() - self.intention_bulb.height()) // 2)
+        if y < vp.y() or y + self.intention_bulb.height() > vp.y() + vp.height():
+            self.intention_bulb.hide()
+            return
+
+        leading_spaces = len(line_text) - len(line_text.lstrip(" "))
+        indent_px = self.fontMetrics().horizontalAdvance(" ") * leading_spaces
+        gutter_w = self.lineNumberAreaWidth()
+        if indent_px >= 36:
+            x = gutter_w + 4
+        else:
+            x = max(2, gutter_w - self.intention_bulb.width() - 2)
+
+        self.intention_bulb.move(x, y)
+        self.intention_bulb.show()
+        self.intention_bulb.raise_()
+
+    def show_intention_menu(self):
+        cursor = self.textCursor()
+        line_text = cursor.block().text()
+        line_no = cursor.blockNumber() + 1
+        selected_text = cursor.selectedText().replace("\u2029", "\n")
+        actions = IntentionEngine.generate_intentions(self.toPlainText(), line_text, line_no, selected_text)
+        if not actions:
+            return
+        self.intention_popup.set_actions(actions)
+        if self.intention_bulb.isVisible():
+            pos = self.intention_bulb.mapToGlobal(QPoint(0, self.intention_bulb.height() + 2))
+        else:
+            cr = self.cursorRect(cursor)
+            pos = self.viewport().mapToGlobal(cr.bottomLeft()) + QPoint(0, 4)
+        self.intention_popup.move(pos)
+        self.intention_popup.show()
+        self.intention_popup.setFocus()
+
+    def apply_intention_action(self, act):
+        if not act:
+            return
+        aid = act.action_id
+        payload = act.payload or {}
+        cursor = self.textCursor()
+        block = cursor.block()
+        line_text = block.text()
+        line_no = block.blockNumber() + 1
+        indent = re.match(r"^\s*", line_text).group(0)
+
+        if aid == "add_to_agent_context":
+            snippet = payload.get("snippet", line_text.strip())
+            fpath = "untitled.py"
+            if self.main_window and hasattr(self.main_window, "file_paths"):
+                fpath = self.main_window.file_paths.get(self) or "untitled.py"
+            if self.main_window is not None:
+                if not hasattr(self.main_window, "agent_context"):
+                    self.main_window.agent_context = []
+                self.main_window.agent_context.append({
+                    "file": os.path.basename(fpath),
+                    "path": fpath,
+                    "line": line_no,
+                    "snippet": snippet,
+                })
+                total = len(self.main_window.agent_context)
+                if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                    self.main_window.status_bar.showMessage(
+                        f"✨ Added {os.path.basename(fpath)}:{line_no} to Air agent context ({total} items)", 3500
+                    )
+            return
+
+        if aid == "inspect_line":
+            msg_parts = []
+            if len(line_text) > 100:
+                msg_parts.append(f"Line length {len(line_text)} > 100 chars (PEP 8)")
+            try:
+                ast.parse(self.toPlainText())
+                msg_parts.append("Syntax OK")
+            except SyntaxError as se:
+                msg_parts.append(f"SyntaxError at line {se.lineno}: {se.msg}")
+            if self.main_window and hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                self.main_window.status_bar.showMessage("🔎 Inspect line: " + " | ".join(msg_parts), 3500)
+            return
+
+        if aid == "inject_language":
+            langs = ["SQL", "JSON", "HTML", "RegExp", "URL / File Reference", "YAML"]
+            lang, ok = QInputDialog.getItem(self, "Inject Language or Reference", "Select language / reference:", langs, 0, False)
+            if not ok or not lang:
+                return
+            tag = lang.split()[0]
+            cursor.beginEditBlock()
+            cursor.setPosition(block.position())
+            cursor.insertText(f"{indent}# language={tag}\n")
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid == "insert_type_assertion":
+            var_name = payload.get("var", "obj")
+            type_name = payload.get("type_name", "object")
+            ins_indent = payload.get("indent", indent)
+            stmt = f"{ins_indent}assert isinstance({var_name}, {type_name})"
+            cursor.beginEditBlock()
+            if payload.get("after_header"):
+                cursor.setPosition(block.position() + len(line_text))
+                cursor.insertText(f"\n{stmt}")
+            else:
+                cursor.setPosition(block.position())
+                cursor.insertText(f"{stmt}\n")
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid == "add_debug_print":
+            expr = payload.get("expr", "value")
+            dbg_indent = payload.get("indent", indent)
+            stmt = f'{dbg_indent}print(f"[DEBUG] {expr}={{{expr}!r}}")'
+            cursor.beginEditBlock()
+            cursor.setPosition(block.position() + len(line_text))
+            cursor.insertText(f"\n{stmt}")
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid == "extract_string":
+            lit = payload.get("literal", '""')
+            var_name, ok = QInputDialog.getText(self, "Extract String", "Variable name:", text="text_value")
+            if not ok or not var_name.strip():
+                return
+            v = var_name.strip()
+            new_line = line_text.replace(lit, v, 1)
+            cursor.beginEditBlock()
+            cursor.setPosition(block.position())
+            cursor.setPosition(block.position() + len(line_text), QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(f"{indent}{v} = {lit}\n{new_line}")
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid in ("add_type_hints", "reformat_line"):
+            new_line = payload.get("new_line", line_text)
+            cursor.beginEditBlock()
+            cursor.setPosition(block.position())
+            cursor.setPosition(block.position() + len(line_text), QTextCursor.MoveMode.KeepAnchor)
+            cursor.insertText(new_line)
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid == "extract_function":
+            if not cursor.hasSelection():
+                return
+            sel = cursor.selectedText().replace("\u2029", "\n")
+            fname, ok = QInputDialog.getText(self, "Extract Function", "Function name:", text="extracted_action")
+            if not ok or not fname.strip():
+                return
+            fn = fname.strip()
+            body_lines = "\n".join((f"{indent}    {ln.lstrip()}" if ln.strip() else "") for ln in sel.splitlines())
+            func_def = f"{indent}def {fn}():\n{body_lines}\n\n{indent}{fn}()"
+            cursor.beginEditBlock()
+            cursor.insertText(func_def)
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+
+        if aid == "wrap_try_except":
+            cursor.beginEditBlock()
+            if cursor.hasSelection():
+                start_pos = cursor.selectionStart()
+                end_pos = cursor.selectionEnd()
+                doc = self.document()
+                b_start = doc.findBlock(start_pos)
+                b_end = doc.findBlock(end_pos)
+                if end_pos == b_end.position() and b_end.blockNumber() > b_start.blockNumber():
+                    b_end = b_end.previous()
+                base_indent = re.match(r"^\s*", b_start.text()).group(0)
+                sel_start = b_start.position()
+                sel_end = b_end.position() + len(b_end.text())
+                cursor.setPosition(sel_start)
+                cursor.setPosition(sel_end, QTextCursor.MoveMode.KeepAnchor)
+                raw_block = cursor.selectedText().replace("\u2029", "\n")
+                wrapped_lines = "\n".join(
+                    (f"{base_indent}    {ln[len(base_indent):]}" if ln.startswith(base_indent) else f"{base_indent}    {ln.lstrip()}")
+                    if ln.strip() else ""
+                    for ln in raw_block.splitlines()
+                )
+                replacement = f"{base_indent}try:\n{wrapped_lines}\n{base_indent}except Exception as e:\n{base_indent}    print(f\"Error: {{e}}\")"
+                cursor.insertText(replacement)
+            else:
+                cursor.setPosition(block.position())
+                cursor.setPosition(block.position() + len(line_text), QTextCursor.MoveMode.KeepAnchor)
+                replacement = (
+                    f"{indent}try:\n"
+                    f"{indent}    {line_text.lstrip()}\n"
+                    f"{indent}except Exception as e:\n"
+                    f"{indent}    print(f\"Error: {{e}}\")"
+                )
+                cursor.insertText(replacement)
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
 
     def _format_signature_tooltip(self, func_name: str, arg_index: int, code: str, row: int, col: int) -> str:
         """Форматує інтерактивну довідку сигнатури з виділенням поточного аргументу (як у PyCharm)."""
@@ -15226,6 +15976,280 @@ class TipOfTheDayDialog(QDialog):
         self.lbl.setText(self.TIPS[self._idx])
 
 
+class NewPythonFilePopup(QDialog):
+    """Компактне модальне попап-вікно 'New Python File' у стилі PyCharm Islands Dark."""
+
+    def __init__(self, parent=None, default_kind="python_file"):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.setFixedWidth(340)
+        self.selected_name = ""
+        self.selected_kind = default_kind
+
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #2b2d30;
+                border: 1px solid #4e5157;
+                border-radius: 8px;
+            }
+            QLabel#popupHeader {
+                color: #dfe1e5;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+                font-weight: bold;
+                padding: 8px 12px 6px 12px;
+                background-color: #2b2d30;
+                border-bottom: 1px solid #393b40;
+            }
+            QLineEdit#popupNameInput {
+                background-color: #1e1f22;
+                color: #ffffff;
+                border: none;
+                border-bottom: 1px solid #3574f0;
+                padding: 8px 12px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 10pt;
+            }
+            QListWidget#popupKindList {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: none;
+                outline: none;
+                padding: 4px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+            }
+            QListWidget#popupKindList::item {
+                padding: 6px 10px;
+                border-radius: 4px;
+            }
+            QListWidget#popupKindList::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+            QListWidget#popupKindList::item:hover:!selected {
+                background-color: #35383d;
+            }
+            QLabel#popupHint {
+                color: #7a7e85;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 8pt;
+                padding: 4px 12px 6px 12px;
+                border-top: 1px solid #393b40;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+
+        hdr = QLabel("New Python File")
+        hdr.setObjectName("popupHeader")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hdr)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setObjectName("popupNameInput")
+        self.name_edit.setPlaceholderText("Name")
+        self.name_edit.installEventFilter(self)
+        self.name_edit.returnPressed.connect(self._confirm)
+        layout.addWidget(self.name_edit)
+
+        self.kind_list = QListWidget()
+        self.kind_list.setObjectName("popupKindList")
+        self.kind_list.setFixedHeight(108)
+        items = [
+            ("🐍  Python file", "python_file"),
+            ("🧪  Python unit test", "python_unit_test"),
+            ("📄  Python stub", "python_stub"),
+        ]
+        target_row = 0
+        for idx, (label, kind_key) in enumerate(items):
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, kind_key)
+            self.kind_list.addItem(it)
+            if kind_key == default_kind:
+                target_row = idx
+        self.kind_list.setCurrentRow(target_row)
+        self.kind_list.itemDoubleClicked.connect(lambda _item: self._confirm())
+        self.kind_list.itemActivated.connect(lambda _item: self._confirm())
+        layout.addWidget(self.kind_list)
+
+        hint = QLabel("Enter — create   •   ↑↓ — type   •   Esc — cancel")
+        hint.setObjectName("popupHint")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hint)
+
+        self.name_edit.setFocus()
+
+    def eventFilter(self, obj, event):
+        if obj is self.name_edit and event.type() == event.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                cur = self.kind_list.currentRow()
+                cnt = self.kind_list.count()
+                if cnt > 0:
+                    nxt = (cur + 1) % cnt if key == Qt.Key.Key_Down else (cur - 1) % cnt
+                    self.kind_list.setCurrentRow(nxt)
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.reject()
+                return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._confirm()
+            return
+        super().keyPressEvent(event)
+
+    def _confirm(self):
+        name = self.name_edit.text().strip()
+        if not name:
+            self.name_edit.setFocus()
+            return
+        cur_item = self.kind_list.currentItem()
+        self.selected_name = name
+        self.selected_kind = cur_item.data(Qt.ItemDataRole.UserRole) if cur_item else "python_file"
+        self.accept()
+
+
+class NewResourcePopup(QDialog):
+    """Компактний попап для створення файлів, папок, пакетів та конфігів у стилі PyCharm."""
+
+    def __init__(self, title: str, placeholder: str = "Name", default_text: str = "", variants=None, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.setFixedWidth(340)
+        self.selected_name = ""
+        self.selected_variant = None
+
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #2b2d30;
+                border: 1px solid #4e5157;
+                border-radius: 8px;
+            }
+            QLabel#resHeader {
+                color: #dfe1e5;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+                font-weight: bold;
+                padding: 8px 12px 6px 12px;
+                border-bottom: 1px solid #393b40;
+            }
+            QLineEdit#resNameInput {
+                background-color: #1e1f22;
+                color: #ffffff;
+                border: none;
+                border-bottom: 1px solid #3574f0;
+                padding: 8px 12px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 10pt;
+            }
+            QListWidget#resVarList {
+                background-color: #2b2d30;
+                color: #dfe1e5;
+                border: none;
+                outline: none;
+                padding: 4px;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 9.5pt;
+            }
+            QListWidget#resVarList::item {
+                padding: 6px 10px;
+                border-radius: 4px;
+            }
+            QListWidget#resVarList::item:selected {
+                background-color: #2e436e;
+                color: #ffffff;
+            }
+            QLabel#resHint {
+                color: #7a7e85;
+                font-family: 'Segoe UI', Arial, sans-serif;
+                font-size: 8pt;
+                padding: 4px 12px 6px 12px;
+                border-top: 1px solid #393b40;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+
+        hdr = QLabel(title)
+        hdr.setObjectName("resHeader")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hdr)
+
+        self.name_edit = QLineEdit()
+        self.name_edit.setObjectName("resNameInput")
+        self.name_edit.setPlaceholderText(placeholder)
+        if default_text:
+            self.name_edit.setText(default_text)
+            self.name_edit.selectAll()
+        self.name_edit.installEventFilter(self)
+        self.name_edit.returnPressed.connect(self._confirm)
+        layout.addWidget(self.name_edit)
+
+        self.var_list = None
+        if variants:
+            self.var_list = QListWidget()
+            self.var_list.setObjectName("resVarList")
+            self.var_list.setFixedHeight(min(140, 34 * len(variants) + 8))
+            for label, key in variants:
+                it = QListWidgetItem(label)
+                it.setData(Qt.ItemDataRole.UserRole, key)
+                self.var_list.addItem(it)
+            self.var_list.setCurrentRow(0)
+            self.var_list.itemDoubleClicked.connect(lambda _it: self._confirm())
+            layout.addWidget(self.var_list)
+
+        hint = QLabel("Enter — create   •   Esc — cancel")
+        hint.setObjectName("resHint")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hint)
+
+        self.name_edit.setFocus()
+
+    def eventFilter(self, obj, event):
+        if obj is self.name_edit and event.type() == event.Type.KeyPress:
+            key = event.key()
+            if self.var_list is not None and key in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+                cur = self.var_list.currentRow()
+                cnt = self.var_list.count()
+                if cnt > 0:
+                    nxt = (cur + 1) % cnt if key == Qt.Key.Key_Down else (cur - 1) % cnt
+                    self.var_list.setCurrentRow(nxt)
+                return True
+            if key == Qt.Key.Key_Escape:
+                self.reject()
+                return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._confirm()
+            return
+        super().keyPressEvent(event)
+
+    def _confirm(self):
+        name = self.name_edit.text().strip()
+        if not name:
+            self.name_edit.setFocus()
+            return
+        self.selected_name = name
+        if self.var_list is not None and self.var_list.currentItem():
+            self.selected_variant = self.var_list.currentItem().data(Qt.ItemDataRole.UserRole)
+        self.accept()
+
+
 class MainWindow(QMainWindow):
 
     def _get_current_git_branch_fast(self):
@@ -15626,47 +16650,14 @@ class MainWindow(QMainWindow):
         self.tree_new_unit_test(target_dir)
 
     def tree_new_unit_test(self, target_dir):
-        name, ok = QInputDialog.getText(self, "New Python Unit Test", "Enter test file name:")
-        if ok and name.strip():
-            f_name = name.strip()
-            if not f_name.endswith(".py"):
-                f_name += ".py"
-            file_path = os.path.join(target_dir, f_name)
-            try:
-                content = (
-                    "import unittest\n\n\n"
-                    "class MyTestCase(unittest.TestCase):\n"
-                    "    def test_something(self):\n"
-                    "        self.assertEqual(True, True)\n\n\n"
-                    "if __name__ == '__main__':\n"
-                    "    unittest.main()\n"
-                )
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                self.new_tab(content, file_path)
-                self.refresh_py_files_dropdown()
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+        self.tree_new_python_file(target_dir, "python_unit_test")
 
     def create_new_python_stub(self):
         target_dir = self.project_path or os.getcwd()
         self.tree_new_python_stub(target_dir)
 
     def tree_new_python_stub(self, target_dir):
-        name, ok = QInputDialog.getText(self, "New Python Stub", "Enter stub file name (.pyi):")
-        if ok and name.strip():
-            f_name = name.strip()
-            if not f_name.endswith(".pyi"):
-                f_name += ".pyi"
-            file_path = os.path.join(target_dir, f_name)
-            try:
-                content = "# Python stub file\nfrom typing import Any\n\ndef sample_func(arg: Any) -> None: ...\n"
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                self.new_tab(content, file_path)
-                self.refresh_py_files_dropdown()
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+        self.tree_new_python_file(target_dir, "python_stub")
 
     def open_project_folder_with_mode(self, folder_path):
         """Відкриття проєкту з вибором This Window / New Window / Attach."""
@@ -20014,15 +21005,25 @@ class MainWindow(QMainWindow):
 
         # 1. New >
         new_menu = menu.addMenu("New")
-        new_menu.addAction("Python File", lambda: self.tree_new_file(target_dir, is_py=True))
-        new_menu.addAction("Python unit test", lambda: self.tree_new_unit_test(target_dir))
-        new_menu.addAction("Python stub", lambda: self.tree_new_python_stub(target_dir))
-        new_menu.addAction("File", lambda: self.tree_new_file(target_dir, is_py=False))
-        new_menu.addAction("Directory", lambda: self.tree_new_dir(target_dir))
-        new_menu.addAction("Python Package", lambda: self.tree_new_package(target_dir))
-        if self.is_plugin_enabled("html_tools"):
-            new_menu.addAction("HTML File", lambda: self.tree_new_html(target_dir))
-        new_menu.addAction("Scratch File", self.create_scratch_file)
+        new_menu.addAction("🐍 Python File", lambda _c=False, td=target_dir: self.tree_new_python_file(td, "python_file"))
+        new_menu.addAction("📓 Jupyter Notebook", lambda _c=False, td=target_dir: self.tree_new_resource(td, "jupyter"))
+        new_menu.addAction("📄 File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "file"))
+        new_menu.addAction("📝 Scratch File", self.create_scratch_file)
+        new_menu.addAction("📁 Directory", lambda _c=False, td=target_dir: self.tree_new_resource(td, "directory"))
+        new_menu.addAction("📦 Python Package", lambda _c=False, td=target_dir: self.tree_new_resource(td, "package"))
+        new_menu.addSeparator()
+        new_menu.addAction("JS JavaScript File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "js"))
+        new_menu.addAction("TS TypeScript File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "ts"))
+        new_menu.addAction("🌐 HTML File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "html"))
+        new_menu.addAction("🎨 Stylesheet", lambda _c=False, td=target_dir: self.tree_new_resource(td, "stylesheet"))
+        new_menu.addSeparator()
+        new_menu.addAction("🐳 Dockerfile", lambda _c=False, td=target_dir: self.tree_new_resource(td, "dockerfile"))
+        new_menu.addAction("🐳 Docker Compose File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "docker_compose"))
+        new_menu.addAction("📡 HTTP Request", lambda _c=False, td=target_dir: self.tree_new_resource(td, "http"))
+        new_menu.addAction("📐 OpenAPI Specification", lambda _c=False, td=target_dir: self.tree_new_resource(td, "openapi"))
+        new_menu.addAction("⚙ EditorConfig File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "editorconfig"))
+        new_menu.addAction("🗂 Resource Bundle", lambda _c=False, td=target_dir: self.tree_new_resource(td, "resource_bundle"))
+        new_menu.addAction("📘 Markdown File", lambda _c=False, td=target_dir: self.tree_new_resource(td, "markdown"))
 
         menu.addSeparator()
 
@@ -20101,6 +21102,11 @@ class MainWindow(QMainWindow):
         act_opt.setShortcut(QKeySequence("Ctrl+Alt+O"))
         act_opt.triggered.connect(lambda: self.optimize_imports_tree_file(index))
 
+        act_del = menu.addAction("Delete...")
+        act_del.setShortcut(QKeySequence("Del"))
+        act_del.setEnabled(index.isValid() and os.path.abspath(path) != os.path.abspath(self.project_path or ""))
+        act_del.triggered.connect(lambda: self.delete_tree_item(index))
+
         menu.addSeparator()
 
         # 8. Open In >
@@ -20135,64 +21141,248 @@ class MainWindow(QMainWindow):
 
         menu.exec(self.tree_view.viewport().mapToGlobal(point))
 
-    def tree_new_file(self, target_dir, is_py=True):
-        ext_hint = ".py" if is_py else ""
-        name, ok = QInputDialog.getText(self, "New File", f"Enter file name ({ext_hint}):")
-        if ok and name.strip():
-            f_name = name.strip()
-            if is_py and not f_name.endswith(".py"):
-                f_name += ".py"
-            file_path = os.path.join(target_dir, f_name)
-            try:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write("")
-                self.new_tab("", file_path)
-                self.refresh_py_files_dropdown()
-                if self.project_path:
-                    self.populate_project_tree(self.project_path)
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+    def _center_popup(self, popup: QDialog):
+        try:
+            geo = self.geometry()
+            popup.adjustSize()
+            x = geo.x() + (geo.width() - popup.width()) // 2
+            y = geo.y() + max(60, (geo.height() - popup.height()) // 3)
+            popup.move(x, y)
+        except Exception:
+            pass
 
-    def tree_new_dir(self, target_dir):
-        name, ok = QInputDialog.getText(self, "New Directory", "Enter directory name:")
-        if ok and name.strip():
-            dir_path = os.path.join(target_dir, name.strip())
-            try:
-                os.makedirs(dir_path, exist_ok=True)
-                if self.project_path:
-                    self.populate_project_tree(self.project_path)
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+    def _refresh_tree_and_select(self, target_path: str):
+        self.refresh_py_files_dropdown()
+        if not self.project_path or not os.path.exists(self.project_path):
+            return
+        self.populate_project_tree(self.project_path)
+        norm_target = os.path.abspath(target_path)
 
-    def tree_new_package(self, target_dir):
-        name, ok = QInputDialog.getText(self, "New Python Package", "Enter package name:")
-        if ok and name.strip():
-            pkg_path = os.path.join(target_dir, name.strip())
-            try:
-                os.makedirs(pkg_path, exist_ok=True)
-                with open(os.path.join(pkg_path, "__init__.py"), "w", encoding="utf-8") as f:
-                    f.write("# Package initialization\n")
-            except Exception as e:
-                QMessageBox.critical(self, "Error", str(e))
+        def _find_index(parent_idx=QModelIndex()):
+            rows = self.fs_model.rowCount(parent_idx)
+            for r in range(rows):
+                idx = self.fs_model.index(r, 0, parent_idx)
+                p = idx.data(Qt.ItemDataRole.UserRole)
+                if p and os.path.abspath(p) == norm_target:
+                    return idx
+                if self.fs_model.hasChildren(idx):
+                    found = _find_index(idx)
+                    if found.isValid():
+                        return found
+            return QModelIndex()
 
-    def tree_new_html(self, target_dir):
-        if not self.is_plugin_enabled("html_tools"):
+        found_idx = _find_index()
+        if found_idx.isValid():
+            cur = found_idx.parent()
+            while cur.isValid():
+                self.tree_view.expand(cur)
+                cur = cur.parent()
+            if os.path.isdir(norm_target):
+                self.tree_view.expand(found_idx)
+            self.tree_view.setCurrentIndex(found_idx)
+            self.tree_view.scrollTo(found_idx)
+
+    def _create_disk_file_and_open(self, file_path: str, content: str = "", open_as_notebook: bool = False):
+        if os.path.exists(file_path):
+            QMessageBox.warning(
+                self,
+                "Cannot Create File",
+                f"Файл або папка вже існує:\n{file_path}"
+            )
+            return False
+        try:
+            parent_dir = os.path.dirname(file_path)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(content)
+            if open_as_notebook:
+                self.open_notebook_tab(file_path, content)
+            else:
+                self.new_tab(content, file_path)
+            self._refresh_tree_and_select(file_path)
+            self.status_bar.showMessage(f"Створено: {os.path.basename(file_path)}", 2500)
+            return True
+        except PermissionError:
+            QMessageBox.critical(self, "Permission Error", f"Немає прав доступу для створення:\n{file_path}")
+        except OSError as e:
+            QMessageBox.critical(self, "File System Error", f"Не вдалося створити файл:\n{e}")
+        return False
+
+    def tree_new_python_file(self, target_dir: str, default_kind: str = "python_file"):
+        if not target_dir or not os.path.isdir(target_dir):
+            target_dir = self.project_path or os.getcwd()
+        popup = NewPythonFilePopup(parent=self, default_kind=default_kind)
+        self._center_popup(popup)
+        if popup.exec() != QDialog.DialogCode.Accepted:
+            return
+        raw_name = popup.selected_name.strip()
+        if not raw_name:
+            return
+        kind = popup.selected_kind
+
+        if kind == "python_stub":
+            if not raw_name.endswith(".pyi"):
+                raw_name += ".pyi"
+            content = "# Python stub file\nfrom typing import Any\n\ndef sample_func(arg: Any) -> None: ...\n"
+        elif kind == "python_unit_test":
+            if not raw_name.endswith(".py"):
+                raw_name += ".py"
+            content = (
+                "import unittest\n\n\n"
+                "class MyTestCase(unittest.TestCase):\n"
+                "    def test_something(self):\n"
+                "        self.assertEqual(True, True)  # add assertion here\n\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            )
+        else:
+            if not raw_name.endswith(".py"):
+                raw_name += ".py"
+            content = ""
+
+        self._create_disk_file_and_open(os.path.join(target_dir, raw_name), content)
+
+    def tree_new_resource(self, target_dir: str, kind: str):
+        if not target_dir or not os.path.isdir(target_dir):
+            target_dir = self.project_path or os.getcwd()
+
+        if kind == "scratch":
+            self.create_scratch_file()
+            return
+
+        if kind == "html" and not self.is_plugin_enabled("html_tools"):
             QMessageBox.warning(self, "HTML Tools", "Плагін HTML Tools вимкнено. Увімкніть його в Plugins для створення HTML файлів.")
             return
-        name, ok = QInputDialog.getText(self, "New HTML File", "Enter HTML file name:")
-        if ok and name.strip():
-            f_name = name.strip()
-            if not f_name.endswith(".html"):
-                f_name += ".html"
-            file_path = os.path.join(target_dir, f_name)
+
+        specs = {
+            "jupyter": ("New Jupyter Notebook", "notebook", "", None),
+            "file": ("New File", "filename.ext", "", None),
+            "directory": ("New Directory", "directory_name", "", None),
+            "package": ("New Python Package", "package_name", "", None),
+            "js": ("New JavaScript File", "script.js", "", None),
+            "ts": ("New TypeScript File", "module.ts", "", None),
+            "html": ("New HTML File", "index.html", "", [("HTML 5 File", ".html")]),
+            "stylesheet": ("New Stylesheet", "styles", "", [("CSS", ".css"), ("SCSS", ".scss"), ("Less", ".less")]),
+            "dockerfile": ("New Dockerfile", "Dockerfile", "Dockerfile", None),
+            "docker_compose": ("New Docker Compose File", "docker-compose.yml", "docker-compose.yml", None),
+            "http": ("New HTTP Request", "requests.http", "", None),
+            "openapi": ("New OpenAPI Specification", "openapi", "openapi", [("YAML (.yaml)", ".yaml"), ("JSON (.json)", ".json")]),
+            "editorconfig": ("New EditorConfig File", ".editorconfig", ".editorconfig", None),
+            "resource_bundle": ("New Resource Bundle", "messages.properties", "", None),
+            "markdown": ("New Markdown File", "README.md", "", None),
+        }
+        title, placeholder, default_text, variants = specs.get(kind, ("New File", "Name", "", None))
+        popup = NewResourcePopup(title, placeholder=placeholder, default_text=default_text, variants=variants, parent=self)
+        self._center_popup(popup)
+        if popup.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        raw_name = popup.selected_name.strip()
+        if not raw_name:
+            return
+
+        if kind == "directory":
+            dir_path = os.path.join(target_dir, raw_name)
+            if os.path.exists(dir_path):
+                QMessageBox.warning(self, "Cannot Create Directory", f"Папка або файл вже існує:\n{dir_path}")
+                return
             try:
-                content = "<!DOCTYPE html>\n<html>\n<head>\n    <title>Page</title>\n</head>\n<body>\n    <h1>Hello</h1>\n</body>\n</html>\n"
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(content)
-                self.new_tab(content, file_path)
-                self.refresh_py_files_dropdown()
-            except Exception as e:
+                os.makedirs(dir_path, exist_ok=False)
+                self._refresh_tree_and_select(dir_path)
+                self.status_bar.showMessage(f"Створено папку: {raw_name}", 2500)
+            except PermissionError:
+                QMessageBox.critical(self, "Permission Error", f"Немає прав доступу для створення:\n{dir_path}")
+            except OSError as e:
                 QMessageBox.critical(self, "Error", str(e))
+            return
+
+        if kind == "package":
+            pkg_path = os.path.join(target_dir, raw_name)
+            init_path = os.path.join(pkg_path, "__init__.py")
+            if os.path.exists(pkg_path):
+                QMessageBox.warning(self, "Cannot Create Package", f"Пакет або файл вже існує:\n{pkg_path}")
+                return
+            try:
+                os.makedirs(pkg_path, exist_ok=False)
+                with open(init_path, "w", encoding="utf-8") as f:
+                    f.write("")
+                self.new_tab("", init_path)
+                self._refresh_tree_and_select(init_path)
+                self.status_bar.showMessage(f"Створено пакет: {raw_name}", 2500)
+            except PermissionError:
+                QMessageBox.critical(self, "Permission Error", f"Немає прав доступу для створення:\n{pkg_path}")
+            except OSError as e:
+                QMessageBox.critical(self, "Error", str(e))
+            return
+
+        if kind == "jupyter":
+            f_name = raw_name if raw_name.endswith(".ipynb") else raw_name + ".ipynb"
+            nb_obj = {
+                "cells": [
+                    {
+                        "cell_type": "code",
+                        "execution_count": None,
+                        "metadata": {},
+                        "outputs": [],
+                        "source": []
+                    }
+                ],
+                "metadata": {
+                    "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                    "language_info": {"name": "python"}
+                },
+                "nbformat": 4,
+                "nbformat_minor": 5
+            }
+            content = json.dumps(nb_obj, ensure_ascii=False, indent=1) + "\n"
+            self._create_disk_file_and_open(os.path.join(target_dir, f_name), content, open_as_notebook=True)
+            return
+
+        ext_map = {
+            "js": (".js", ""),
+            "ts": (".ts", ""),
+            "html": (".html", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Title</title>\n</head>\n<body>\n\n</body>\n</html>\n"),
+            "stylesheet": (popup.selected_variant or ".css", "/* Stylesheet */\n"),
+            "dockerfile": ("", "FROM python:3.12-slim\nWORKDIR /app\nCOPY . .\nCMD [\"python\", \"main.py\"]\n"),
+            "docker_compose": (".yml", "services:\n  app:\n    build: .\n    ports:\n      - \"8000:8000\"\n"),
+            "http": (".http", "### Sample GET request\nGET http://localhost:8000/\nAccept: application/json\n"),
+            "openapi": (
+                popup.selected_variant or ".yaml",
+                '{\n  "openapi": "3.0.3",\n  "info": {\n    "title": "API",\n    "version": "1.0.0"\n  },\n  "paths": {}\n}\n'
+                if (popup.selected_variant == ".json" or raw_name.lower().endswith(".json"))
+                else "openapi: 3.0.3\ninfo:\n  title: API\n  version: 1.0.0\npaths: {}\n"
+            ),
+            "editorconfig": ("", "root = true\n\n[*]\ncharset = utf-8\nindent_style = space\nindent_size = 4\nend_of_line = lf\n"),
+            "resource_bundle": (".properties", "# Resource Bundle\n"),
+            "markdown": (".md", f"# {os.path.splitext(raw_name)[0]}\n\n"),
+            "file": ("", ""),
+        }
+        ext, content = ext_map.get(kind, ("", ""))
+        f_name = raw_name
+        if ext and not f_name.lower().endswith(ext):
+            if kind == "docker_compose" and f_name.lower().endswith(".yaml"):
+                pass
+            elif kind == "openapi" and (f_name.lower().endswith(".yaml") or f_name.lower().endswith(".yml") or f_name.lower().endswith(".json")):
+                pass
+            else:
+                f_name += ext
+        self._create_disk_file_and_open(os.path.join(target_dir, f_name), content)
+
+    def tree_new_file(self, target_dir, is_py=True):
+        if is_py:
+            self.tree_new_python_file(target_dir, "python_file")
+        else:
+            self.tree_new_resource(target_dir, "file")
+
+    def tree_new_dir(self, target_dir):
+        self.tree_new_resource(target_dir, "directory")
+
+    def tree_new_package(self, target_dir):
+        self.tree_new_resource(target_dir, "package")
+
+    def tree_new_html(self, target_dir):
+        self.tree_new_resource(target_dir, "html")
 
     def cut_tree_item(self, index):
         if index.isValid():
