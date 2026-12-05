@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
     QInputDialog, QFileDialog, QMessageBox, QProgressBar, QDockWidget, QTreeView,
     QGraphicsObject, QDialog, QCheckBox, QGroupBox, QFormLayout, QFrame, QComboBox, QStackedWidget,
     QListWidget, QListWidgetItem, QMenu, QRadioButton, QButtonGroup, QToolButton, QMenuBar,
-    QStyledItemDelegate, QStyle, QAbstractItemView, QScrollBar, QTabBar, QWidgetAction
+    QStyledItemDelegate, QStyle, QAbstractItemView, QScrollBar, QTabBar, QWidgetAction, QSpinBox
 )
 from PyQt6.QtGui import (
     QTextBlockFormat,
@@ -6748,10 +6748,34 @@ class PyCharmWelcomeWindow(QWidget):
         apply_btn = QPushButton("Apply Settings")
         apply_btn.setFixedSize(140, 36)
         apply_btn.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border-radius: 4px; border: none;")
-        apply_btn.clicked.connect(lambda: QMessageBox.information(self, "Customize", "Налаштування успішно застосовано!"))
+        apply_btn.clicked.connect(self.apply_customize_settings)
         layout.addWidget(apply_btn)
 
         return page
+
+    def apply_customize_settings(self):
+        cfg = {
+            "theme": self.theme_combo.currentText(),
+            "font_size": self.font_combo.currentText(),
+            "keymap": self.keymap_combo.currentText(),
+        }
+        try:
+            with open(IDE_CUSTOMIZE_FILE, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+        pt = 11
+        try:
+            pt = int(cfg["font_size"].split()[0])
+        except Exception:
+            pt = 11
+        if "Light" in cfg["theme"]:
+            self.setStyleSheet(f"QWidget {{ background-color: #f5f5f5; color: #1e1f22; font-family: 'Segoe UI'; font-size: {pt}pt; }}")
+        elif "High Contrast" in cfg["theme"]:
+            self.setStyleSheet(f"QWidget {{ background-color: #000000; color: #ffffff; font-family: 'Segoe UI'; font-size: {pt}pt; }}")
+        else:
+            self.setStyleSheet(f"QWidget {{ background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; font-size: {pt}pt; }}")
+        self.setWindowTitle(f"Welcome to Python Studio — {cfg['theme']} ({pt}pt)")
 
     def create_plugins_page(self):
         page = QWidget()
@@ -6830,7 +6854,11 @@ class PyCharmWelcomeWindow(QWidget):
         button.setText("Installed")
         button.setEnabled(False)
         button.setStyleSheet("background-color: #2e3035; color: #6e7279; border: 1px solid #393b40; border-radius: 4px; padding: 6px 10px; font-weight: bold;")
-        QMessageBox.information(self, "Plugins", f"Плагін '{plugin_name}' успішно активовано!")
+        clean = plugin_name.split(" ", 1)[-1].strip().lower()
+        for p in PLUGINS_CATALOG:
+            if clean in p.get("name", "").lower():
+                p["enabled"] = True
+                p["installed"] = True
 
     def create_learn_page(self):
         page = QWidget()
@@ -6847,10 +6875,10 @@ class PyCharmWelcomeWindow(QWidget):
         layout.addWidget(sub)
 
         cards = [
-            ("🚀 Start Onboarding Tour", "Learn the basics of the IDE and execution workflow.", lambda: QMessageBox.information(self, "Tour", "Вітаємо в Onboarding Tour!\n1. Виберіть 'New Project'\n2. Пишіть код у редакторі\n3. Тисніть 'Run' ▶ для анімації масивів та блок-схем.")),
+            ("🚀 Start Onboarding Tour", "Learn the basics of the IDE and execution workflow.", lambda: OnboardingTourDialog(self).exec()),
             ("📚 Interactive Lessons", "Open built-in Python lessons (Variables, Loops, OOP).", lambda: self.switch_tab(0)),
-            ("🌐 Official Python Documentation", "Read comprehensive language documentation and PEP references.", lambda: QMessageBox.information(self, "Docs", "Документація доступна за посиланням: docs.python.org")),
-            ("💡 Tip of the Day", "Use Shift+F10 to quickly run code, or Ctrl+Space for autocomplete.", lambda: QMessageBox.information(self, "Порада дня", "Порада:\nУ правому вікні анімацій динамічно відтворюється робота циклів, масивів та дерева спадкування ООП!")),
+            ("🌐 Official Python Documentation", "Read comprehensive language documentation and PEP references.", lambda: QDesktopServices.openUrl(QUrl("https://docs.python.org/3/"))),
+            ("💡 Tip of the Day", "Use Shift+F10 to quickly run code, or Ctrl+Space for autocomplete.", lambda: TipOfTheDayDialog(self).exec()),
         ]
 
         for c_title, c_desc, c_callback in cards:
@@ -8376,7 +8404,7 @@ class JupyterNotebookWidget(QWidget):
         server_menu.addSeparator()
         server_menu.addAction("Restart Kernel", self.restart_kernel)
         server_menu.addAction("Interrupt Kernel", lambda: self.main_window.status_bar.showMessage("Kernel execution interrupted", 2000) if self.main_window else None)
-        server_menu.addAction("Configure Jupyter Server...", lambda: QMessageBox.information(self, "Jupyter Server", "Jupyter Server: IDE-Managed\nPython: 3.14.7 (.venv)\nHost: localhost\nPort: Auto-assigned"))
+        server_menu.addAction("Configure Jupyter Server...", lambda: JupyterServerDialog(self, parent=self).exec())
         self.server_btn.setMenu(server_menu)
         self.server_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb_layout.addWidget(self.server_btn)
@@ -14015,6 +14043,1189 @@ class RemoteDevelopmentDialog(QDialog):
             self.docker_out.setPlainText(f"Error: {e}")
 
 
+
+
+CLONE_HISTORY_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_clone_history.json")
+IDE_CUSTOMIZE_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_settings.json")
+
+
+def _load_clone_history():
+    try:
+        if os.path.exists(CLONE_HISTORY_FILE):
+            with open(CLONE_HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return [str(x) for x in data if isinstance(x, str) and x.strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _save_clone_history(url: str):
+    url = (url or "").strip()
+    if not url:
+        return
+    hist = [u for u in _load_clone_history() if u != url]
+    hist.insert(0, url)
+    try:
+        with open(CLONE_HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(hist[:20], f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+class GitCloneWorker(QThread):
+    progress_signal = pyqtSignal(str)
+    finished_signal = pyqtSignal(bool, str, str)
+
+    def __init__(self, url, target_dir, depth=None, auth_host=None, auth_token=None, parent=None):
+        super().__init__(parent)
+        self.url = url.strip()
+        self.target_dir = target_dir
+        self.depth = depth
+        self.auth_host = (auth_host or "").strip().lower()
+        self.auth_token = (auth_token or "").strip()
+        self._proc = None
+        self._cancelled = False
+
+    def stop(self):
+        self._cancelled = True
+        if self._proc is not None and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+            except Exception:
+                pass
+
+    def _sanitize(self, text: str) -> str:
+        if not text:
+            return ""
+        if self.auth_token:
+            text = text.replace(self.auth_token, "***")
+        return text
+
+    def run(self):
+        git_exe = shutil.which("git")
+        if not git_exe:
+            self.finished_signal.emit(
+                False,
+                self.target_dir,
+                "Git is not installed or not found in system PATH.\nPlease install Git (git-scm.com) and try again."
+            )
+            return
+
+        if os.path.exists(self.target_dir) and os.listdir(self.target_dir):
+            self.finished_signal.emit(
+                False,
+                self.target_dir,
+                f"Destination directory already exists and is not empty:\n{self.target_dir}"
+            )
+            return
+
+        parent_dir = os.path.dirname(self.target_dir)
+        if parent_dir:
+            try:
+                os.makedirs(parent_dir, exist_ok=True)
+            except Exception as e:
+                self.finished_signal.emit(False, self.target_dir, f"Cannot create parent directory: {e}")
+                return
+
+        cmd = [git_exe]
+        askpass_path = None
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+
+        if self.auth_token and self.auth_host:
+            try:
+                from urllib.parse import urlparse
+                import tempfile
+                parsed = urlparse(self.url)
+                url_host = (parsed.hostname or "").lower()
+                if url_host == self.auth_host or url_host.endswith("." + self.auth_host):
+                    fd, askpass_path = tempfile.mkstemp(prefix="ide_git_askpass_", suffix=".py")
+                    os.close(fd)
+                    with open(askpass_path, "w", encoding="utf-8") as af:
+                        af.write(
+                            "import sys, os\n"
+                            "prompt = ' '.join(sys.argv[1:]).lower()\n"
+                            "if 'username' in prompt:\n"
+                            "    print('oauth2')\n"
+                            "else:\n"
+                            "    print(os.environ.get('IDE_GIT_CRED', ''))\n"
+                        )
+                    os.chmod(askpass_path, 0o700)
+                    env["GIT_ASKPASS"] = askpass_path
+                    env["IDE_GIT_CRED"] = self.auth_token
+            except Exception:
+                pass
+
+        cmd.extend(["clone", "--progress"])
+        if self.depth and int(self.depth) > 0:
+            cmd.extend(["--depth", str(int(self.depth))])
+        cmd.extend([self.url, self.target_dir])
+
+        self.progress_signal.emit(f"Cloning into {self.target_dir}...")
+        try:
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env
+            )
+            collected = []
+            for line in self._proc.stdout:
+                if self._cancelled:
+                    break
+                clean_line = self._sanitize(line.strip())
+                if clean_line:
+                    collected.append(clean_line)
+                    self.progress_signal.emit(clean_line)
+            rc = self._proc.wait()
+            if self._cancelled:
+                self.finished_signal.emit(False, self.target_dir, "Cloning cancelled by user.")
+            elif rc == 0:
+                self.finished_signal.emit(True, self.target_dir, "Repository cloned successfully.")
+            else:
+                tail = "\n".join(collected[-8:]) if collected else f"git clone exited with code {rc}"
+                self.finished_signal.emit(False, self.target_dir, self._sanitize(tail))
+        except Exception as e:
+            self.finished_signal.emit(False, self.target_dir, self._sanitize(str(e)))
+        finally:
+            if askpass_path and os.path.exists(askpass_path):
+                try:
+                    os.remove(askpass_path)
+                except Exception:
+                    pass
+
+
+class CloneRepositoryDialog(QDialog):
+    """Модальне вікно Clone Repository у стилі PyCharm Islands Dark з 4 розділами та реальним git clone."""
+    _session_accounts = {
+        "github": None,
+        "ghe": None,
+        "gitlab": None,
+    }
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Clone Repository")
+        self.resize(840, 500)
+        self.setMinimumSize(760, 440)
+        self.cloned_path = None
+        self._worker = None
+
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; font-size: 9.5pt; }
+            QLabel { color: #dfe1e5; }
+            QLineEdit, QComboBox, QSpinBox {
+                background-color: #2b2d30; color: #ffffff;
+                border: 1px solid #393b40; border-radius: 4px; padding: 5px 8px;
+            }
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border: 1px solid #3574f0; }
+            QPushButton {
+                background-color: #2b2d30; color: #dfe1e5;
+                border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px;
+            }
+            QPushButton:hover { background-color: #35383d; border-color: #4e5157; color: #ffffff; }
+            QPushButton:disabled { background-color: #25262a; color: #6e7279; border-color: #2f3136; }
+            QCheckBox { color: #dfe1e5; spacing: 6px; }
+        """)
+
+        main_l = QVBoxLayout(self)
+        main_l.setContentsMargins(0, 0, 0, 0)
+        main_l.setSpacing(0)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+
+        left_panel = QFrame()
+        left_panel.setFixedWidth(220)
+        left_panel.setStyleSheet("background-color: #2b2d30; border-right: 1px solid #393b40;")
+        lp_layout = QVBoxLayout(left_panel)
+        lp_layout.setContentsMargins(8, 10, 8, 10)
+        lp_layout.setSpacing(4)
+
+        self.nav_list = QListWidget()
+        self.nav_list.setStyleSheet("""
+            QListWidget { background: transparent; border: none; outline: none; }
+            QListWidget::item {
+                padding: 8px 10px; border-radius: 5px; margin-bottom: 2px; color: #dfe1e5;
+            }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QListWidget::item:hover:!selected { background-color: #35383d; }
+        """)
+        self.nav_items = {}
+        sections = [
+            ("url", "🔗  Repository URL", ""),
+            ("github", "🐙  GitHub", "No accounts"),
+            ("ghe", "🏢  GitHub Enterprise", "No accounts"),
+            ("gitlab", "🦊  GitLab", "No accounts"),
+        ]
+        for key, title, sub in sections:
+            text = f"{title}\n      {sub}" if sub else title
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.nav_list.addItem(item)
+            self.nav_items[key] = item
+
+        self.nav_list.setCurrentRow(0)
+        self.nav_list.currentRowChanged.connect(self._on_nav_changed)
+        lp_layout.addWidget(self.nav_list)
+        body.addWidget(left_panel)
+
+        right_wrap = QWidget()
+        rw_layout = QVBoxLayout(right_wrap)
+        rw_layout.setContentsMargins(22, 18, 22, 12)
+        rw_layout.setSpacing(12)
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._build_url_page())
+        self.pages.addWidget(self._build_github_page())
+        self.pages.addWidget(self._build_ghe_page())
+        self.pages.addWidget(self._build_gitlab_page())
+        rw_layout.addWidget(self.pages, 1)
+
+        self.progress_label = QLabel("")
+        self.progress_label.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.hide()
+        rw_layout.addWidget(self.progress_label)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setFixedHeight(6)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setStyleSheet("""
+            QProgressBar { background-color: #2b2d30; border: none; border-radius: 3px; }
+            QProgressBar::chunk { background-color: #3574f0; border-radius: 3px; }
+        """)
+        self.progress_bar.hide()
+        rw_layout.addWidget(self.progress_bar)
+
+        body.addWidget(right_wrap, 1)
+        main_l.addLayout(body, 1)
+
+        bottom = QFrame()
+        bottom.setStyleSheet("background-color: #1e1f22; border-top: 1px solid #393b40;")
+        bl = QHBoxLayout(bottom)
+        bl.setContentsMargins(16, 10, 16, 10)
+        bl.addStretch()
+
+        self.btn_clone = QPushButton("Clone")
+        self.btn_clone.setEnabled(False)
+        self.btn_clone.setStyleSheet("""
+            QPushButton { background-color: #3574f0; color: #ffffff; font-weight: bold; border: 1px solid #3574f0; padding: 6px 20px; border-radius: 4px; }
+            QPushButton:hover { background-color: #2f65d4; }
+            QPushButton:disabled { background-color: #2b2d30; color: #6e7279; border-color: #393b40; }
+        """)
+        self.btn_clone.clicked.connect(self._start_clone)
+        bl.addWidget(self.btn_clone)
+
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.clicked.connect(self._on_cancel)
+        bl.addWidget(self.btn_cancel)
+
+        main_l.addWidget(bottom)
+
+        self._refresh_account_labels()
+        self._update_clone_state()
+
+    def _build_url_page(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(12)
+
+        hdr = QLabel("<h3 style='margin:0;color:#ffffff;'>Clone Repository</h3>")
+        l.addWidget(hdr)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        vc_row = QHBoxLayout()
+        self.vcs_combo = QComboBox()
+        self.vcs_combo.addItems(["Git"])
+        self.vcs_combo.setFixedWidth(160)
+        vc_row.addWidget(self.vcs_combo)
+
+        lbl_plugins = QLabel("<a href='plugins' style='color:#56a8f5; text-decoration:none;'>More via plugins...</a>")
+        lbl_plugins.setCursor(Qt.CursorShape.PointingHandCursor)
+        lbl_plugins.linkActivated.connect(self._open_git_plugins)
+        vc_row.addWidget(lbl_plugins)
+        vc_row.addStretch()
+        form.addRow("Version control:", vc_row)
+
+        self.url_combo = QComboBox()
+        self.url_combo.setEditable(True)
+        self.url_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.url_combo.lineEdit().setPlaceholderText("https://github.com/user/repository.git")
+        for u in _load_clone_history():
+            self.url_combo.addItem(u)
+        self.url_combo.setCurrentText("")
+        self.url_combo.editTextChanged.connect(self._on_url_changed)
+        form.addRow("URL:", self.url_combo)
+
+        default_dir = os.path.join(os.path.expanduser("~"), "PyCharmProjects")
+        if not os.path.exists(default_dir):
+            alt_dir = os.path.join(os.path.expanduser("~"), "PycharmProjects")
+            if os.path.exists(alt_dir):
+                default_dir = alt_dir
+
+        dir_row = QHBoxLayout()
+        self.dir_edit = QLineEdit(default_dir)
+        self.dir_edit.textChanged.connect(self._update_clone_state)
+        dir_row.addWidget(self.dir_edit, 1)
+        btn_browse = QPushButton("📁")
+        btn_browse.setFixedWidth(36)
+        btn_browse.setToolTip("Browse directory...")
+        btn_browse.clicked.connect(self._browse_dir)
+        dir_row.addWidget(btn_browse)
+        form.addRow("Clone into:", dir_row)
+
+        self.target_preview_lbl = QLabel("")
+        self.target_preview_lbl.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        form.addRow("", self.target_preview_lbl)
+
+        l.addLayout(form)
+
+        shallow_row = QHBoxLayout()
+        self.shallow_chk = QCheckBox("Shallow clone with a history truncated to")
+        self.shallow_chk.setChecked(False)
+        shallow_row.addWidget(self.shallow_chk)
+
+        self.depth_spin = QSpinBox()
+        self.depth_spin.setRange(1, 10000)
+        self.depth_spin.setValue(1)
+        self.depth_spin.setEnabled(False)
+        self.depth_spin.setFixedWidth(70)
+        self.shallow_chk.toggled.connect(self.depth_spin.setEnabled)
+        shallow_row.addWidget(self.depth_spin)
+        shallow_row.addWidget(QLabel("commits"))
+        shallow_row.addStretch()
+        l.addLayout(shallow_row)
+
+        l.addStretch()
+        return w
+
+    def _build_github_page(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(12)
+
+        l.addWidget(QLabel("<h3 style='margin:0;color:#ffffff;'>GitHub</h3>"))
+        self.gh_status_lbl = QLabel("No GitHub account configured for this session.")
+        self.gh_status_lbl.setStyleSheet("color: #a0a6b2;")
+        l.addWidget(self.gh_status_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_oauth = QPushButton("Log In via GitHub...")
+        btn_oauth.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none; padding: 7px 14px; border-radius: 4px;")
+        btn_oauth.clicked.connect(self._login_github_web)
+        btn_row.addWidget(btn_oauth)
+
+        btn_tok = QPushButton("Use token...")
+        btn_tok.clicked.connect(lambda: self._prompt_token_login("github", "github.com", "GitHub"))
+        btn_row.addWidget(btn_tok)
+
+        self.btn_gh_logout = QPushButton("Log Out")
+        self.btn_gh_logout.clicked.connect(lambda: self._logout_account("github"))
+        btn_row.addWidget(self.btn_gh_logout)
+        btn_row.addStretch()
+        l.addLayout(btn_row)
+
+        info = QLabel("Authenticated GitHub tokens are automatically attached securely when cloning from github.com.")
+        info.setWordWrap(True)
+        info.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        l.addWidget(info)
+        l.addStretch()
+        return w
+
+    def _build_ghe_page(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(12)
+
+        l.addWidget(QLabel("<h3 style='margin:0;color:#ffffff;'>Log In to GitHub Enterprise</h3>"))
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        self.ghe_server = QLineEdit()
+        self.ghe_server.setPlaceholderText("github.company.com")
+        form.addRow("Server:", self.ghe_server)
+
+        tok_row = QHBoxLayout()
+        self.ghe_token = QLineEdit()
+        self.ghe_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ghe_token.setPlaceholderText("Enter personal access token")
+        tok_row.addWidget(self.ghe_token, 1)
+
+        btn_gen = QPushButton("Generate...")
+        btn_gen.clicked.connect(self._generate_ghe_token)
+        tok_row.addWidget(btn_gen)
+        form.addRow("Token:", tok_row)
+        l.addLayout(form)
+
+        scopes_lbl = QLabel(
+            "Required scopes: <b>[repo, gist, read:org, workflow, read:user, user:email]</b>"
+        )
+        scopes_lbl.setWordWrap(True)
+        scopes_lbl.setStyleSheet("color: #8c9099; font-size: 8.5pt;")
+        l.addWidget(scopes_lbl)
+
+        self.ghe_status_lbl = QLabel("")
+        self.ghe_status_lbl.setStyleSheet("color: #a0a6b2;")
+        l.addWidget(self.ghe_status_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_login = QPushButton("Log In")
+        btn_login.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none; padding: 7px 16px; border-radius: 4px;")
+        btn_login.clicked.connect(self._login_ghe)
+        btn_row.addWidget(btn_login)
+
+        self.btn_ghe_logout = QPushButton("Log Out")
+        self.btn_ghe_logout.clicked.connect(lambda: self._logout_account("ghe"))
+        btn_row.addWidget(self.btn_ghe_logout)
+        btn_row.addStretch()
+        l.addLayout(btn_row)
+        l.addStretch()
+        return w
+
+    def _build_gitlab_page(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(12)
+
+        l.addWidget(QLabel("<h3 style='margin:0;color:#ffffff;'>GitLab</h3>"))
+        form = QFormLayout()
+        self.gl_server = QLineEdit("gitlab.com")
+        form.addRow("Server:", self.gl_server)
+        l.addLayout(form)
+
+        self.gl_status_lbl = QLabel("No GitLab account configured.")
+        self.gl_status_lbl.setStyleSheet("color: #a0a6b2;")
+        l.addWidget(self.gl_status_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_gl_com = QPushButton("Log In to gitlab.com...")
+        btn_gl_com.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none; padding: 7px 14px; border-radius: 4px;")
+        btn_gl_com.clicked.connect(lambda: (self.gl_server.setText("gitlab.com"), self._prompt_token_login("gitlab", "gitlab.com", "GitLab")))
+        btn_row.addWidget(btn_gl_com)
+
+        btn_gl_tok = QPushButton("Use token...")
+        btn_gl_tok.clicked.connect(lambda: self._prompt_token_login("gitlab", self.gl_server.text().strip() or "gitlab.com", "GitLab"))
+        btn_row.addWidget(btn_gl_tok)
+
+        self.btn_gl_logout = QPushButton("Log Out")
+        self.btn_gl_logout.clicked.connect(lambda: self._logout_account("gitlab"))
+        btn_row.addWidget(self.btn_gl_logout)
+        btn_row.addStretch()
+        l.addLayout(btn_row)
+        l.addStretch()
+        return w
+
+    def _on_nav_changed(self, row: int):
+        if 0 <= row < self.pages.count():
+            self.pages.setCurrentIndex(row)
+
+    def _open_git_plugins(self):
+        dlg = PyCharmPluginsDialog(parent=self.parent() or self)
+        if hasattr(dlg, "search_input"):
+            dlg.search_input.setText("Git")
+        dlg.exec()
+
+    def _browse_dir(self):
+        start = self.dir_edit.text().strip() or os.path.expanduser("~")
+        chosen = QFileDialog.getExistingDirectory(self, "Select Parent Directory for Clone", start)
+        if chosen:
+            self.dir_edit.setText(chosen)
+
+    def _derive_repo_name(self, url: str) -> str:
+        clean = (url or "").strip().rstrip("/")
+        if clean.endswith(".git"):
+            clean = clean[:-4]
+        if "/" in clean:
+            return clean.rsplit("/", 1)[-1] or "cloned_repo"
+        if ":" in clean:
+            return clean.rsplit(":", 1)[-1] or "cloned_repo"
+        return "cloned_repo"
+
+    def _on_url_changed(self, _text: str):
+        self._update_clone_state()
+
+    def _update_clone_state(self):
+        url = self.url_combo.currentText().strip()
+        base_dir = self.dir_edit.text().strip()
+        valid = bool(url and base_dir)
+        self.btn_clone.setEnabled(valid and self._worker is None)
+        if url and base_dir:
+            repo_name = self._derive_repo_name(url)
+            self.target_preview_lbl.setText(f"Target: {os.path.join(base_dir, repo_name)}")
+        else:
+            self.target_preview_lbl.setText("")
+
+    def _login_github_web(self):
+        QDesktopServices.openUrl(QUrl("https://github.com/settings/tokens"))
+        self._prompt_token_login("github", "github.com", "GitHub")
+
+    def _generate_ghe_token(self):
+        host = self.ghe_server.text().strip()
+        if not host:
+            QMessageBox.information(self, "GitHub Enterprise", "Enter Server host first (e.g. github.company.com), then click Generate...\nRequired scopes: repo, gist, read:org, workflow, read:user, user:email")
+            return
+        scheme = "https://" if not host.startswith(("http://", "https://")) else ""
+        QDesktopServices.openUrl(QUrl(f"{scheme}{host.rstrip('/')}/settings/tokens"))
+
+    def _login_ghe(self):
+        host = self.ghe_server.text().strip().replace("https://", "").replace("http://", "").rstrip("/")
+        tok = self.ghe_token.text().strip()
+        if not host or not tok:
+            QMessageBox.warning(self, "GitHub Enterprise", "Please enter both Server and Token.")
+            return
+        self._session_accounts["ghe"] = {"user": f"enterprise@{host}", "token": tok, "host": host}
+        self._refresh_account_labels()
+        QMessageBox.information(self, "GitHub Enterprise", f"Signed in to {host}.")
+
+    def _prompt_token_login(self, key: str, host: str, label: str):
+        host_clean = host.replace("https://", "").replace("http://", "").rstrip("/")
+        tok, ok = QInputDialog.getText(
+            self, f"{label} Access Token",
+            f"Enter Access Token for {host_clean}:",
+            QLineEdit.EchoMode.Password
+        )
+        if ok and tok.strip():
+            user_name, ok_u = QInputDialog.getText(self, f"{label} Account", "Account / Username label:", text="token-user")
+            uname = user_name.strip() if (ok_u and user_name.strip()) else "token-user"
+            self._session_accounts[key] = {"user": uname, "token": tok.strip(), "host": host_clean}
+            self._refresh_account_labels()
+
+    def _logout_account(self, key: str):
+        self._session_accounts[key] = None
+        self._refresh_account_labels()
+
+    def _refresh_account_labels(self):
+        meta = [
+            ("github", "🐙  GitHub", self.gh_status_lbl, self.btn_gh_logout),
+            ("ghe", "🏢  GitHub Enterprise", self.ghe_status_lbl, self.btn_ghe_logout),
+            ("gitlab", "🦊  GitLab", self.gl_status_lbl, self.btn_gl_logout),
+        ]
+        for key, title, lbl, btn_out in meta:
+            acc = self._session_accounts.get(key)
+            item = self.nav_items[key]
+            if acc:
+                sub = f"{acc['user']} ({acc['host']})"
+                item.setText(f"{title}\n      {sub}")
+                lbl.setText(f"Connected: <b>{acc['user']}</b> on {acc['host']}")
+                lbl.setStyleSheet("color: #6aab73;")
+                btn_out.setVisible(True)
+            else:
+                item.setText(f"{title}\n      No accounts")
+                lbl.setText("No account configured.")
+                lbl.setStyleSheet("color: #a0a6b2;")
+                btn_out.setVisible(False)
+
+    def _resolve_auth_for_url(self, url: str):
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        for acc in self._session_accounts.values():
+            if acc and acc.get("token") and acc.get("host"):
+                ah = acc["host"].lower()
+                if host == ah or host.endswith("." + ah):
+                    return ah, acc["token"]
+        return None, None
+
+    def _start_clone(self):
+        url = self.url_combo.currentText().strip()
+        base_dir = self.dir_edit.text().strip()
+        if not url or not base_dir:
+            return
+        repo_name = self._derive_repo_name(url)
+        target_dir = os.path.join(base_dir, repo_name)
+        depth = self.depth_spin.value() if self.shallow_chk.isChecked() else None
+        auth_host, auth_token = self._resolve_auth_for_url(url)
+
+        self.btn_clone.setEnabled(False)
+        self.progress_label.setText("Starting git clone...")
+        self.progress_label.show()
+        self.progress_bar.show()
+
+        self._worker = GitCloneWorker(url, target_dir, depth=depth, auth_host=auth_host, auth_token=auth_token, parent=self)
+        self._worker.progress_signal.connect(self.progress_label.setText)
+        self._worker.finished_signal.connect(self._on_clone_finished)
+        self._worker.start()
+
+    def _on_clone_finished(self, ok: bool, target_dir: str, message: str):
+        self._worker = None
+        self.progress_bar.hide()
+        self._update_clone_state()
+        if ok:
+            _save_clone_history(self.url_combo.currentText().strip())
+            add_recent_project(target_dir)
+            self.cloned_path = target_dir
+            self.accept()
+        else:
+            self.progress_label.setText("Clone failed.")
+            QMessageBox.critical(self, "Clone Failed", message)
+
+    def _on_cancel(self):
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.stop()
+            self._worker.wait(1500)
+        self.reject()
+
+
+class AIAssistantDialog(QDialog):
+    """Інтерактивний Air (AI Assistant) на базі AST-аналізу поточного коду."""
+    def __init__(self, main_win, parent=None):
+        super().__init__(parent)
+        self.main_win = main_win
+        self.setWindowTitle("Air — AI Assistant")
+        self.resize(700, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 12px; }
+            QPushButton:hover { background-color: #35383d; border-color: #4e5157; color: #ffffff; }
+            QTextEdit, QLineEdit { background-color: #18191b; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 8px; font-family: 'Consolas', monospace; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        hdr = QLabel("<b>✨ Air — Context-Aware Code Assistant</b>")
+        hdr.setStyleSheet("color: #ffffff; font-size: 11.5pt;")
+        layout.addWidget(hdr)
+
+        actions = QHBoxLayout()
+        for text, fn in [
+            ("📖 Explain Code", self.explain_code),
+            ("🔍 Find Issues", self.find_issues),
+            ("📝 Generate Docstrings", self.generate_docstrings),
+            ("🧪 Generate Unit Tests", self.generate_tests),
+        ]:
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            actions.addWidget(b)
+        layout.addLayout(actions)
+
+        self.output = QTextEdit()
+        self.output.setReadOnly(True)
+        layout.addWidget(self.output, 1)
+
+        prompt_row = QHBoxLayout()
+        self.prompt_input = QLineEdit()
+        self.prompt_input.setPlaceholderText("Ask Air about current file (e.g. complexity, classes, functions)...")
+        self.prompt_input.returnPressed.connect(self.answer_custom_prompt)
+        prompt_row.addWidget(self.prompt_input, 1)
+        btn_ask = QPushButton("Ask")
+        btn_ask.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none;")
+        btn_ask.clicked.connect(self.answer_custom_prompt)
+        prompt_row.addWidget(btn_ask)
+        layout.addLayout(prompt_row)
+
+        bot = QHBoxLayout()
+        self.btn_insert = QPushButton("Insert Generated Snippet into Editor")
+        self.btn_insert.setEnabled(False)
+        self.btn_insert.clicked.connect(self.insert_snippet)
+        bot.addWidget(self.btn_insert)
+        bot.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        bot.addWidget(btn_close)
+        layout.addLayout(bot)
+
+        self._last_snippet = ""
+        self.explain_code()
+
+    def _get_code(self):
+        ed = self.main_win.current_editor() if self.main_win else None
+        if not ed:
+            return "", "No active file"
+        path = self.main_win.file_paths.get(ed, "untitled.py")
+        return ed.toPlainText(), os.path.basename(path)
+
+    def explain_code(self):
+        code, name = self._get_code()
+        self.btn_insert.setEnabled(False)
+        if not code.strip():
+            self.output.setPlainText(f"File '{name}' is empty.")
+            return
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as e:
+            self.output.setPlainText(f"SyntaxError in '{name}' at line {e.lineno}: {e.msg}")
+            return
+        classes = [n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+        funcs = [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        loops = sum(1 for n in ast.walk(tree) if isinstance(n, (ast.For, ast.While)))
+        imports = []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                imports.extend(a.name for a in n.names)
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                imports.append(n.module)
+        lines = [
+            f"=== Structural Summary for {name} ===",
+            f"Lines: {len(code.splitlines())}",
+            f"Imports ({len(imports)}): {', '.join(imports[:15]) or 'None'}",
+            f"Classes ({len(classes)}): {', '.join(classes[:15]) or 'None'}",
+            f"Functions / Methods ({len(funcs)}): {', '.join(funcs[:20]) or 'None'}",
+            f"Loops (for/while): {loops}",
+        ]
+        self.output.setPlainText("\n".join(lines))
+
+    def find_issues(self):
+        code, name = self._get_code()
+        self.btn_insert.setEnabled(False)
+        issues = inspect_python_source(name, code)
+        if not issues:
+            self.output.setPlainText(f"✅ No AST issues detected in {name}.")
+            return
+        lines = [f"Found {len(issues)} item(s) in {name}:"]
+        for _fp, ln, sev, msg in issues:
+            lines.append(f"  Line {ln} [{sev}]: {msg}")
+        self.output.setPlainText("\n".join(lines))
+
+    def generate_docstrings(self):
+        code, name = self._get_code()
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as e:
+            self.output.setPlainText(f"Cannot parse {name}: {e}")
+            return
+        snippets = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not ast.get_docstring(node):
+                args = ", ".join(a.arg for a in node.args.args if a.arg != "self")
+                snippets.append(f'def {node.name}({args}):\n    """TODO: Describe {node.name}({args})."""')
+        if not snippets:
+            self.output.setPlainText("All top-level functions already have docstrings (or none found).")
+            self.btn_insert.setEnabled(False)
+            return
+        self._last_snippet = "\n\n".join(snippets)
+        self.output.setPlainText(self._last_snippet)
+        self.btn_insert.setEnabled(True)
+
+    def generate_tests(self):
+        code, name = self._get_code()
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as e:
+            self.output.setPlainText(f"Cannot parse {name}: {e}")
+            return
+        funcs = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+        mod_name = os.path.splitext(name)[0]
+        lines = ["import unittest", f"# from {mod_name} import ...", "", f"class Test{mod_name.capitalize()}(unittest.TestCase):"]
+        if not funcs:
+            lines.append("    def test_placeholder(self):\n        self.assertTrue(True)")
+        else:
+            for fn in funcs[:10]:
+                lines.append(f"    def test_{fn}(self):\n        # TODO: verify {fn}()\n        self.assertIsNotNone(True)\n")
+        lines.append("\nif __name__ == '__main__':\n    unittest.main()")
+        self._last_snippet = "\n".join(lines)
+        self.output.setPlainText(self._last_snippet)
+        self.btn_insert.setEnabled(True)
+
+    def answer_custom_prompt(self):
+        q = self.prompt_input.text().strip().lower()
+        if not q:
+            return
+        if "test" in q:
+            self.generate_tests()
+        elif "doc" in q:
+            self.generate_docstrings()
+        elif "bug" in q or "error" in q or "issue" in q:
+            self.find_issues()
+        else:
+            self.explain_code()
+
+    def insert_snippet(self):
+        ed = self.main_win.current_editor() if self.main_win else None
+        if ed and self._last_snippet:
+            ed.insertPlainText("\n" + self._last_snippet + "\n")
+            self.accept()
+
+
+class JupyterServerDialog(QDialog):
+    """Конфігурація Jupyter Server для JupyterNotebookWidget."""
+    def __init__(self, nb_widget, parent=None):
+        super().__init__(parent)
+        self.nb_widget = nb_widget
+        self.setWindowTitle("Configure Jupyter Server")
+        self.resize(520, 340)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QLineEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 5px 8px; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+            QPushButton:hover { background-color: #35383d; }
+            QRadioButton { color: #dfe1e5; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        layout.addWidget(QLabel("<h3 style='margin:0;color:#ffffff;'>Jupyter Server Configuration</h3>"))
+
+        self.rb_managed = QRadioButton("IDE-Managed Server (In-Process Python Kernel)")
+        self.rb_remote = QRadioButton("Configured Server (External Jupyter URL)")
+        mode = getattr(nb_widget, "_server_mode", "managed")
+        self.rb_managed.setChecked(mode == "managed")
+        self.rb_remote.setChecked(mode != "managed")
+        layout.addWidget(self.rb_managed)
+        layout.addWidget(self.rb_remote)
+
+        form = QFormLayout()
+        self.url_edit = QLineEdit(getattr(nb_widget, "_remote_server_url", "http://localhost:8888/"))
+        self.url_edit.setEnabled(not self.rb_managed.isChecked())
+        self.rb_remote.toggled.connect(self.url_edit.setEnabled)
+        form.addRow("Server URL:", self.url_edit)
+        form.addRow("Python Kernel:", QLabel(sys.executable))
+
+        ns = getattr(nb_widget, "namespace", {})
+        user_vars = [k for k in ns.keys() if not k.startswith("__")]
+        self.ns_lbl = QLabel(f"{len(user_vars)} active variable(s): {', '.join(user_vars[:10]) or 'empty'}")
+        self.ns_lbl.setWordWrap(True)
+        self.ns_lbl.setStyleSheet("color: #8c9099;")
+        form.addRow("Namespace:", self.ns_lbl)
+        layout.addLayout(form)
+
+        tools_row = QHBoxLayout()
+        btn_restart = QPushButton("🔄 Restart Kernel")
+        btn_restart.clicked.connect(self._restart_kernel)
+        tools_row.addWidget(btn_restart)
+        tools_row.addStretch()
+        layout.addLayout(tools_row)
+
+        layout.addStretch()
+        bot = QHBoxLayout()
+        bot.addStretch()
+        btn_ok = QPushButton("OK")
+        btn_ok.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none;")
+        btn_ok.clicked.connect(self._save)
+        bot.addWidget(btn_ok)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.clicked.connect(self.reject)
+        bot.addWidget(btn_cancel)
+        layout.addLayout(bot)
+
+    def _restart_kernel(self):
+        if hasattr(self.nb_widget, "restart_kernel"):
+            self.nb_widget.restart_kernel()
+            self.ns_lbl.setText("0 active variable(s): empty (Kernel restarted)")
+
+    def _save(self):
+        self.nb_widget._server_mode = "managed" if self.rb_managed.isChecked() else "remote"
+        self.nb_widget._remote_server_url = self.url_edit.text().strip()
+        self.accept()
+
+
+class CodeDiagramDialog(QDialog):
+    """Діаграма класів, наслідування, методів та функцій на базі AST."""
+    def __init__(self, filepath: str, code: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Diagram — {os.path.basename(filepath) or 'Current File'}")
+        self.resize(760, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QTreeWidget { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        layout.addWidget(QLabel(f"<b>📊 Class & Structure Diagram: {html.escape(os.path.basename(filepath) or 'Buffer')}</b>"))
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Symbol", "Type", "Line"])
+        split.addWidget(self.tree)
+
+        self.scene = QGraphicsScene()
+        self.view = QGraphicsView(self.scene)
+        self.view.setStyleSheet("background-color: #18191b; border: 1px solid #393b40; border-radius: 4px;")
+        self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
+        split.addWidget(self.view)
+        split.setSizes([280, 460])
+        layout.addWidget(split, 1)
+
+        self._populate(code)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+    def _populate(self, code: str):
+        try:
+            tree = ast.parse(code or "")
+        except SyntaxError as e:
+            QTreeWidgetItem(self.tree, [f"SyntaxError: {e.msg}", "Error", str(e.lineno or 1)])
+            return
+
+        y = 20
+        x = 20
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases = [ast.unparse(b) if hasattr(ast, "unparse") else getattr(b, "id", "object") for b in node.bases]
+                base_str = f"({', '.join(bases)})" if bases else ""
+                c_item = QTreeWidgetItem(self.tree, [f"class {node.name}{base_str}", "Class", str(node.lineno)])
+                methods = [m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                for m in methods:
+                    QTreeWidgetItem(c_item, [f"{m.name}()", "Method", str(m.lineno)])
+                c_item.setExpanded(True)
+
+                box_h = 44 + min(len(methods), 8) * 18
+                self.scene.addRect(x, y, 220, box_h, QPen(QColor("#3574f0"), 1.5), QBrush(QColor("#2b2d30")))
+                t_hdr = self.scene.addText(f"{node.name}{base_str}", QFont("Segoe UI", 9, QFont.Weight.Bold))
+                t_hdr.setDefaultTextColor(QColor("#ffffff"))
+                t_hdr.setPos(x + 8, y + 6)
+                for idx, m in enumerate(methods[:8]):
+                    mt = self.scene.addText(f"• {m.name}()", QFont("Consolas", 8))
+                    mt.setDefaultTextColor(QColor("#a0a6b2"))
+                    mt.setPos(x + 12, y + 30 + idx * 18)
+                x += 250
+                if x > 500:
+                    x = 20
+                    y += box_h + 30
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                QTreeWidgetItem(self.tree, [f"{node.name}()", "Function", str(node.lineno)])
+                self.scene.addRect(x, y, 180, 36, QPen(QColor("#6aab73"), 1.2), QBrush(QColor("#2b2d30")))
+                ft = self.scene.addText(f"def {node.name}()", QFont("Consolas", 8.5))
+                ft.setDefaultTextColor(QColor("#dfe1e5"))
+                ft.setPos(x + 8, y + 7)
+                x += 205
+                if x > 500:
+                    x = 20
+                    y += 56
+
+
+class HttpRequestWorker(QThread):
+    finished_signal = pyqtSignal(bool, str)
+
+    def __init__(self, method, url, headers_text, body_text, parent=None):
+        super().__init__(parent)
+        self.method = method
+        self.url = url.strip()
+        self.headers_text = headers_text
+        self.body_text = body_text
+
+    def run(self):
+        import urllib.request
+        import urllib.error
+        t0 = time.time()
+        try:
+            headers = {}
+            for line in self.headers_text.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip()] = v.strip()
+            data = self.body_text.encode("utf-8") if (self.body_text and self.method in ("POST", "PUT", "PATCH")) else None
+            req = urllib.request.Request(self.url, data=data, headers=headers, method=self.method)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                ms = int((time.time() - t0) * 1000)
+                try:
+                    raw = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+                out = f"HTTP {resp.status} {resp.reason}  ({ms} ms)\n"
+                out += "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
+                out += f"\n\n{raw}"
+                self.finished_signal.emit(True, out)
+        except urllib.error.HTTPError as e:
+            ms = int((time.time() - t0) * 1000)
+            body = e.read().decode("utf-8", errors="replace") if e.fp else ""
+            self.finished_signal.emit(False, f"HTTP {e.code} {e.reason}  ({ms} ms)\n\n{body}")
+        except Exception as e:
+            ms = int((time.time() - t0) * 1000)
+            self.finished_signal.emit(False, f"Request failed ({ms} ms):\n{e}")
+
+
+class HttpClientDialog(QDialog):
+    """Реальний HTTP Client для тестування запитів."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("HTTP Client")
+        self.resize(620, 440)
+        self._worker = None
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; }
+            QLineEdit, QComboBox, QTextEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 6px; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("<b>📡 HTTP Client — Live Request Runner</b>"))
+
+        top = QHBoxLayout()
+        self.method_cb = QComboBox()
+        self.method_cb.addItems(["GET", "POST", "PUT", "DELETE", "HEAD"])
+        top.addWidget(self.method_cb)
+        self.url_edit = QLineEdit("https://httpbin.org/get")
+        top.addWidget(self.url_edit, 1)
+        self.btn_send = QPushButton("▶ Send")
+        self.btn_send.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none;")
+        self.btn_send.clicked.connect(self.send_request)
+        top.addWidget(self.btn_send)
+        layout.addLayout(top)
+
+        tabs = QTabWidget()
+        self.headers_edit = QTextEdit("Accept: application/json\nUser-Agent: PythonStudioIDE/1.0")
+        self.body_edit = QTextEdit("")
+        tabs.addTab(self.headers_edit, "Headers")
+        tabs.addTab(self.body_edit, "Body")
+        tabs.setMaximumHeight(130)
+        layout.addWidget(tabs)
+
+        self.res_box = QTextEdit()
+        self.res_box.setReadOnly(True)
+        self.res_box.setStyleSheet("background-color: #18191b; color: #68D391; font-family: 'Consolas', monospace; border: 1px solid #282a2e;")
+        layout.addWidget(self.res_box, 1)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+    def send_request(self):
+        url = self.url_edit.text().strip()
+        if not url:
+            return
+        self.btn_send.setEnabled(False)
+        self.res_box.setPlainText(f"Sending {self.method_cb.currentText()} {url}...")
+        self._worker = HttpRequestWorker(
+            self.method_cb.currentText(), url,
+            self.headers_edit.toPlainText(), self.body_edit.toPlainText(), parent=self
+        )
+        self._worker.finished_signal.connect(self._on_done)
+        self._worker.start()
+
+    def _on_done(self, ok: bool, out: str):
+        self.btn_send.setEnabled(True)
+        color = "#68D391" if ok else "#f75464"
+        self.res_box.setStyleSheet(f"background-color: #18191b; color: {color}; font-family: 'Consolas', monospace; border: 1px solid #282a2e;")
+        self.res_box.setPlainText(out)
+
+
+class OnboardingTourDialog(QDialog):
+    """Інтерактивний покроковий Onboarding Tour."""
+    STEPS = [
+        ("1. Create or Clone a Project", "Use '+ New Project' to set up a virtual environment (.venv), 'Open' for an existing folder, or 'Clone Repository' to pull code from GitHub / GitLab."),
+        ("2. Write Code with Smart Assistance", "Enjoy semantic highlighting, Jedi + AST autocomplete (Ctrl+Space), bracket matching, and inline signature tooltips."),
+        ("3. Run & Visualize Algorithms", "Press 'Run' (Shift+F10) to execute your script in a background thread while AdaptiveAnimationWidget renders arrays, loops, and OOP hierarchies."),
+        ("4. Notebooks, Git & Inspector", "Open .ipynb files with the built-in Jupyter kernel, switch Git branches from the header, or run 'Inspect Code...' to audit AST quality."),
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("IDE Onboarding Tour")
+        self.resize(520, 280)
+        self._idx = 0
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+        """)
+        l = QVBoxLayout(self)
+        l.setContentsMargins(20, 18, 20, 16)
+        l.setSpacing(12)
+        self.lbl_title = QLabel()
+        self.lbl_title.setStyleSheet("color: #ffffff; font-size: 12pt; font-weight: bold;")
+        l.addWidget(self.lbl_title)
+        self.lbl_body = QLabel()
+        self.lbl_body.setWordWrap(True)
+        self.lbl_body.setStyleSheet("color: #c5c8ce; font-size: 10pt;")
+        l.addWidget(self.lbl_body, 1)
+
+        bot = QHBoxLayout()
+        self.lbl_step = QLabel()
+        self.lbl_step.setStyleSheet("color: #8c9099;")
+        bot.addWidget(self.lbl_step)
+        bot.addStretch()
+        self.btn_prev = QPushButton("Back")
+        self.btn_prev.clicked.connect(lambda: self._go(-1))
+        bot.addWidget(self.btn_prev)
+        self.btn_next = QPushButton("Next")
+        self.btn_next.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none;")
+        self.btn_next.clicked.connect(self._next_or_finish)
+        bot.addWidget(self.btn_next)
+        l.addLayout(bot)
+        self._render()
+
+    def _go(self, delta):
+        self._idx = max(0, min(len(self.STEPS) - 1, self._idx + delta))
+        self._render()
+
+    def _next_or_finish(self):
+        if self._idx >= len(self.STEPS) - 1:
+            self.accept()
+        else:
+            self._go(1)
+
+    def _render(self):
+        title, body = self.STEPS[self._idx]
+        self.lbl_title.setText(title)
+        self.lbl_body.setText(body)
+        self.lbl_step.setText(f"Step {self._idx + 1} of {len(self.STEPS)}")
+        self.btn_prev.setEnabled(self._idx > 0)
+        self.btn_next.setText("Finish" if self._idx == len(self.STEPS) - 1 else "Next")
+
+
+class TipOfTheDayDialog(QDialog):
+    """Інтерактивний діалог Tip of the Day."""
+    TIPS = [
+        "Press Shift+F10 to run the active Python file and watch loops, arrays, and classes animate in the right panel.",
+        "Use Ctrl+D in the editor or project tree to open Compare With... and inspect a colored unified diff between two files.",
+        "Every time you save a file (Ctrl+S), Local History automatically records a snapshot you can diff or revert anytime.",
+        "Use Alt+F7 or Ctrl+F to search across your code, and Ctrl+Alt+S to customize themes, fonts, and IDE settings.",
+        "In Clone Repository, enable Shallow clone with depth=1 to download large GitHub or GitLab repositories in seconds.",
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Tip of the Day")
+        self.resize(500, 240)
+        self._idx = 0
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+        """)
+        l = QVBoxLayout(self)
+        l.setContentsMargins(20, 18, 20, 16)
+        l.setSpacing(12)
+        l.addWidget(QLabel("<h3 style='margin:0;color:#ffffff;'>💡 Tip of the Day</h3>"))
+        self.lbl = QLabel()
+        self.lbl.setWordWrap(True)
+        self.lbl.setStyleSheet("background-color: #2b2d30; padding: 14px; border-radius: 6px; border: 1px solid #393b40; color: #dfe1e5;")
+        l.addWidget(self.lbl, 1)
+
+        bot = QHBoxLayout()
+        btn_prev = QPushButton("Previous Tip")
+        btn_prev.clicked.connect(lambda: self._step(-1))
+        bot.addWidget(btn_prev)
+        btn_next = QPushButton("Next Tip")
+        btn_next.clicked.connect(lambda: self._step(1))
+        bot.addWidget(btn_next)
+        bot.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: none;")
+        btn_close.clicked.connect(self.accept)
+        bot.addWidget(btn_close)
+        l.addLayout(bot)
+        self._render()
+
+    def _step(self, d):
+        self._idx = (self._idx + d) % len(self.TIPS)
+        self._render()
+
+    def _render(self):
+        self.lbl.setText(self.TIPS[self._idx])
+
+
 class MainWindow(QMainWindow):
 
     def _get_current_git_branch_fast(self):
@@ -16477,33 +17688,15 @@ class MainWindow(QMainWindow):
         if not self.is_plugin_enabled("micro_http_client"):
             QMessageBox.warning(self, "HTTP Client", "Плагін HTTP Client вимкнено в налаштуваннях Plugins.")
             return
-        dlg = QDialog(self)
-        dlg.setWindowTitle("HTTP Client")
-        dlg.resize(480, 320)
-        dlg.setStyleSheet("background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI';")
-        layout = QVBoxLayout(dlg)
-        hdr = QLabel("<b>📡 HTTP Client - Request Tester</b>")
-        hdr.setStyleSheet("color: #ffffff; font-size: 11pt;")
-        layout.addWidget(hdr)
-        url_edit = QLineEdit("http://localhost:8000/api/v1/resource")
-        url_edit.setStyleSheet("background-color: #2b2d30; color: #ffffff; padding: 6px; border: 1px solid #393b40; border-radius: 4px;")
-        layout.addWidget(url_edit)
-        res_box = QTextEdit()
-        res_box.setReadOnly(True)
-        res_box.setPlainText("HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"status\": \"success\",\n  \"plugin\": \"HTTP Client 263.7307.351\",\n  \"response_time\": \"42ms\"\n}")
-        res_box.setStyleSheet("background-color: #18191b; color: #68D391; font-family: monospace; border: 1px solid #282a2e;")
-        layout.addWidget(res_box, 1)
-        btn_close = QPushButton("Close")
-        btn_close.setStyleSheet("background-color: #3574f0; color: #ffffff; padding: 6px 14px; border-radius: 4px; font-weight: bold;")
-        btn_close.clicked.connect(dlg.accept)
-        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+        dlg = HttpClientDialog(parent=self)
         dlg.exec()
 
     def on_ai_assistant_clicked(self):
         if not self.is_plugin_enabled("air"):
             QMessageBox.warning(self, "AI Assistant", "Плагін Air (AI Assistant) вимкнено в налаштуваннях Plugins.")
             return
-        QMessageBox.information(self, "AI Assistant", "Air (AI Assistant): контекстний аналіз та автогенерація коду активні.")
+        dlg = AIAssistantDialog(self, parent=self)
+        dlg.exec()
 
     def on_database_tool_clicked(self):
         if not self.is_plugin_enabled("db_tools"):
@@ -17448,19 +18641,20 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage(f"Створено scratch file: scratch_{idx}.py", 2000)
 
     def open_vcs_dialog(self):
-        url, ok = QInputDialog.getText(self, "Project from Version Control", "Git Repository URL:")
-        if ok and url.strip():
-            dest = QFileDialog.getExistingDirectory(self, "Виберіть папку для клонування проєкту")
-            if dest:
-                proj_name = url.strip().split("/")[-1].replace(".git", "") or "gitProject"
-                target = os.path.join(dest, proj_name)
-                os.makedirs(target, exist_ok=True)
-                main_f = os.path.join(target, "main.py")
-                if not os.path.exists(main_f):
-                    with open(main_f, "w", encoding="utf-8") as f:
-                        f.write(f"# Cloned from {url}\nprint('Git project initialized')\n")
-                self.load_project_folder(target)
-                QMessageBox.information(self, "VCS", f"Проєкт успішно клоновано в:\n{target}")
+        dlg = CloneRepositoryDialog(parent=self)
+        if dlg.exec() and dlg.cloned_path and os.path.exists(dlg.cloned_path):
+            add_recent_project(dlg.cloned_path)
+            if hasattr(self, "refresh_recent_projects_cards"):
+                self.refresh_recent_projects_cards()
+            reply = QMessageBox.question(
+                self,
+                "Open Cloned Project",
+                f"Repository successfully cloned to:\n{dlg.cloned_path}\n\nOpen this project now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.load_project_folder(dlg.cloned_path)
 
     def close_project(self):
         if hasattr(self, "session_state"):
@@ -17590,9 +18784,45 @@ class MainWindow(QMainWindow):
 
     def print_file(self):
         editor = self.current_editor()
-        if editor:
-            doc = editor.document()
-            QMessageBox.information(self, "Print", f"Друк файлу: {doc.blockCount()} рядків надіслано на системний принтер.")
+        if not editor:
+            return
+        doc = editor.document()
+        try:
+            from PyQt6.QtPrintSupport import QPrinter, QPrintDialog
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            dlg = QPrintDialog(printer, self)
+            dlg.setWindowTitle("Print File")
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                doc.print(printer)
+                self.status_bar.showMessage("Документ надіслано на друк", 2500)
+                return
+        except Exception:
+            out_pdf, _ = QFileDialog.getSaveFileName(self, "Export Print PDF", "document.pdf", "PDF Files (*.pdf)")
+            if out_pdf:
+                from PyQt6.QtGui import QPdfWriter
+                writer = QPdfWriter(out_pdf)
+                doc.print(writer)
+                self.status_bar.showMessage(f"Збережено для друку: {os.path.basename(out_pdf)}", 2500)
+
+    def show_code_diagram(self, target_path=None):
+        editor = self.current_editor()
+        path = target_path or (self.file_paths.get(editor) if editor else "") or ""
+        code = ""
+        if editor and (not target_path or self.file_paths.get(editor) == target_path):
+            code = editor.toPlainText()
+        elif path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    code = f.read()
+            except Exception:
+                code = ""
+        if hasattr(self, "anim_widget") and self.anim_widget and code:
+            try:
+                self.anim_widget.analyze_and_render(code)
+            except Exception:
+                pass
+        dlg = CodeDiagramDialog(path, code, parent=self)
+        dlg.exec()
 
     def comment_current_editor(self):
         editor = self.current_editor()
@@ -18673,7 +19903,7 @@ class MainWindow(QMainWindow):
         mark_menu.addAction("Resource Root")
 
         diag_menu = menu.addMenu("Diagrams")
-        diag_menu.addAction("Show Diagram...", lambda: QMessageBox.information(self, "Diagrams", "Діаграма класів та блок-схеми активні у правому вікні."))
+        diag_menu.addAction("Show Diagram...", self.show_code_diagram)
 
         menu.addAction("Create Gist...", self.create_gist_action)
 
@@ -18899,7 +20129,7 @@ class MainWindow(QMainWindow):
         mark_menu.addAction("Resource Root")
 
         diag_menu = menu.addMenu("Diagrams")
-        diag_menu.addAction("Show Diagram...", lambda: QMessageBox.information(self, "Diagrams", "Діаграма класів побудована у правому вікні."))
+        diag_menu.addAction("Show Diagram...", lambda _c=False, p=path: self.show_code_diagram(p))
 
         menu.addAction("Create Gist...", self.create_gist_action)
 
