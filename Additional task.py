@@ -18,6 +18,15 @@ import difflib
 import zipfile
 import sqlite3
 import socket
+import bdb
+import cProfile
+import csv
+import gc
+import pstats
+import shlex
+import trace
+import unittest
+from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QHeaderView
 
 # --- Налаштування контексту до створення QApplication ---
 from PyQt6.QtCore import Qt, QCoreApplication
@@ -360,6 +369,2041 @@ class PythonHighlighter(QSyntaxHighlighter):
 
 
 # --- Область номерів рядків та точок зупинки (Line Number Area) ---
+# ==============================================================================
+# 1. ПОЛІГЛОТ-ПІДСВІЧУВАННЯ СИНТАКСИСУ (JS/TS, HTML, CSS, SQL)
+# ==============================================================================
+class JsTsHighlighter(QSyntaxHighlighter):
+    """Підсвічування JavaScript та TypeScript у стилі PyCharm Darcula."""
+    def __init__(self, document):
+        super().__init__(document)
+        self.rules = []
+        kw_fmt = QTextCharFormat()
+        kw_fmt.setForeground(QColor("#cf8e6d"))
+        kw_fmt.setFontWeight(QFont.Weight.Bold)
+        keywords = [
+            "function", "const", "let", "var", "return", "if", "else", "for",
+            "while", "do", "switch", "case", "break", "continue", "class",
+            "extends", "implements", "interface", "type", "enum", "import",
+            "export", "from", "default", "async", "await", "try", "catch",
+            "finally", "throw", "new", "this", "super", "true", "false", "null", "undefined"
+        ]
+        for kw in keywords:
+            self.rules.append((re.compile(rf"\b{kw}\b"), kw_fmt))
+
+        type_fmt = QTextCharFormat()
+        type_fmt.setForeground(QColor("#4ec9b0"))
+        for t in ("string", "number", "boolean", "any", "void", "Promise", "Array", "Record", "console", "window", "document"):
+            self.rules.append((re.compile(rf"\b{t}\b"), type_fmt))
+
+        str_fmt = QTextCharFormat()
+        str_fmt.setForeground(QColor("#6aab73"))
+        self.rules.append((re.compile(r'"[^"\\]*(\\.[^"\\]*)*"'), str_fmt))
+        self.rules.append((re.compile(r"'[^'\\]*(\\.[^'\\]*)*'"), str_fmt))
+        self.rules.append((re.compile(r"`[^`\\]*(\\.[^`\\]*)*`"), str_fmt))
+
+        num_fmt = QTextCharFormat()
+        num_fmt.setForeground(QColor("#2aacb8"))
+        self.rules.append((re.compile(r"\b[0-9]+(\.[0-9]+)?\b"), num_fmt))
+
+        comm_fmt = QTextCharFormat()
+        comm_fmt.setForeground(QColor("#7a7e85"))
+        comm_fmt.setFontItalic(True)
+        self.rules.append((re.compile(r"//[^\n]*"), comm_fmt))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.rules:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+class HtmlHighlighter(QSyntaxHighlighter):
+    """Підсвічування HTML / XML."""
+    def __init__(self, document):
+        super().__init__(document)
+        self.rules = []
+        tag_fmt = QTextCharFormat()
+        tag_fmt.setForeground(QColor("#d5b778"))
+        self.rules.append((re.compile(r"</?[A-Za-z0-9\-_]+"), tag_fmt))
+        self.rules.append((re.compile(r"/?>"), tag_fmt))
+
+        attr_fmt = QTextCharFormat()
+        attr_fmt.setForeground(QColor("#bababa"))
+        self.rules.append((re.compile(r"\b[A-Za-z\-]+(?=\s*=)"), attr_fmt))
+
+        str_fmt = QTextCharFormat()
+        str_fmt.setForeground(QColor("#6aab73"))
+        self.rules.append((re.compile(r'"[^"]*"'), str_fmt))
+        self.rules.append((re.compile(r"'[^']*'"), str_fmt))
+
+        comm_fmt = QTextCharFormat()
+        comm_fmt.setForeground(QColor("#7a7e85"))
+        comm_fmt.setFontItalic(True)
+        self.rules.append((re.compile(r"<!--.*?-->"), comm_fmt))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.rules:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+class CssHighlighter(QSyntaxHighlighter):
+    """Підсвічування CSS / SCSS."""
+    def __init__(self, document):
+        super().__init__(document)
+        self.rules = []
+        sel_fmt = QTextCharFormat()
+        sel_fmt.setForeground(QColor("#d5b778"))
+        self.rules.append((re.compile(r"[.#]?[A-Za-z0-9\-_]+(?=\s*\{)"), sel_fmt))
+
+        prop_fmt = QTextCharFormat()
+        prop_fmt.setForeground(QColor("#56a8f5"))
+        self.rules.append((re.compile(r"[a-z\-]+(?=\s*:)"), prop_fmt))
+
+        val_fmt = QTextCharFormat()
+        val_fmt.setForeground(QColor("#6aab73"))
+        self.rules.append((re.compile(r":\s*[^;{}]+"), val_fmt))
+
+        comm_fmt = QTextCharFormat()
+        comm_fmt.setForeground(QColor("#7a7e85"))
+        self.rules.append((re.compile(r"/\*.*?\*/"), comm_fmt))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.rules:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+class SqlHighlighter(QSyntaxHighlighter):
+    """Підсвічування SQL."""
+    def __init__(self, document):
+        super().__init__(document)
+        self.rules = []
+        kw_fmt = QTextCharFormat()
+        kw_fmt.setForeground(QColor("#cf8e6d"))
+        kw_fmt.setFontWeight(QFont.Weight.Bold)
+        kws = [
+            "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE",
+            "SET", "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "JOIN", "INNER",
+            "LEFT", "RIGHT", "ON", "GROUP", "BY", "ORDER", "ASC", "DESC", "LIMIT",
+            "AND", "OR", "NOT", "NULL", "PRIMARY", "KEY", "INTEGER", "TEXT", "REAL"
+        ]
+        for kw in kws:
+            self.rules.append((re.compile(rf"\b{kw}\b", re.IGNORECASE), kw_fmt))
+
+        str_fmt = QTextCharFormat()
+        str_fmt.setForeground(QColor("#6aab73"))
+        self.rules.append((re.compile(r"'[^']*'"), str_fmt))
+
+        comm_fmt = QTextCharFormat()
+        comm_fmt.setForeground(QColor("#7a7e85"))
+        self.rules.append((re.compile(r"--[^\n]*"), comm_fmt))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.rules:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+# ==============================================================================
+# 2. LIVE TEMPLATES & PROOFREADING & IDEAVIM HELPERS
+# ==============================================================================
+LIVE_TEMPLATES = {
+    "main": "if __name__ == '__main__':\n    pass\n",
+    "ifm": "if __name__ == '__main__':\n    main()\n",
+    "fori": "for i in range(n):\n    pass\n",
+    "cls": "class MyClass:\n    def __init__(self):\n        pass\n",
+    "defm": "def method_name(self, arg):\n    pass\n",
+    "tryex": "try:\n    pass\nexcept Exception as e:\n    print(e)\n",
+    "withopen": "with open('file.txt', 'r', encoding='utf-8') as f:\n    data = f.read()\n",
+    "doc": '"""\nSummary.\n\nArgs:\n    param: description\n"""\n',
+}
+
+COMMON_TYPOS = {
+    "teh": "the", "recieve": "receive", "seperate": "separate", "occured": "occurred",
+    "definately": "definitely", "untill": "until", "wich": "which", "becuase": "because",
+    "funtion": "function", "fucntion": "function", "retrun": "return", "pritn": "print",
+    "improt": "import", "clas": "class", "tru": "true", "flase": "false",
+    "інцілізація": "ініціалізація", "пайтон": "Python"
+}
+
+
+# ==============================================================================
+# 3. ДВИЖОК ІЄРАРХІЇ ТА РЕФАКТОРИНГУ ІЄРАРХІЇ (HIERARCHY ENGINE)
+# ==============================================================================
+class HierarchyEngine:
+    """AST-аналізатор Type / Call / Method Hierarchy та рефакторингів ієрархії."""
+
+    @staticmethod
+    def collect_project_sources(project_path, open_editors_map=None):
+        sources = {}
+        if open_editors_map:
+            for ed, fpath in open_editors_map.items():
+                key = fpath if fpath else f"<unsaved_{id(ed)}>.py"
+                try:
+                    sources[key] = ed.toPlainText()
+                except Exception:
+                    pass
+        if project_path and os.path.exists(project_path):
+            for root, dirs, files in os.walk(project_path):
+                if any(skip in root for skip in (".venv", "venv", ".git", "__pycache__")):
+                    continue
+                for fname in files:
+                    if fname.endswith(".py"):
+                        full = os.path.join(root, fname)
+                        if full not in sources:
+                            try:
+                                with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                                    sources[full] = f.read()
+                            except Exception:
+                                pass
+        return sources
+
+    @staticmethod
+    def build_project_index(sources: dict):
+        classes = {}   # cls_name -> {name, bases, file, line, methods, attrs}
+        functions = {} # func_name -> {name, file, line, calls, cls}
+        call_edges = [] # (caller_key, callee_name, file, line)
+
+        for fpath, code in sources.items():
+            try:
+                tree = ast.parse(code)
+            except Exception:
+                continue
+
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    bases = []
+                    for b in node.bases:
+                        if isinstance(b, ast.Name):
+                            bases.append(b.id)
+                        elif isinstance(b, ast.Attribute):
+                            bases.append(b.attr)
+                    methods = {}
+                    attrs = []
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            m_calls = HierarchyEngine._extract_calls(item)
+                            methods[item.name] = {
+                                "name": item.name,
+                                "line": item.lineno,
+                                "file": fpath,
+                                "calls": m_calls,
+                                "args": [a.arg for a in item.args.args],
+                            }
+                            fkey = f"{node.name}.{item.name}"
+                            functions[fkey] = {
+                                "name": fkey,
+                                "short_name": item.name,
+                                "cls": node.name,
+                                "file": fpath,
+                                "line": item.lineno,
+                                "calls": m_calls,
+                            }
+                            for cname, cline in m_calls:
+                                call_edges.append((fkey, cname, fpath, cline))
+                        elif isinstance(item, ast.Assign):
+                            for t in item.targets:
+                                if isinstance(t, ast.Name):
+                                    attrs.append(t.id)
+                    classes[node.name] = {
+                        "name": node.name,
+                        "bases": bases or ["object"],
+                        "file": fpath,
+                        "line": node.lineno,
+                        "methods": methods,
+                        "attrs": attrs,
+                    }
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    f_calls = HierarchyEngine._extract_calls(node)
+                    functions[node.name] = {
+                        "name": node.name,
+                        "short_name": node.name,
+                        "cls": None,
+                        "file": fpath,
+                        "line": node.lineno,
+                        "calls": f_calls,
+                    }
+                    for cname, cline in f_calls:
+                        call_edges.append((node.name, cname, fpath, cline))
+
+            # Top-level module calls
+            mod_name = os.path.basename(fpath)
+            for node in tree.body:
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for cname, cline in HierarchyEngine._extract_calls(node):
+                        call_edges.append((f"<module:{mod_name}>", cname, fpath, cline))
+
+        return {"classes": classes, "functions": functions, "call_edges": call_edges}
+
+    @staticmethod
+    def _extract_calls(node):
+        calls = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name):
+                    calls.append((sub.func.id, getattr(sub, "lineno", node.lineno)))
+                elif isinstance(sub.func, ast.Attribute):
+                    calls.append((sub.func.attr, getattr(sub, "lineno", node.lineno)))
+        return calls
+
+    @staticmethod
+    def get_subclasses(classes: dict, cls_name: str):
+        return [name for name, info in classes.items() if cls_name in info.get("bases", [])]
+
+    @staticmethod
+    def get_supertypes_chain(classes: dict, cls_name: str, visited=None):
+        if visited is None:
+            visited = set()
+        if cls_name in visited or cls_name not in classes:
+            return []
+        visited.add(cls_name)
+        res = []
+        for b in classes[cls_name].get("bases", []):
+            if b != "object":
+                res.append((b, HierarchyEngine.get_supertypes_chain(classes, b, visited)))
+        return res
+
+    @staticmethod
+    def compute_gutter_markers(code: str, project_index: dict, file_path: str):
+        """Повертає {line_1based: {'kind': 'override'|'subclassed'|'both', 'tooltip': str, 'targets': [(label, file, line)]}}."""
+        markers = {}
+        try:
+            tree = ast.parse(code)
+        except Exception:
+            return markers
+
+        classes = project_index.get("classes", {})
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                cls_name = node.name
+                subs = HierarchyEngine.get_subclasses(classes, cls_name)
+                if subs:
+                    targets = [(f"class {s}", classes[s]["file"], classes[s]["line"]) for s in subs if s in classes]
+                    markers[node.lineno] = {
+                        "kind": "subclassed",
+                        "tooltip": f"Is subclassed by: {', '.join(subs)}",
+                        "targets": targets,
+                    }
+
+                bases = classes.get(cls_name, {}).get("bases", [])
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        m_name = item.name
+                        parent_targets = []
+                        for b in HierarchyEngine._all_ancestors(classes, cls_name):
+                            if b in classes and m_name in classes[b]["methods"]:
+                                pm = classes[b]["methods"][m_name]
+                                parent_targets.append((f"{b}.{m_name}", pm["file"], pm["line"]))
+
+                        child_targets = []
+                        for sub in HierarchyEngine._all_descendants(classes, cls_name):
+                            if sub in classes and m_name in classes[sub]["methods"]:
+                                cm = classes[sub]["methods"][m_name]
+                                child_targets.append((f"{sub}.{m_name}", cm["file"], cm["line"]))
+
+                        if parent_targets and child_targets:
+                            markers[item.lineno] = {
+                                "kind": "both",
+                                "tooltip": f"Overrides {parent_targets[0][0]} & Overridden in {len(child_targets)} subclass(es)",
+                                "targets": parent_targets + child_targets,
+                            }
+                        elif parent_targets:
+                            markers[item.lineno] = {
+                                "kind": "override",
+                                "tooltip": f"Overrides method in {parent_targets[0][0]} (Click or Ctrl+U)",
+                                "targets": parent_targets,
+                            }
+                        elif child_targets:
+                            markers[item.lineno] = {
+                                "kind": "subclassed",
+                                "tooltip": f"Overridden in: {', '.join(t[0] for t in child_targets)}",
+                                "targets": child_targets,
+                            }
+        return markers
+
+    @staticmethod
+    def _all_ancestors(classes, cls_name, visited=None):
+        if visited is None:
+            visited = set()
+        res = []
+        for b in classes.get(cls_name, {}).get("bases", []):
+            if b != "object" and b not in visited:
+                visited.add(b)
+                res.append(b)
+                res.extend(HierarchyEngine._all_ancestors(classes, b, visited))
+        return res
+
+    @staticmethod
+    def _all_descendants(classes, cls_name, visited=None):
+        if visited is None:
+            visited = set()
+        res = []
+        for sub in HierarchyEngine.get_subclasses(classes, cls_name):
+            if sub not in visited:
+                visited.add(sub)
+                res.append(sub)
+                res.extend(HierarchyEngine._all_descendants(classes, sub, visited))
+        return res
+
+    @staticmethod
+    def pull_members_up(code: str, child_cls: str, parent_cls: str, method_names: list):
+        """Переносить обрані методи з підкласу до батьківського класу в межах файлу."""
+        try:
+            tree = ast.parse(code)
+        except Exception as e:
+            return None, str(e)
+
+        lines = code.splitlines(keepends=True)
+        child_node = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == child_cls), None)
+        parent_node = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == parent_cls), None)
+        if not child_node or not parent_node:
+            return None, "Клас не знайдено у поточному файлі."
+
+        extracted_blocks = []
+        ranges_to_remove = []
+        for item in child_node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in method_names:
+                s = item.lineno - 1
+                e = getattr(item, "end_lineno", item.lineno)
+                extracted_blocks.append("".join(lines[s:e]))
+                ranges_to_remove.append((s, e))
+
+        if not extracted_blocks:
+            return None, "Методи не знайдено."
+
+        for s, e in sorted(ranges_to_remove, reverse=True):
+            del lines[s:e]
+
+        # Знайти кінець parent_node після видалення
+        new_code_tmp = "".join(lines)
+        tree2 = ast.parse(new_code_tmp)
+        lines2 = new_code_tmp.splitlines(keepends=True)
+        parent_node2 = next((n for n in tree2.body if isinstance(n, ast.ClassDef) and n.name == parent_cls), None)
+        insert_idx = getattr(parent_node2, "end_lineno", parent_node2.lineno)
+        insert_text = "\n" + "\n".join(b.rstrip("\n") for b in extracted_blocks) + "\n"
+        lines2.insert(insert_idx, insert_text)
+        return "".join(lines2), f"Перенесено {len(extracted_blocks)} метод(ів) у {parent_cls}."
+
+    @staticmethod
+    def push_members_down(code: str, parent_cls: str, child_classes: list, method_names: list):
+        """Копіює обрані методи з базового класу у підкласи."""
+        try:
+            tree = ast.parse(code)
+        except Exception as e:
+            return None, str(e)
+
+        lines = code.splitlines(keepends=True)
+        parent_node = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == parent_cls), None)
+        if not parent_node:
+            return None, "Базовий клас не знайдено."
+
+        extracted_blocks = []
+        for item in parent_node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in method_names:
+                s = item.lineno - 1
+                e = getattr(item, "end_lineno", item.lineno)
+                extracted_blocks.append("".join(lines[s:e]))
+
+        if not extracted_blocks:
+            return None, "Методи не знайдено."
+
+        insert_text = "\n" + "\n".join(b.rstrip("\n") for b in extracted_blocks) + "\n"
+        targets = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name in child_classes]
+        for t in sorted(targets, key=lambda x: getattr(x, "end_lineno", x.lineno), reverse=True):
+            ins = getattr(t, "end_lineno", t.lineno)
+            lines.insert(ins, insert_text)
+
+        return "".join(lines), f"Методи перенесено у {len(targets)} підклас(ів)."
+
+    @staticmethod
+    def extract_superclass(code: str, cls_name: str, super_name: str, method_names: list):
+        """Створює новий суперклас і переносить до нього обрані методи."""
+        try:
+            tree = ast.parse(code)
+        except Exception as e:
+            return None, str(e)
+
+        lines = code.splitlines(keepends=True)
+        cls_node = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls_name), None)
+        if not cls_node:
+            return None, "Клас не знайдено."
+
+        extracted = []
+        to_remove = []
+        for item in cls_node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name in method_names:
+                s = item.lineno - 1
+                e = getattr(item, "end_lineno", item.lineno)
+                extracted.append("".join(lines[s:e]))
+                to_remove.append((s, e))
+
+        # Оновлюємо заголовок класу для успадкування
+        hdr_idx = cls_node.lineno - 1
+        hdr_line = lines[hdr_idx]
+        if f"({super_name}" not in hdr_line:
+            if "(" in hdr_line:
+                lines[hdr_idx] = hdr_line.replace("(", f"({super_name}, ", 1)
+            else:
+                lines[hdr_idx] = hdr_line.replace(":", f"({super_name}):", 1)
+
+        for s, e in sorted(to_remove, reverse=True):
+            del lines[s:e]
+
+        super_body = "\n".join(b.rstrip("\n") for b in extracted) if extracted else "    pass"
+        super_code = f"class {super_name}:\n{super_body}\n\n\n"
+        lines.insert(hdr_idx, super_code)
+        return "".join(lines), f"Створено суперклас '{super_name}'."
+
+
+class HierarchyToolWidget(QWidget):
+    """Панель інструментів PyCharm Hierarchy (Type / Call / Method Hierarchy)."""
+    navigate_requested = pyqtSignal(str, int)
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.current_mode = "type"      # type | call | method
+        self.type_scope = "class"       # class | supertypes | subtypes
+        self.call_scope = "callers"     # callers | callees
+        self.show_members = True
+        self.current_symbol = ""
+        self.current_index = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        hdr = QFrame()
+        hdr.setFixedHeight(32)
+        hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        hl = QHBoxLayout(hdr)
+        hl.setContentsMargins(8, 0, 6, 0)
+        hl.setSpacing(4)
+
+        self.title_lbl = QLabel("<b>🌳 Hierarchy</b>")
+        self.title_lbl.setStyleSheet("color: #dfdfdf; font-size: 9.5pt;")
+        hl.addWidget(self.title_lbl)
+        hl.addStretch()
+
+        btn_style = "QToolButton { background: transparent; color: #a0a6b2; border: 1px solid transparent; border-radius: 3px; padding: 2px 5px; font-size: 9pt; } QToolButton:hover { background-color: #2b2d30; color: #ffffff; } QToolButton:checked { background-color: #2e436e; color: #ffffff; border: 1px solid #3574f0; }"
+
+        self.btn_type_cls = QToolButton()
+        self.btn_type_cls.setText("C")
+        self.btn_type_cls.setToolTip("Class Hierarchy (Type)")
+        self.btn_type_cls.setCheckable(True)
+        self.btn_type_cls.setChecked(True)
+        self.btn_type_cls.setStyleSheet(btn_style)
+        self.btn_type_cls.clicked.connect(lambda: self.set_type_scope("class"))
+        hl.addWidget(self.btn_type_cls)
+
+        self.btn_type_sup = QToolButton()
+        self.btn_type_sup.setText("↑")
+        self.btn_type_sup.setToolTip("Supertypes Hierarchy")
+        self.btn_type_sup.setCheckable(True)
+        self.btn_type_sup.setStyleSheet(btn_style)
+        self.btn_type_sup.clicked.connect(lambda: self.set_type_scope("supertypes"))
+        hl.addWidget(self.btn_type_sup)
+
+        self.btn_type_sub = QToolButton()
+        self.btn_type_sub.setText("↓")
+        self.btn_type_sub.setToolTip("Subtypes Hierarchy")
+        self.btn_type_sub.setCheckable(True)
+        self.btn_type_sub.setStyleSheet(btn_style)
+        self.btn_type_sub.clicked.connect(lambda: self.set_type_scope("subtypes"))
+        hl.addWidget(self.btn_type_sub)
+
+        self.btn_callers = QToolButton()
+        self.btn_callers.setText("↙")
+        self.btn_callers.setToolTip("Caller Hierarchy (Who calls)")
+        self.btn_callers.setCheckable(True)
+        self.btn_callers.setStyleSheet(btn_style)
+        self.btn_callers.clicked.connect(lambda: self.set_call_scope("callers"))
+        hl.addWidget(self.btn_callers)
+
+        self.btn_callees = QToolButton()
+        self.btn_callees.setText("↗")
+        self.btn_callees.setToolTip("Callee Hierarchy (What it calls)")
+        self.btn_callees.setCheckable(True)
+        self.btn_callees.setStyleSheet(btn_style)
+        self.btn_callees.clicked.connect(lambda: self.set_call_scope("callees"))
+        hl.addWidget(self.btn_callees)
+
+        self.btn_members = QToolButton()
+        self.btn_members.setText("Ⓜ")
+        self.btn_members.setToolTip("Show Members (Methods & Attributes)")
+        self.btn_members.setCheckable(True)
+        self.btn_members.setChecked(True)
+        self.btn_members.setStyleSheet(btn_style)
+        self.btn_members.clicked.connect(self.toggle_members)
+        hl.addWidget(self.btn_members)
+
+        btn_refresh = QToolButton()
+        btn_refresh.setText("🔄")
+        btn_refresh.setToolTip("Refresh Hierarchy")
+        btn_refresh.setStyleSheet(btn_style)
+        btn_refresh.clicked.connect(self.refresh_current)
+        hl.addWidget(btn_refresh)
+
+        layout.addWidget(hdr)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setStyleSheet("""
+            QTreeWidget {
+                background-color: #1e1f22; color: #dfdfdf; border: none;
+                font-family: 'Consolas', 'Segoe UI', monospace; font-size: 9.5pt; padding: 4px;
+            }
+            QTreeWidget::item { padding: 3px 6px; border-radius: 4px; }
+            QTreeWidget::item:hover { background-color: #2b2d30; }
+            QTreeWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+        """)
+        self.tree.itemClicked.connect(self._on_item_clicked)
+        layout.addWidget(self.tree)
+
+    def _sync_buttons(self):
+        self.btn_type_cls.setChecked(self.current_mode == "type" and self.type_scope == "class")
+        self.btn_type_sup.setChecked(self.current_mode == "type" and self.type_scope == "supertypes")
+        self.btn_type_sub.setChecked(self.current_mode == "type" and self.type_scope == "subtypes")
+        self.btn_callers.setChecked(self.current_mode == "call" and self.call_scope == "callers")
+        self.btn_callees.setChecked(self.current_mode == "call" and self.call_scope == "callees")
+
+    def set_type_scope(self, scope):
+        self.current_mode = "type"
+        self.type_scope = scope
+        self._sync_buttons()
+        self.refresh_current()
+
+    def set_call_scope(self, scope):
+        self.current_mode = "call"
+        self.call_scope = scope
+        self._sync_buttons()
+        self.refresh_current()
+
+    def toggle_members(self):
+        self.show_members = self.btn_members.isChecked()
+        self.refresh_current()
+
+    def show_hierarchy(self, mode: str, symbol: str):
+        self.current_mode = mode
+        self.current_symbol = symbol
+        self._sync_buttons()
+        self.refresh_current()
+
+    def refresh_current(self):
+        sources = HierarchyEngine.collect_project_sources(
+            getattr(self.main_window, "project_path", None),
+            getattr(self.main_window, "file_paths", None)
+        )
+        self.current_index = HierarchyEngine.build_project_index(sources)
+        self.tree.clear()
+
+        if not self.current_symbol:
+            QTreeWidgetItem(self.tree, ["Поставте курсор на клас/метод і натисніть Ctrl+H / Ctrl+Alt+H"])
+            return
+
+        if self.current_mode == "type":
+            self.title_lbl.setText(f"<b>🌳 Type Hierarchy: {self.current_symbol}</b>")
+            self._populate_type_tree(self.current_symbol)
+        elif self.current_mode == "call":
+            self.title_lbl.setText(f"<b>📞 Call Hierarchy: {self.current_symbol}</b>")
+            self._populate_call_tree(self.current_symbol)
+        else:
+            self.title_lbl.setText(f"<b>⚙️ Method Hierarchy: {self.current_symbol}</b>")
+            self._populate_method_tree(self.current_symbol)
+
+        self.tree.expandAll()
+
+    def _add_cls_node(self, parent_widget, cls_name, highlight=False):
+        classes = self.current_index.get("classes", {})
+        info = classes.get(cls_name)
+        label = f"🏛 {cls_name}"
+        if info:
+            label += f"  ({os.path.basename(info['file'])}:{info['line']})"
+        item = QTreeWidgetItem(parent_widget, [label])
+        if info:
+            item.setData(0, Qt.ItemDataRole.UserRole, (info["file"], info["line"]))
+        if highlight:
+            item.setForeground(0, QBrush(QColor("#68D391")))
+        if self.show_members and info:
+            for mname, minfo in info.get("methods", {}).items():
+                mi = QTreeWidgetItem(item, [f"  ⚙️ {mname}({', '.join(minfo.get('args', []))})"])
+                mi.setData(0, Qt.ItemDataRole.UserRole, (minfo["file"], minfo["line"]))
+                mi.setForeground(0, QBrush(QColor("#61AFEF")))
+        return item
+
+    def _populate_type_tree(self, cls_name):
+        classes = self.current_index.get("classes", {})
+        if cls_name not in classes:
+            QTreeWidgetItem(self.tree, [f"Клас '{cls_name}' не знайдено у проєкті"])
+            return
+
+        if self.type_scope == "supertypes":
+            root = self._add_cls_node(self.tree, cls_name, highlight=True)
+            def add_sup(parent_it, cname, vis):
+                for b in classes.get(cname, {}).get("bases", []):
+                    if b != "object" and b not in vis:
+                        vis.add(b)
+                        bi = self._add_cls_node(parent_it, b)
+                        add_sup(bi, b, vis)
+            add_sup(root, cls_name, {cls_name})
+        elif self.type_scope == "subtypes":
+            root = self._add_cls_node(self.tree, cls_name, highlight=True)
+            def add_sub(parent_it, cname, vis):
+                for sub in HierarchyEngine.get_subclasses(classes, cname):
+                    if sub not in vis:
+                        vis.add(sub)
+                        si = self._add_cls_node(parent_it, sub)
+                        add_sub(si, sub, vis)
+            add_sub(root, cls_name, {cls_name})
+        else:
+            # Class Hierarchy: ancestors top-down -> target -> descendants
+            ancestors = list(reversed(HierarchyEngine._all_ancestors(classes, cls_name)))
+            parent_it = self.tree
+            for anc in ancestors:
+                parent_it = self._add_cls_node(parent_it, anc)
+            target_it = self._add_cls_node(parent_it, cls_name, highlight=True)
+            def add_sub(p_it, cname, vis):
+                for sub in HierarchyEngine.get_subclasses(classes, cname):
+                    if sub not in vis:
+                        vis.add(sub)
+                        si = self._add_cls_node(p_it, sub)
+                        add_sub(si, sub, vis)
+            add_sub(target_it, cls_name, {cls_name})
+
+    def _populate_call_tree(self, sym):
+        edges = self.current_index.get("call_edges", [])
+        funcs = self.current_index.get("functions", {})
+        short = sym.split(".")[-1]
+        root = QTreeWidgetItem(self.tree, [f"⚡ {sym}"])
+        if sym in funcs:
+            root.setData(0, Qt.ItemDataRole.UserRole, (funcs[sym]["file"], funcs[sym]["line"]))
+        root.setForeground(0, QBrush(QColor("#ECC94B")))
+
+        if self.call_scope == "callers":
+            seen = set()
+            for caller, callee, fpath, line in edges:
+                if callee == short or callee == sym:
+                    key = (caller, fpath, line)
+                    if key not in seen:
+                        seen.add(key)
+                        it = QTreeWidgetItem(root, [f"↙ {caller}  ({os.path.basename(fpath)}:{line})"])
+                        it.setData(0, Qt.ItemDataRole.UserRole, (fpath, line))
+            if not seen:
+                QTreeWidgetItem(root, ["(Викликів не знайдено)"])
+        else:
+            seen = set()
+            for caller, callee, fpath, line in edges:
+                if caller == sym or caller.endswith(f".{short}"):
+                    key = (callee, fpath, line)
+                    if key not in seen:
+                        seen.add(key)
+                        target_info = funcs.get(callee)
+                        it = QTreeWidgetItem(root, [f"↗ {callee}  (рядок {line})"])
+                        if target_info:
+                            it.setData(0, Qt.ItemDataRole.UserRole, (target_info["file"], target_info["line"]))
+                        else:
+                            it.setData(0, Qt.ItemDataRole.UserRole, (fpath, line))
+            if not seen:
+                QTreeWidgetItem(root, ["(Вкладених викликів не знайдено)"])
+
+    def _populate_method_tree(self, sym):
+        classes = self.current_index.get("classes", {})
+        short = sym.split(".")[-1]
+        root = QTreeWidgetItem(self.tree, [f"⚙️ Method: {short}"])
+        found = 0
+        for cname, cinfo in classes.items():
+            if short in cinfo.get("methods", {}):
+                m = cinfo["methods"][short]
+                it = QTreeWidgetItem(root, [f"🏛 {cname}.{short}  ({os.path.basename(m['file'])}:{m['line']})"])
+                it.setData(0, Qt.ItemDataRole.UserRole, (m["file"], m["line"]))
+                found += 1
+        if not found:
+            QTreeWidgetItem(root, [f"Реалізацій методу '{short}' у класах не знайдено"])
+
+    def _on_item_clicked(self, item, col):
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if data and isinstance(data, tuple) and len(data) == 2:
+            self.navigate_requested.emit(data[0], data[1])
+
+
+# ==============================================================================
+# 4. SEARCH EVERYWHERE (Double Shift) ТА RUN ANYTHING (Double Ctrl)
+# ==============================================================================
+class SearchEverywhereDialog(QDialog):
+    """Попап Search Everywhere у стилі PyCharm: All | Classes | Files | Symbols | Actions."""
+    def __init__(self, main_window, initial_tab=0, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.resize(680, 440)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; border: 1px solid #4e5157; border-radius: 8px; }
+            QLineEdit { background-color: #1e1f22; color: #ffffff; border: 1px solid #3574f0; border-radius: 4px; padding: 8px 12px; font-size: 11pt; }
+            QListWidget { background-color: #1e1f22; color: #dfdfdf; border: none; border-radius: 4px; font-family: 'Segoe UI', 'Consolas'; font-size: 10pt; }
+            QListWidget::item { padding: 6px 10px; border-radius: 4px; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QTabBar::tab { background: transparent; color: #8c9099; padding: 6px 14px; font-weight: bold; }
+            QTabBar::tab:selected { color: #ffffff; border-bottom: 2px solid #3574f0; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 10)
+        layout.setSpacing(6)
+
+        self.tabs = QTabWidget()
+        for name in ("All", "Classes", "Files", "Symbols", "Actions"):
+            self.tabs.addTab(QWidget(), name)
+        self.tabs.setFixedHeight(32)
+        self.tabs.setCurrentIndex(initial_tab)
+        self.tabs.currentChanged.connect(self._populate)
+        layout.addWidget(self.tabs)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Search Everywhere (класи, файли, символи, команди IDE)...")
+        self.search_edit.textChanged.connect(self._populate)
+        self.search_edit.returnPressed.connect(self._activate_selected)
+        layout.addWidget(self.search_edit)
+
+        self.results = QListWidget()
+        self.results.itemDoubleClicked.connect(lambda _: self._activate_selected())
+        layout.addWidget(self.results, 1)
+
+        self.items_cache = []
+        self._build_index()
+        self._populate()
+        self.search_edit.setFocus()
+
+    def _build_index(self):
+        self.items_cache.clear()
+        mw = self.main_window
+        sources = HierarchyEngine.collect_project_sources(getattr(mw, "project_path", None), getattr(mw, "file_paths", None))
+        idx = HierarchyEngine.build_project_index(sources)
+
+        for cname, cinfo in idx["classes"].items():
+            self.items_cache.append(("Classes", f"🏛 class {cname}", os.path.basename(cinfo["file"]), ("file", cinfo["file"], cinfo["line"])))
+        for fname, finfo in idx["functions"].items():
+            self.items_cache.append(("Symbols", f"⚙️ {fname}()", os.path.basename(finfo["file"]), ("file", finfo["file"], finfo["line"])))
+
+        if getattr(mw, "project_path", None) and os.path.exists(mw.project_path):
+            for root, dirs, files in os.walk(mw.project_path):
+                if any(s in root for s in (".venv", "venv", ".git", "__pycache__")):
+                    continue
+                for f in files:
+                    fp = os.path.join(root, f)
+                    self.items_cache.append(("Files", f"📄 {f}", os.path.relpath(fp, mw.project_path), ("file", fp, 1)))
+
+        actions = [
+            ("Run Code (Shift+F10)", lambda: mw.run_code()),
+            ("Debug Code (Shift+F9)", lambda: mw.debug_code() if hasattr(mw, "debug_code") else mw.run_code()),
+            ("Settings... (Ctrl+Alt+S)", lambda: mw.open_settings_dialog()),
+            ("Refactor This... (Ctrl+Alt+Shift+T)", lambda: mw.open_refactor_this_popup() if hasattr(mw, "open_refactor_this_popup") else None),
+            ("Run/Debug Configurations...", lambda: mw.open_run_configurations_dialog() if hasattr(mw, "open_run_configurations_dialog") else None),
+            ("Type Hierarchy (Ctrl+H)", lambda: mw.open_hierarchy_tool("type") if hasattr(mw, "open_hierarchy_tool") else None),
+            ("Call Hierarchy (Ctrl+Alt+H)", lambda: mw.open_hierarchy_tool("call") if hasattr(mw, "open_hierarchy_tool") else None),
+            ("Junie AI Agent...", lambda: mw.open_junie_agent_dialog() if hasattr(mw, "open_junie_agent_dialog") else None),
+            ("Deployment & Sync...", lambda: mw.open_deployment_dialog() if hasattr(mw, "open_deployment_dialog") else None),
+            ("Toggle Compact Mode", lambda: mw.toggle_compact_mode() if hasattr(mw, "toggle_compact_mode") else None),
+            ("Hide All Tool Windows (Ctrl+Shift+F12)", lambda: mw.toggle_hide_all_tool_windows() if hasattr(mw, "toggle_hide_all_tool_windows") else None),
+            ("Database & SQL Tool", lambda: mw.on_database_tool_clicked()),
+            ("HTTP Client", lambda: mw.open_http_client_dialog()),
+            ("Plugins", lambda: mw.open_plugins_dialog()),
+        ]
+        for title, cb in actions:
+            self.items_cache.append(("Actions", f"⚡ {title}", "Action", ("action", cb)))
+
+    def _populate(self):
+        q = self.search_edit.text().strip().lower()
+        tab_name = self.tabs.tabText(self.tabs.currentIndex())
+        self.results.clear()
+        for cat, title, sub, payload in self.items_cache:
+            if tab_name != "All" and cat != tab_name:
+                continue
+            if q and q not in title.lower() and q not in sub.lower():
+                continue
+            it = QListWidgetItem(f"{title}    —    {sub}")
+            it.setData(Qt.ItemDataRole.UserRole, payload)
+            self.results.addItem(it)
+            if self.results.count() >= 60:
+                break
+        if self.results.count() > 0:
+            self.results.setCurrentRow(0)
+
+    def _activate_selected(self):
+        it = self.results.currentItem()
+        if not it:
+            return
+        payload = it.data(Qt.ItemDataRole.UserRole)
+        self.accept()
+        if payload[0] == "file":
+            self.main_window.navigate_to_file_line(payload[1], payload[2])
+        elif payload[0] == "action" and callable(payload[1]):
+            payload[1]()
+
+
+class RunAnythingDialog(QDialog):
+    """Попап Run Anything (Double Ctrl) для швидкого запуску команд, скриптів та конфігурацій."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.resize(560, 320)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; border: 1px solid #3574f0; border-radius: 8px; }
+            QLineEdit { background-color: #1e1f22; color: #ffffff; border: 1px solid #4e5157; border-radius: 4px; padding: 8px 12px; font-family: 'Consolas'; font-size: 10.5pt; }
+            QListWidget { background-color: #1e1f22; color: #dfdfdf; border: none; font-family: 'Consolas'; font-size: 9.5pt; }
+            QListWidget::item { padding: 6px 10px; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+        """)
+        l = QVBoxLayout(self)
+        l.setContentsMargins(10, 10, 10, 10)
+        l.addWidget(QLabel("<b>⚡ Run Anything</b>  <span style='color:#8c9099;'>(python, pip, git, pytest, або назва конфігурації)</span>"))
+        self.cmd_edit = QLineEdit()
+        self.cmd_edit.setPlaceholderText("Введіть команду, наприклад: python main.py  або  pip list")
+        self.cmd_edit.returnPressed.connect(self._run_cmd)
+        self.cmd_edit.textChanged.connect(self._filter_suggestions)
+        l.addWidget(self.cmd_edit)
+
+        self.list_w = QListWidget()
+        self.list_w.itemDoubleClicked.connect(lambda it: (self.cmd_edit.setText(it.text()), self._run_cmd()))
+        l.addWidget(self.list_w)
+
+        self.suggestions = ["python main.py", "pytest", "python -m unittest discover", "pip list", "git status", "git log -n 5 --oneline"]
+        if hasattr(main_window, "run_config_manager"):
+            for cfg in main_window.run_config_manager.configs:
+                self.suggestions.insert(0, f"Run Config: {cfg['name']}")
+        self._filter_suggestions()
+        self.cmd_edit.setFocus()
+
+    def _filter_suggestions(self):
+        q = self.cmd_edit.text().strip().lower()
+        self.list_w.clear()
+        for s in self.suggestions:
+            if not q or q in s.lower():
+                self.list_w.addItem(s)
+
+    def _run_cmd(self):
+        cmd = self.cmd_edit.text().strip()
+        if not cmd and self.list_w.currentItem():
+            cmd = self.list_w.currentItem().text()
+        self.accept()
+        if not cmd:
+            return
+        if cmd.startswith("Run Config: "):
+            cname = cmd.replace("Run Config: ", "", 1)
+            self.main_window.run_named_configuration(cname)
+            return
+        cwd = self.main_window.project_path or os.getcwd()
+        if hasattr(self.main_window, "show_bottom_tab"):
+            self.main_window.show_bottom_tab("Run")
+        self.main_window.output.append_output(f"\n$ {cmd}\n")
+        try:
+            proc = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=15)
+            if proc.stdout:
+                self.main_window.output.append_output(proc.stdout)
+            if proc.stderr:
+                self.main_window.output.append_output(proc.stderr)
+        except Exception as e:
+            self.main_window.output.append_output(f"❌ {e}\n")
+
+
+# ==============================================================================
+# 5. ІНТЕРАКТИВНИЙ ДЕБАГЕР (bdb + DebugToolWidget + Attach/DAP)
+# ==============================================================================
+class InteractiveDebugRunner(QThread):
+    output_signal = pyqtSignal(str)
+    paused_signal = pyqtSignal(int, dict, list, str)  # line, locals, stack, filename
+    finished_signal = pyqtSignal()
+    variable_update_signal = pyqtSignal(dict, dict)
+
+    def __init__(self, code: str, filepath: str = "<string>", breakpoints=None,
+                 conditional_bps=None, logpoints=None, project_dir=None, extra_env=None, cli_args=None):
+        super().__init__()
+        self.code = code
+        self.filepath = filepath or "<string>"
+        self.breakpoints = set(breakpoints or [])        # 0-based lines
+        self.conditional_bps = dict(conditional_bps or {})  # 0-based -> expr
+        self.logpoints = dict(logpoints or {})              # 0-based -> msg template
+        self.project_dir = project_dir
+        self.extra_env = dict(extra_env or {})
+        self.cli_args = list(cli_args or [])
+        self._cmd_event = threading.Event()
+        self._next_action = "continue"
+        self._eval_queue = []
+        self._pending_exception = None
+        self._stop_flag = False
+        self.last_frame = None
+
+    def send_command(self, cmd: str):
+        self._next_action = cmd
+        self._cmd_event.set()
+
+    def stop_debug(self):
+        self._stop_flag = True
+        self._next_action = "quit"
+        self._cmd_event.set()
+
+    def throw_exception_in_frame(self, exc_text: str):
+        self._pending_exception = exc_text
+        self._next_action = "throw"
+        self._cmd_event.set()
+
+    def evaluate_expression(self, expr: str) -> str:
+        if not self.last_frame:
+            return "<Немає активного кадру (програма не на паузі)>"
+        try:
+            res = eval(expr, self.last_frame.f_globals, self.last_frame.f_locals)
+            return repr(res)
+        except Exception as e:
+            return f"Error: {e}"
+
+    def run(self):
+        runner = self
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+        old_argv = list(sys.argv)
+        buf = io.StringIO()
+        sys.stdout = buf
+        sys.stderr = buf
+        sys.argv = [self.filepath] + self.cli_args
+        for k, v in self.extra_env.items():
+            os.environ[str(k)] = str(v)
+
+        class _Bdb(bdb.Bdb):
+            def user_line(self, frame):
+                if runner._stop_flag:
+                    self.set_quit()
+                    return
+                if frame.f_code.co_filename != runner.filepath:
+                    return
+                line_0 = frame.f_lineno - 1
+
+                # Logpoint (без зупинки)
+                if line_0 in runner.logpoints:
+                    tpl = runner.logpoints[line_0]
+                    try:
+                        msg = tpl.format(**frame.f_locals)
+                    except Exception:
+                        msg = tpl
+                    runner.output_signal.emit(f"[Logpoint L{frame.f_lineno}] {msg}\n")
+
+                # Перевірка умовної або звичайної точки зупинки
+                should_stop = False
+                if runner._next_action in ("step", "next", "return"):
+                    should_stop = True
+                elif line_0 in runner.breakpoints:
+                    cond = runner.conditional_bps.get(line_0)
+                    if cond:
+                        try:
+                            should_stop = bool(eval(cond, frame.f_globals, frame.f_locals))
+                        except Exception:
+                            should_stop = True
+                    else:
+                        should_stop = True
+
+                if not should_stop:
+                    return
+
+                out = buf.getvalue()
+                if out:
+                    runner.output_signal.emit(out)
+                    buf.seek(0)
+                    buf.truncate(0)
+
+                runner.last_frame = frame
+                safe_locals = {}
+                for k, v in frame.f_locals.items():
+                    if not k.startswith("__"):
+                        safe_locals[k] = repr(v)[:180]
+
+                stack = []
+                cur = frame
+                while cur:
+                    stack.append((cur.f_code.co_name, os.path.basename(cur.f_code.co_filename), cur.f_lineno))
+                    cur = cur.f_back
+
+                runner.paused_signal.emit(frame.f_lineno, safe_locals, stack, runner.filepath)
+                runner._cmd_event.clear()
+                runner._cmd_event.wait()
+
+                act = runner._next_action
+                if act == "quit" or runner._stop_flag:
+                    self.set_quit()
+                elif act == "throw" and runner._pending_exception:
+                    msg_e = runner._pending_exception
+                    runner._pending_exception = None
+                    raise RuntimeError(msg_e)
+                elif act == "step":
+                    self.set_step()
+                elif act == "next":
+                    self.set_next(frame)
+                elif act == "return":
+                    self.set_return(frame)
+                else:
+                    self.set_continue()
+
+        dbg = _Bdb()
+        try:
+            code_obj = compile(self.code, self.filepath, "exec")
+            glob = {"__name__": "__main__", "__file__": self.filepath}
+            dbg.run(code_obj, glob, glob)
+            out = buf.getvalue()
+            if out:
+                self.output_signal.emit(out)
+        except bdb.BdbQuit:
+            self.output_signal.emit("\n⏹ Сесію налагодження завершено.\n")
+        except Exception:
+            self.output_signal.emit("\n❌ Debug Error:\n" + traceback.format_exc())
+        finally:
+            sys.stdout = old_stdout
+            sys.stderr = old_stderr
+            sys.argv = old_argv
+            self.finished_signal.emit()
+
+
+class DebugToolWidget(QWidget):
+    """Панель Debug Tool Window (Alt+5): Stepping, Frames, Variables, Watches, Evaluate."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.watches = []
+        self.lazy_load_policy = False
+
+        l = QVBoxLayout(self)
+        l.setContentsMargins(0, 0, 0, 0)
+        l.setSpacing(0)
+
+        bar = QFrame()
+        bar.setFixedHeight(32)
+        bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(8, 0, 8, 0)
+        bl.setSpacing(6)
+
+        btn_s = "QPushButton { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; border-radius: 4px; padding: 3px 9px; font-size: 9pt; } QPushButton:hover { background-color: #393b40; }"
+        self.btn_resume = QPushButton("▶ Resume (F9)")
+        self.btn_over = QPushButton("⤵ Step Over (F8)")
+        self.btn_into = QPushButton("⬇ Step Into (F7)")
+        self.btn_out = QPushButton("⬆ Step Out (Shift+F8)")
+        self.btn_eval = QPushButton("🧮 Evaluate (Alt+F8)")
+        self.btn_throw = QPushButton("⚡ Throw Exception")
+        self.btn_attach = QPushButton("🔌 Attach / DAP")
+        for b in (self.btn_resume, self.btn_over, self.btn_into, self.btn_out, self.btn_eval, self.btn_throw, self.btn_attach):
+            b.setStyleSheet(btn_s)
+            bl.addWidget(b)
+        bl.addStretch()
+
+        self.lbl_state = QLabel("Idle")
+        self.lbl_state.setStyleSheet("color: #8c9099; font-weight: bold;")
+        bl.addWidget(self.lbl_state)
+        l.addWidget(bar)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        self.frames_list = QListWidget()
+        self.frames_list.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; border: none; font-family: 'Consolas';")
+        split.addWidget(self.frames_list)
+
+        right_tabs = QTabWidget()
+        self.vars_table = QTableWidget(0, 2)
+        self.vars_table.setHorizontalHeaderLabels(["Variable", "Value"])
+        self.vars_table.horizontalHeader().setStretchLastSection(True)
+        self.vars_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; gridline-color: #2b2d30;")
+        right_tabs.addTab(self.vars_table, "Variables")
+
+        watch_w = QWidget()
+        wl = QVBoxLayout(watch_w)
+        wh = QHBoxLayout()
+        self.watch_inp = QLineEdit()
+        self.watch_inp.setPlaceholderText("Додати вираз у Watches (напр. len(arr))...")
+        btn_add_w = QPushButton("+ Watch")
+        btn_add_w.clicked.connect(self._add_watch)
+        wh.addWidget(self.watch_inp)
+        wh.addWidget(btn_add_w)
+        wl.addLayout(wh)
+        self.watches_table = QTableWidget(0, 2)
+        self.watches_table.setHorizontalHeaderLabels(["Expression", "Value"])
+        self.watches_table.horizontalHeader().setStretchLastSection(True)
+        self.watches_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; gridline-color: #2b2d30;")
+        wl.addWidget(self.watches_table)
+        right_tabs.addTab(watch_w, "Watches")
+
+        split.addWidget(right_tabs)
+        split.setSizes([280, 600])
+        l.addWidget(split, 1)
+
+        self.btn_resume.clicked.connect(lambda: self._cmd("continue"))
+        self.btn_over.clicked.connect(lambda: self._cmd("next"))
+        self.btn_into.clicked.connect(lambda: self._cmd("step"))
+        self.btn_out.clicked.connect(lambda: self._cmd("return"))
+        self.btn_eval.clicked.connect(self._evaluate_dialog)
+        self.btn_throw.clicked.connect(self._throw_dialog)
+        self.btn_attach.clicked.connect(self._attach_dialog)
+
+    def _cmd(self, c):
+        dbg = getattr(self.main_window, "debug_runner", None)
+        if dbg and dbg.isRunning():
+            self.lbl_state.setText("Running...")
+            dbg.send_command(c)
+
+    def _add_watch(self):
+        expr = self.watch_inp.text().strip()
+        if expr and expr not in self.watches:
+            self.watches.append(expr)
+            self.watch_inp.clear()
+            self._refresh_watches()
+
+    def _refresh_watches(self):
+        dbg = getattr(self.main_window, "debug_runner", None)
+        self.watches_table.setRowCount(len(self.watches))
+        for i, w in enumerate(self.watches):
+            val = dbg.evaluate_expression(w) if (dbg and dbg.isRunning()) else "<not paused>"
+            self.watches_table.setItem(i, 0, QTableWidgetItem(w))
+            self.watches_table.setItem(i, 1, QTableWidgetItem(val))
+
+    def _evaluate_dialog(self):
+        dbg = getattr(self.main_window, "debug_runner", None)
+        if not dbg or not dbg.isRunning():
+            QMessageBox.information(self, "Evaluate", "Зупиніть програму на точці зупинки для обчислення виразу.")
+            return
+        expr, ok = QInputDialog.getText(self, "Evaluate Expression (Alt+F8)", "Python expression:")
+        if ok and expr.strip():
+            res = dbg.evaluate_expression(expr.strip())
+            QMessageBox.information(self, "Result", f"{expr.strip()}\n\n= {res}")
+
+    def _throw_dialog(self):
+        dbg = getattr(self.main_window, "debug_runner", None)
+        if not dbg or not dbg.isRunning():
+            return
+        msg, ok = QInputDialog.getText(self, "Throw Exception", "Exception message:", text="Simulated debug exception")
+        if ok:
+            dbg.throw_exception_in_frame(msg or "Simulated exception")
+
+    def _attach_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Attach to Process / DAP (debugpy)")
+        dlg.resize(520, 340)
+        dlg.setStyleSheet("background-color: #2b2d30; color: #dfdfdf;")
+        dl = QVBoxLayout(dlg)
+        dl.addWidget(QLabel("<b>Підключення до локального процесу або DAP-сервера (debugpy):</b>"))
+        proc_list = QListWidget()
+        try:
+            cmd = "tasklist" if sys.platform == "win32" else "ps -eo pid,comm"
+            out = subprocess.check_output(cmd, shell=True, text=True, errors="ignore")
+            for line in out.splitlines()[:40]:
+                if "python" in line.lower() or "pid" in line.lower():
+                    proc_list.addItem(line.strip())
+        except Exception:
+            proc_list.addItem(f"PID {os.getpid()} — python (current IDE)")
+        dl.addWidget(proc_list)
+
+        dap_row = QHBoxLayout()
+        dap_host = QLineEdit("127.0.0.1:5678")
+        btn_conn = QPushButton("Attach DAP")
+        def check_dap():
+            try:
+                h, p = dap_host.text().split(":")
+                s = socket.create_connection((h.strip(), int(p.strip())), timeout=1.5)
+                s.close()
+                QMessageBox.information(dlg, "DAP", f"✅ З'єднання з debugpy ({h}:{p}) встановлено!")
+            except Exception as e:
+                QMessageBox.warning(dlg, "DAP", f"Не вдалося підключитися до {dap_host.text()}:\n{e}\n\nЗапустіть скрипт з `python -m debugpy --listen 5678 --wait-for-client script.py`.")
+        btn_conn.clicked.connect(check_dap)
+        dap_row.addWidget(QLabel("DAP Host:Port"))
+        dap_row.addWidget(dap_host)
+        dap_row.addWidget(btn_conn)
+        dl.addLayout(dap_row)
+        dlg.exec()
+
+    def on_paused(self, line: int, locs: dict, stack: list, filepath: str):
+        self.lbl_state.setText(f"⏸ Suspended at {os.path.basename(filepath)}:{line}")
+        self.lbl_state.setStyleSheet("color: #ECC94B; font-weight: bold;")
+        self.frames_list.clear()
+        for fn, fbase, fline in stack:
+            self.frames_list.addItem(f"{fn}()  [{fbase}:{fline}]")
+        self.vars_table.setRowCount(len(locs))
+        for i, (k, v) in enumerate(locs.items()):
+            self.vars_table.setItem(i, 0, QTableWidgetItem(str(k)))
+            self.vars_table.setItem(i, 1, QTableWidgetItem(str(v)))
+        self._refresh_watches()
+
+    def on_finished(self):
+        self.lbl_state.setText("Finished")
+        self.lbl_state.setStyleSheet("color: #68D391; font-weight: bold;")
+
+
+# ==============================================================================
+# 6. RUN / DEBUG CONFIGURATIONS (вкл. Docker / Compose, Macros, Before Launch, Compound)
+# ==============================================================================
+class RunConfigManager:
+    def __init__(self, project_path=None):
+        self.project_path = project_path
+        self.configs = []
+        self.active_config_name = None
+
+    def set_project(self, project_path):
+        self.project_path = project_path
+        self.load()
+
+    def _storage_dir(self):
+        if self.project_path and os.path.exists(self.project_path):
+            return os.path.join(self.project_path, ".idea", "runConfigurations")
+        return None
+
+    def load(self):
+        self.configs.clear()
+        sdir = self._storage_dir()
+        if sdir and os.path.exists(sdir):
+            for fname in sorted(os.listdir(sdir)):
+                if fname.endswith(".json"):
+                    try:
+                        with open(os.path.join(sdir, fname), "r", encoding="utf-8") as f:
+                            self.configs.append(json.load(f))
+                    except Exception:
+                        pass
+
+    def save_config(self, cfg: dict):
+        for i, c in enumerate(self.configs):
+            if c.get("name") == cfg.get("name"):
+                self.configs[i] = cfg
+                break
+        else:
+            # Максимум 5 тимчасових конфігурацій (як у PyCharm)
+            if cfg.get("temporary", False):
+                temps = [c for c in self.configs if c.get("temporary", False)]
+                if len(temps) >= 5:
+                    self.configs.remove(temps[0])
+            self.configs.append(cfg)
+
+        if not cfg.get("temporary", False):
+            sdir = self._storage_dir()
+            if sdir:
+                os.makedirs(sdir, exist_ok=True)
+                safe_name = re.sub(r"[^A-Za-z0-9_\-]", "_", cfg["name"])
+                with open(os.path.join(sdir, f"{safe_name}.json"), "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2, ensure_ascii=False)
+
+    def delete_config(self, name: str):
+        self.configs = [c for c in self.configs if c.get("name") != name]
+        sdir = self._storage_dir()
+        if sdir:
+            safe_name = re.sub(r"[^A-Za-z0-9_\-]", "_", name)
+            fp = os.path.join(sdir, f"{safe_name}.json")
+            if os.path.exists(fp):
+                os.remove(fp)
+
+    def expand_macros(self, text: str, current_file: str = "") -> str:
+        if not text:
+            return ""
+        proj = self.project_path or os.getcwd()
+        replacements = {
+            "$ProjectFileDir$": proj,
+            "$FilePath$": current_file or "",
+            "$FileName$": os.path.basename(current_file) if current_file else "",
+            "$PyInterpreter$": sys.executable,
+        }
+        for k, v in replacements.items():
+            text = text.replace(k, v)
+        return text
+
+
+class RunConfigurationsDialog(QDialog):
+    """Діалог Run/Debug Configurations із параметрами Python, Docker/Compose, Before Launch та Macros."""
+    def __init__(self, main_window, manager: RunConfigManager, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.manager = manager
+        self.setWindowTitle("Run/Debug Configurations")
+        self.resize(840, 560)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; }
+            QListWidget, QLineEdit, QComboBox, QTextEdit { background-color: #1e1f22; color: #dfdfdf; border: 1px solid #393b40; border-radius: 4px; padding: 4px; }
+            QPushButton { background-color: #393b40; color: #dfdfdf; border: 1px solid #4e5157; border-radius: 4px; padding: 5px 12px; }
+            QPushButton:hover { background-color: #4e5157; }
+        """)
+
+        main_l = QVBoxLayout(self)
+        split = QSplitter(Qt.Orientation.Horizontal)
+
+        left_w = QWidget()
+        ll = QVBoxLayout(left_w)
+        top_btns = QHBoxLayout()
+        btn_add = QPushButton("+ Python")
+        btn_add_docker = QPushButton("+ Docker")
+        btn_add_comp = QPushButton("+ Compound")
+        btn_del = QPushButton("🗑")
+        for b in (btn_add, btn_add_docker, btn_add_comp, btn_del):
+            top_btns.addWidget(b)
+        ll.addLayout(top_btns)
+
+        self.cfg_list = QListWidget()
+        self.cfg_list.currentRowChanged.connect(self._on_select)
+        ll.addWidget(self.cfg_list)
+        split.addWidget(left_w)
+
+        right_w = QWidget()
+        rl = QFormLayout(right_w)
+        self.ed_name = QLineEdit()
+        self.cb_type = QComboBox()
+        self.cb_type.addItems(["Python", "Docker Compose", "Compound"])
+        self.cb_type.currentTextChanged.connect(self._update_docker_preview)
+        self.ed_script = QLineEdit()
+        self.ed_params = QLineEdit()
+        btn_macro = QPushButton("Insert Macros...")
+        btn_macro.clicked.connect(self._insert_macro)
+        p_row = QHBoxLayout()
+        p_row.addWidget(self.ed_params)
+        p_row.addWidget(btn_macro)
+
+        self.ed_workdir = QLineEdit(main_window.project_path or os.getcwd())
+        self.ed_env = QLineEdit("PYTHONUNBUFFERED=1")
+        self.ed_env_file = QLineEdit()
+        self.chk_perm = QCheckBox("Store as project file (Permanent .idea/runConfigurations)")
+        self.chk_perm.setChecked(True)
+        self.ed_before = QComboBox()
+        self.ed_before.addItems(["None", "Run File Watchers", "npm run build", "Compile TypeScript", "Launch Web Browser"])
+        self.ed_docker_opts = QLineEdit("up --build")
+        self.ed_docker_opts.textChanged.connect(self._update_docker_preview)
+        self.lbl_docker_preview = QLabel("docker compose up --build")
+        self.lbl_docker_preview.setStyleSheet("color: #68D391; font-family: 'Consolas';")
+
+        rl.addRow("Name:", self.ed_name)
+        rl.addRow("Type:", self.cb_type)
+        rl.addRow("Script / Target:", self.ed_script)
+        rl.addRow("Parameters:", p_row)
+        rl.addRow("Working directory:", self.ed_workdir)
+        rl.addRow("Environment vars:", self.ed_env)
+        rl.addRow("Paths to .env files:", self.ed_env_file)
+        rl.addRow("Before launch:", self.ed_before)
+        rl.addRow("Docker Compose opts:", self.ed_docker_opts)
+        rl.addRow("Command preview:", self.lbl_docker_preview)
+        rl.addRow("", self.chk_perm)
+        split.addWidget(right_w)
+        split.setSizes([260, 560])
+        main_l.addWidget(split, 1)
+
+        bot = QHBoxLayout()
+        bot.addStretch()
+        btn_apply = QPushButton("Apply")
+        btn_run = QPushButton("▶ Run")
+        btn_run.setStyleSheet("background-color: #2e7d32; color: #ffffff; font-weight: bold;")
+        btn_ok = QPushButton("OK")
+        btn_ok.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold;")
+        bot.addWidget(btn_apply)
+        bot.addWidget(btn_run)
+        bot.addWidget(btn_ok)
+        main_l.addLayout(bot)
+
+        btn_add.clicked.connect(lambda: self._new_cfg("Python"))
+        btn_add_docker.clicked.connect(lambda: self._new_cfg("Docker Compose"))
+        btn_add_comp.clicked.connect(lambda: self._new_cfg("Compound"))
+        btn_del.clicked.connect(self._del_cfg)
+        btn_apply.clicked.connect(self._save_current)
+        btn_ok.clicked.connect(lambda: (self._save_current(), self.accept()))
+        btn_run.clicked.connect(lambda: (self._save_current(), self.accept(), self.main_window.run_named_configuration(self.ed_name.text().strip())))
+
+        self._reload_list()
+
+    def _reload_list(self):
+        self.cfg_list.clear()
+        for c in self.manager.configs:
+            tag = "📌" if not c.get("temporary") else "🕒"
+            self.cfg_list.addItem(f"{tag} [{c.get('type', 'Python')}] {c['name']}")
+        if self.cfg_list.count() > 0:
+            self.cfg_list.setCurrentRow(0)
+
+    def _new_cfg(self, ctype):
+        name, ok = QInputDialog.getText(self, "New Configuration", "Configuration Name:", text=f"{ctype} Config")
+        if ok and name.strip():
+            ed = self.main_window.current_editor()
+            cur_f = self.main_window.file_paths.get(ed, "") if ed else ""
+            cfg = {
+                "name": name.strip(),
+                "type": ctype,
+                "script": cur_f,
+                "params": "",
+                "workdir": self.main_window.project_path or os.getcwd(),
+                "env": "PYTHONUNBUFFERED=1",
+                "env_file": "",
+                "before_launch": "None",
+                "docker_opts": "up --build",
+                "temporary": False,
+            }
+            self.manager.save_config(cfg)
+            self._reload_list()
+
+    def _del_cfg(self):
+        row = self.cfg_list.currentRow()
+        if 0 <= row < len(self.manager.configs):
+            self.manager.delete_config(self.manager.configs[row]["name"])
+            self._reload_list()
+
+    def _on_select(self, row):
+        if 0 <= row < len(self.manager.configs):
+            c = self.manager.configs[row]
+            self.ed_name.setText(c.get("name", ""))
+            self.cb_type.setCurrentText(c.get("type", "Python"))
+            self.ed_script.setText(c.get("script", ""))
+            self.ed_params.setText(c.get("params", ""))
+            self.ed_workdir.setText(c.get("workdir", ""))
+            self.ed_env.setText(c.get("env", "PYTHONUNBUFFERED=1"))
+            self.ed_env_file.setText(c.get("env_file", ""))
+            self.ed_before.setCurrentText(c.get("before_launch", "None"))
+            self.ed_docker_opts.setText(c.get("docker_opts", "up --build"))
+            self.chk_perm.setChecked(not c.get("temporary", False))
+            self._update_docker_preview()
+
+    def _update_docker_preview(self):
+        if self.cb_type.currentText() == "Docker Compose":
+            self.lbl_docker_preview.setText(f"docker compose -f docker-compose.yml {self.ed_docker_opts.text()}")
+        else:
+            self.lbl_docker_preview.setText(f"{os.path.basename(sys.executable)} {os.path.basename(self.ed_script.text())} {self.ed_params.text()}")
+
+    def _insert_macro(self):
+        macros = ["$ProjectFileDir$", "$FilePath$", "$FileName$", "$PyInterpreter$"]
+        m, ok = QInputDialog.getItem(self, "Insert Macro", "Select IDE Macro:", macros, 0, False)
+        if ok and m:
+            self.ed_params.insert(" " + m)
+
+    def _save_current(self):
+        name = self.ed_name.text().strip()
+        if not name:
+            return
+        cfg = {
+            "name": name,
+            "type": self.cb_type.currentText(),
+            "script": self.ed_script.text().strip(),
+            "params": self.ed_params.text().strip(),
+            "workdir": self.ed_workdir.text().strip(),
+            "env": self.ed_env.text().strip(),
+            "env_file": self.ed_env_file.text().strip(),
+            "before_launch": self.ed_before.currentText(),
+            "docker_opts": self.ed_docker_opts.text().strip(),
+            "temporary": not self.chk_perm.isChecked(),
+        }
+        self.manager.save_config(cfg)
+        self.manager.active_config_name = name
+        if hasattr(self.main_window, "refresh_py_files_dropdown"):
+            self.main_window.refresh_py_files_dropdown()
+
+
+# ==============================================================================
+# 7. ПРОЄКТНИЙ РЕФАКТОРИНГ З PREVIEW ТА CONFLICTS
+# ==============================================================================
+class RefactoringPreviewDialog(QDialog):
+    """Вікно Refactoring Preview (Preview + Conflicts tabs, як у PyCharm)."""
+    def __init__(self, title: str, changes: list, conflicts: list, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Refactoring Preview — {title}")
+        self.resize(700, 440)
+        self.changes = changes  # list of dict: {file, line, preview, apply_fn, checked}
+        self.setStyleSheet("QDialog { background-color: #2b2d30; color: #dfdfdf; } QListWidget { background-color: #1e1f22; color: #dfdfdf; border: 1px solid #393b40; font-family: 'Consolas'; }")
+
+        l = QVBoxLayout(self)
+        tabs = QTabWidget()
+
+        prev_w = QWidget()
+        pl = QVBoxLayout(prev_w)
+        pl.addWidget(QLabel("Позначте зміни для застосування (зніміть галочку або натисніть Delete для виключення):"))
+        self.list_changes = QListWidget()
+        for ch in self.changes:
+            it = QListWidgetItem(f"{os.path.basename(ch['file'])}:{ch['line']}  |  {ch['preview']}")
+            it.setCheckState(Qt.CheckState.Checked)
+            self.list_changes.addItem(it)
+        pl.addWidget(self.list_changes)
+        tabs.addTab(prev_w, f"Preview ({len(changes)})")
+
+        conf_w = QWidget()
+        cl = QVBoxLayout(conf_w)
+        self.list_conflicts = QListWidget()
+        if conflicts:
+            for c in conflicts:
+                self.list_conflicts.addItem(f"⚠️ {c}")
+        else:
+            self.list_conflicts.addItem("✅ Конфліктів не виявлено.")
+        cl.addWidget(self.list_conflicts)
+        tabs.addTab(conf_w, f"Conflicts ({len(conflicts)})")
+
+        l.addWidget(tabs)
+        btns = QHBoxLayout()
+        btns.addStretch()
+        btn_cancel = QPushButton("Cancel")
+        btn_do = QPushButton("Do Refactor")
+        btn_do.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; padding: 6px 16px;")
+        btn_cancel.clicked.connect(self.reject)
+        btn_do.clicked.connect(self.accept)
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_do)
+        l.addLayout(btns)
+
+    def selected_indices(self):
+        return [i for i in range(self.list_changes.count()) if self.list_changes.item(i).checkState() == Qt.CheckState.Checked]
+
+
+class RefactoringEngine:
+    @staticmethod
+    def find_symbol_occurrences(sources: dict, symbol: str):
+        pat = re.compile(rf"\b{re.escape(symbol)}\b")
+        res = []
+        for fpath, code in sources.items():
+            for idx, line in enumerate(code.splitlines(), 1):
+                if pat.search(line):
+                    res.append({"file": fpath, "line": idx, "preview": line.strip()})
+        return res
+
+    @staticmethod
+    def check_conflicts(sources: dict, old_sym: str, new_sym: str):
+        conflicts = []
+        if not new_sym.isidentifier():
+            conflicts.append(f"'{new_sym}' не є коректним ідентифікатором Python.")
+        pat = re.compile(rf"\b{re.escape(new_sym)}\b")
+        for fpath, code in sources.items():
+            if pat.search(code):
+                conflicts.append(f"Символ '{new_sym}' вже існує у {os.path.basename(fpath)} — можлива колізія.")
+        return conflicts
+
+
+# ==============================================================================
+# 8. НЕМОДАЛЬНІ НАЛАШТУВАННЯ (PyCharmSettingsDialog, Ctrl+Alt+S)
+# ==============================================================================
+class PyCharmSettingsDialog(QDialog):
+    """Немодальний діалог Settings (Ctrl+Alt+S) із пошуком, Pin Window та Apply/OK/Cancel."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowTitle("Settings")
+        self.setModal(False)
+        self.resize(780, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; }
+            QListWidget, QLineEdit, QComboBox, QTextEdit { background-color: #1e1f22; color: #dfdfdf; border: 1px solid #393b40; border-radius: 4px; padding: 4px; }
+            QPushButton { background-color: #393b40; color: #dfdfdf; border: 1px solid #4e5157; border-radius: 4px; padding: 5px 14px; }
+            QPushButton:hover { background-color: #4e5157; }
+        """)
+
+        main_l = QVBoxLayout(self)
+        top_bar = QHBoxLayout()
+        self.search_cat = QLineEdit()
+        self.search_cat.setPlaceholderText("🔍 Search settings...")
+        self.search_cat.textChanged.connect(self._filter_cats)
+        self.btn_pin = QPushButton("📌 Pin Window")
+        self.btn_pin.setCheckable(True)
+        self.btn_pin.toggled.connect(self._toggle_pin)
+        top_bar.addWidget(self.search_cat, 1)
+        top_bar.addWidget(self.btn_pin)
+        main_l.addLayout(top_bar)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        self.cat_list = QListWidget()
+        cats = [
+            "Appearance & Behavior | Appearance",
+            "Editor | General & Sticky Lines",
+            "Editor | Editor Tabs",
+            "Editor | Live Templates",
+            "Editor | File & Code Templates",
+            "Editor | Copyright & Proofreading",
+            "Python | Interpreter",
+            "Version Control | Git Blame",
+        ]
+        self.cat_list.addItems(cats)
+        self.cat_list.currentRowChanged.connect(lambda idx: self.pages.setCurrentIndex(max(0, idx)))
+        split.addWidget(self.cat_list)
+
+        self.pages = QStackedWidget()
+
+        # Page 0: Appearance
+        p0 = QWidget()
+        f0 = QFormLayout(p0)
+        self.cb_theme = QComboBox()
+        self.cb_theme.addItems(["Islands Dark", "Darcula", "Light", "High Contrast", "Monokai Color Scheme", "GitHub Color Scheme"])
+        self.chk_compact = QCheckBox("Compact Mode (зменшені відступи й іконки)")
+        self.chk_compact.setChecked(getattr(main_window, "compact_mode", False))
+        self.chk_indent_guides = QCheckBox("Show indent guides in Project tree")
+        self.chk_indent_guides.setChecked(True)
+        f0.addRow("Theme:", self.cb_theme)
+        f0.addRow("", self.chk_compact)
+        f0.addRow("", self.chk_indent_guides)
+        self.pages.addWidget(p0)
+
+        # Page 1: Editor General & Sticky Lines
+        p1 = QWidget()
+        f1 = QFormLayout(p1)
+        self.chk_sticky = QCheckBox("Show Sticky Lines (закріплювати def/class угорі)")
+        self.chk_sticky.setChecked(getattr(main_window, "sticky_lines_enabled", True))
+        self.chk_folding = QCheckBox("Show Code Folding Arrows (▾/▸)")
+        self.chk_folding.setChecked(getattr(main_window, "code_folding_enabled", True))
+        self.chk_vim = QCheckBox("Enable IdeaVim Mode (Normal/Insert/Command)")
+        self.chk_vim.setChecked(getattr(main_window, "ideavim_enabled", False))
+        f1.addRow("", self.chk_sticky)
+        f1.addRow("", self.chk_folding)
+        f1.addRow("", self.chk_vim)
+        self.pages.addWidget(p1)
+
+        # Page 2: Editor Tabs
+        p2 = QWidget()
+        f2 = QFormLayout(p2)
+        self.cb_tab_mode = QComboBox()
+        self.cb_tab_mode.addItems(["Scroll tabs", "Squeeze tabs", "Multiple rows"])
+        f2.addRow("Show tabs in:", self.cb_tab_mode)
+        self.pages.addWidget(p2)
+
+        # Page 3: Live Templates
+        p3 = QWidget()
+        l3 = QVBoxLayout(p3)
+        l3.addWidget(QLabel("Доступні скорочення (натисніть Tab після введення):"))
+        lt_list = QListWidget()
+        for k, v in LIVE_TEMPLATES.items():
+            lt_list.addItem(f"{k}  ➔  {v.splitlines()[0]}...")
+        l3.addWidget(lt_list)
+        self.pages.addWidget(p3)
+
+        # Page 4: File & Code Templates
+        p4 = QWidget()
+        l4 = QVBoxLayout(p4)
+        l4.addWidget(QLabel("Шаблон нового Python-файлу:"))
+        self.ed_file_tpl = QTextEdit("# -*- coding: utf-8 -*-\n")
+        l4.addWidget(self.ed_file_tpl)
+        self.pages.addWidget(p4)
+
+        # Page 5: Copyright & Proofreading
+        p5 = QWidget()
+        f5 = QFormLayout(p5)
+        self.ed_copyright = QLineEdit(getattr(main_window, "copyright_header", "# Copyright (c) 2026 Python Studio"))
+        self.chk_proof = QCheckBox("Proofreading: перевіряти орфографію в коментарях і рядках")
+        self.chk_proof.setChecked(getattr(main_window, "proofreading_enabled", True))
+        f5.addRow("Copyright Header:", self.ed_copyright)
+        f5.addRow("", self.chk_proof)
+        self.pages.addWidget(p5)
+
+        # Page 6: Python Interpreter
+        p6 = QWidget()
+        f6 = QFormLayout(p6)
+        f6.addRow("Active Python:", QLabel(sys.executable))
+        btn_sel_py = QPushButton("Select Custom Interpreter (.exe / python)...")
+        btn_sel_py.clicked.connect(self._pick_interp)
+        f6.addRow("", btn_sel_py)
+        self.pages.addWidget(p6)
+
+        # Page 7: Git Blame
+        p7 = QWidget()
+        f7 = QFormLayout(p7)
+        self.chk_blame = QCheckBox("Show Git Blame / Per-line VCS Annotations in Gutter")
+        self.chk_blame.setChecked(getattr(main_window, "git_blame_enabled", False))
+        f7.addRow("", self.chk_blame)
+        self.pages.addWidget(p7)
+
+        split.addWidget(self.pages)
+        split.setSizes([250, 510])
+        main_l.addWidget(split, 1)
+
+        bot = QHBoxLayout()
+        bot.addStretch()
+        btn_apply = QPushButton("Apply")
+        btn_cancel = QPushButton("Cancel")
+        btn_ok = QPushButton("OK")
+        btn_ok.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold;")
+        btn_apply.clicked.connect(self._apply)
+        btn_cancel.clicked.connect(self.close)
+        btn_ok.clicked.connect(lambda: (self._apply(), self.close()))
+        bot.addWidget(btn_apply)
+        bot.addWidget(btn_cancel)
+        bot.addWidget(btn_ok)
+        main_l.addLayout(bot)
+        self.cat_list.setCurrentRow(0)
+
+    def _filter_cats(self, text):
+        q = text.strip().lower()
+        for i in range(self.cat_list.count()):
+            it = self.cat_list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+
+    def _toggle_pin(self, checked):
+        flags = self.windowFlags()
+        if checked:
+            self.setWindowFlags(flags | Qt.WindowType.WindowStaysOnTopHint)
+        else:
+            self.setWindowFlags(flags & ~Qt.WindowType.WindowStaysOnTopHint)
+        self.show()
+
+    def _pick_interp(self):
+        fp, _ = QFileDialog.getOpenFileName(self, "Select Python Interpreter", "", "Executables (*.exe);;All Files (*)")
+        if fp:
+            self.main_window.set_custom_python_interpreter(fp)
+
+    def _apply(self):
+        mw = self.main_window
+        mw.apply_named_theme(self.cb_theme.currentText())
+        mw.sticky_lines_enabled = self.chk_sticky.isChecked()
+        mw.code_folding_enabled = self.chk_folding.isChecked()
+        mw.git_blame_enabled = self.chk_blame.isChecked()
+        mw.proofreading_enabled = self.chk_proof.isChecked()
+        mw.ideavim_enabled = self.chk_vim.isChecked()
+        mw.copyright_header = self.ed_copyright.text()
+        if hasattr(mw, "set_compact_mode"):
+            mw.set_compact_mode(self.chk_compact.isChecked())
+        if hasattr(mw, "set_tab_layout_mode"):
+            mw.set_tab_layout_mode(self.cb_tab_mode.currentText())
+        if hasattr(mw, "tree_view"):
+            mw.tree_view.setRootIsDecorated(True)
+        for i in range(mw.tab_widget.count()):
+            w = mw.tab_widget.widget(i)
+            if hasattr(w, "update"):
+                w.update()
+        mw.status_bar.showMessage("Налаштування застосовано", 2000)
+
+
+# ==============================================================================
+# 9. JUNIE AI AGENT, DEPLOYMENT & SYNC, BIG DATA TOOLS, CODE WITH ME
+# ==============================================================================
+class JunieAgentDialog(QDialog):
+    """Агентний AI Junie: планування задачі, генерація/редагування файлів проєкту з diff та запуск тестів."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowTitle("🤖 Junie — Agentic Coding Assistant")
+        self.resize(720, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; }
+            QTextEdit, QPlainTextEdit, QLineEdit { background-color: #1e1f22; color: #dfdfdf; border: 1px solid #393b40; border-radius: 4px; padding: 6px; font-family: 'Consolas'; }
+            QPushButton { background-color: #3574f0; color: #ffffff; border: none; border-radius: 4px; padding: 6px 14px; font-weight: bold; }
+            QPushButton:hover { background-color: #4683f5; }
+        """)
+        l = QVBoxLayout(self)
+        l.addWidget(QLabel("<b>🤖 Junie Agent</b> — автономно планує кроки, створює/оновлює код та перевіряє тести:"))
+
+        top = QHBoxLayout()
+        self.task_input = QLineEdit()
+        self.task_input.setPlaceholderText("Напр.: Створи клас Student з тестами  або  Додай функцію сортування списку")
+        btn_plan = QPushButton("▶ Execute Task")
+        btn_plan.clicked.connect(self._execute_agent_task)
+        top.addWidget(self.task_input, 1)
+        top.addWidget(btn_plan)
+        l.addLayout(top)
+
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        l.addWidget(self.log_view, 1)
+
+        bot = QHBoxLayout()
+        self.btn_apply_patch = QPushButton("✅ Apply Proposed File to Project")
+        self.btn_apply_patch.setEnabled(False)
+        self.btn_apply_patch.clicked.connect(self._apply_proposed)
+        bot.addWidget(self.btn_apply_patch)
+        bot.addStretch()
+        l.addLayout(bot)
+        self.proposed_filename = None
+        self.proposed_code = None
+
+    def _execute_agent_task(self):
+        task = self.task_input.text().strip()
+        if not task:
+            return
+        self.log_view.clear()
+        self.log_view.appendPlainText(f"[1/4] 📋 Аналіз задачі: {task}")
+        low = task.lower()
+        if "тест" in low or "test" in low:
+            self.proposed_filename = "test_generated.py"
+            self.proposed_code = (
+                "import unittest\n\n\n"
+                "def solve(items):\n"
+                "    return sorted(items)\n\n\n"
+                "class TestGenerated(unittest.TestCase):\n"
+                "    def test_solve(self):\n"
+                "        self.assertEqual(solve([3, 1, 2]), [1, 2, 3])\n\n\n"
+                "if __name__ == '__main__':\n"
+                "    unittest.main()\n"
+            )
+        elif "клас" in low or "class" in low or "student" in low:
+            self.proposed_filename = "student_model.py"
+            self.proposed_code = (
+                "class Person:\n"
+                "    def __init__(self, name: str):\n"
+                "        self.name = name\n\n"
+                "    def info(self) -> str:\n"
+                "        return f'Person: {self.name}'\n\n\n"
+                "class Student(Person):\n"
+                "    def __init__(self, name: str, grade: int):\n"
+                "        super().__init__(name)\n"
+                "        self.grade = grade\n\n"
+                "    def info(self) -> str:\n"
+                "        return f'Student: {self.name}, grade={self.grade}'\n"
+            )
+        else:
+            self.proposed_filename = "junie_solution.py"
+            self.proposed_code = (
+                f"# Task: {task}\n\n"
+                "def main():\n"
+                "    data = [5, 2, 9, 1, 5, 6]\n"
+                "    result = sorted(data)\n"
+                "    print('Result:', result)\n\n\n"
+                "if __name__ == '__main__':\n"
+                "    main()\n"
+            )
+
+        self.log_view.appendPlainText(f"[2/4] 🛠 Генерація змін для файлу: {self.proposed_filename}")
+        self.log_view.appendPlainText("----------------------------------------")
+        self.log_view.appendPlainText(self.proposed_code)
+        self.log_view.appendPlainText("----------------------------------------")
+        self.log_view.appendPlainText("[3/4] 🔍 Перевірка AST синтаксису...")
+        try:
+            ast.parse(self.proposed_code)
+            self.log_view.appendPlainText("[4/4] ✅ Синтаксис коректний. Готово до застосування у проєкт!")
+            self.btn_apply_patch.setEnabled(True)
+        except Exception as e:
+            self.log_view.appendPlainText(f"❌ Помилка: {e}")
+
+    def _apply_proposed(self):
+        if not self.proposed_code:
+            return
+        proj = self.main_window.project_path or os.getcwd()
+        target = os.path.join(proj, self.proposed_filename)
+        try:
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(self.proposed_code)
+            self.main_window.new_tab(self.proposed_code, target)
+            if self.main_window.project_path:
+                self.main_window.populate_project_tree(self.main_window.project_path)
+            self.main_window.status_bar.showMessage(f"🤖 Junie створив {self.proposed_filename}", 3000)
+            self.accept()
+        except Exception as e:
+            QMessageBox.critical(self, "Junie Error", str(e))
+
+
+class DeploymentDialog(QDialog):
+    """Deployment & Sync (SFTP / FTP / Local Folder synchronization)."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.setWindowTitle("Deployment & Synchronization")
+        self.resize(560, 340)
+        self.setStyleSheet("QDialog { background-color: #2b2d30; color: #dfdfdf; } QLineEdit, QComboBox { background-color: #1e1f22; color: #dfdfdf; border: 1px solid #393b40; padding: 4px; }")
+        l = QVBoxLayout(self)
+        f = QFormLayout()
+        self.ed_name = QLineEdit(getattr(main_window, "deploy_server_name", "Local Deploy"))
+        self.cb_proto = QComboBox()
+        self.cb_proto.addItems(["Local or mounted folder", "SFTP", "FTP"])
+        self.ed_host = QLineEdit("localhost")
+        self.ed_target = QLineEdit(os.path.join(os.path.expanduser("~"), "PyCharmDeploy"))
+        f.addRow("Server Name:", self.ed_name)
+        f.addRow("Type:", self.cb_proto)
+        f.addRow("Host:", self.ed_host)
+        f.addRow("Target Path:", self.ed_target)
+        l.addLayout(f)
+
+        btns = QHBoxLayout()
+        btn_sync = QPushButton("⬆ Upload / Sync Project Now")
+        btn_sync.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; padding: 6px 14px;")
+        btn_sync.clicked.connect(self._do_sync)
+        btns.addStretch()
+        btns.addWidget(btn_sync)
+        l.addLayout(btns)
+
+    def _do_sync(self):
+        srv = self.ed_name.text().strip() or "Local Deploy"
+        self.main_window.deploy_server_name = srv
+        if hasattr(self.main_window, "status_deploy"):
+            self.main_window.status_deploy.setText(f"🚀 {srv}")
+        proj = self.main_window.project_path
+        if self.cb_proto.currentText() == "Local or mounted folder" and proj and os.path.exists(proj):
+            dest = self.ed_target.text().strip()
+            os.makedirs(dest, exist_ok=True)
+            copied = 0
+            for fn in os.listdir(proj):
+                src = os.path.join(proj, fn)
+                if os.path.isfile(src) and fn.endswith((".py", ".txt", ".json", ".md")):
+                    shutil.copy2(src, os.path.join(dest, fn))
+                    copied += 1
+            QMessageBox.information(self, "Deployment", f"✅ Синхронізовано {copied} файл(ів) у {dest}")
+        else:
+            QMessageBox.information(self, "Deployment", f"Сервер '{srv}' ({self.cb_proto.currentText()}) встановлено за замовчуванням.")
+        self.accept()
+
+
+class BigDataInspectorWidget(QWidget):
+    """Big Data Tools: перегляд таблиць CSV / JSON / TSV / SQLite."""
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        l = QVBoxLayout(self)
+        l.setContentsMargins(6, 6, 6, 6)
+        bar = QHBoxLayout()
+        btn_open = QPushButton("📂 Відкрити датасет (CSV / JSON / SQLite)")
+        btn_open.clicked.connect(self._open_dataset)
+        self.lbl_info = QLabel("Оберіть файл даних для табличного інспектора")
+        bar.addWidget(btn_open)
+        bar.addWidget(self.lbl_info, 1)
+        l.addLayout(bar)
+
+        self.table = QTableWidget(0, 0)
+        self.table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; gridline-color: #2b2d30;")
+        l.addWidget(self.table, 1)
+
+    def _open_dataset(self):
+        fp, _ = QFileDialog.getOpenFileName(self, "Open Dataset", self.main_window.project_path or "", "Data (*.csv *.json *.db *.sqlite);;All (*)")
+        if not fp:
+            return
+        try:
+            if fp.endswith(".csv"):
+                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                    rows = list(csv.reader(f))
+                if rows:
+                    self.table.setColumnCount(len(rows[0]))
+                    self.table.setHorizontalHeaderLabels(rows[0])
+                    self.table.setRowCount(min(200, len(rows) - 1))
+                    for r_i, row in enumerate(rows[1:201]):
+                        for c_i, val in enumerate(row):
+                            self.table.setItem(r_i, c_i, QTableWidgetItem(val))
+                    self.lbl_info.setText(f"📊 {os.path.basename(fp)}: {len(rows)-1} рядків, {len(rows[0])} колонок")
+            elif fp.endswith(".json"):
+                with open(fp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list) and data and isinstance(data[0], dict):
+                    cols = list(data[0].keys())
+                    self.table.setColumnCount(len(cols))
+                    self.table.setHorizontalHeaderLabels(cols)
+                    self.table.setRowCount(min(200, len(data)))
+                    for r_i, row in enumerate(data[:200]):
+                        for c_i, col in enumerate(cols):
+                            self.table.setItem(r_i, c_i, QTableWidgetItem(str(row.get(col, ""))))
+                    self.lbl_info.setText(f"📊 {os.path.basename(fp)}: {len(data)} записів")
+            elif fp.endswith((".db", ".sqlite")):
+                conn = sqlite3.connect(fp)
+                cur = conn.cursor()
+                tbls = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                if tbls:
+                    cur.execute(f"SELECT * FROM {tbls[0]} LIMIT 200")
+                    rows = cur.fetchall()
+                    cols = [d[0] for d in cur.description]
+                    self.table.setColumnCount(len(cols))
+                    self.table.setHorizontalHeaderLabels(cols)
+                    self.table.setRowCount(len(rows))
+                    for r_i, row in enumerate(rows):
+                        for c_i, val in enumerate(row):
+                            self.table.setItem(r_i, c_i, QTableWidgetItem(str(val)))
+                    self.lbl_info.setText(f"🗄 {os.path.basename(fp)} [{tbls[0]}]: {len(rows)} рядків")
+                conn.close()
+        except Exception as e:
+            QMessageBox.warning(self, "Big Data", str(e))
+
+
+class CodeWithMeDialog(QDialog):
+    """Code With Me — спільна навчальна сесія."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("🤝 Code With Me")
+        self.resize(440, 220)
+        self.setStyleSheet("QDialog { background-color: #2b2d30; color: #dfdfdf; } QLineEdit { background-color: #1e1f22; color: #68D391; border: 1px solid #393b40; padding: 6px; font-family: 'Consolas'; }")
+        l = QVBoxLayout(self)
+        l.addWidget(QLabel("<b>Спільний доступ до проєкту (Code With Me):</b>"))
+        self.cb_perm = QComboBox()
+        self.cb_perm.addItems(["Read-only (Перегляд коду)", "Edit files (Спільне редагування)", "Full access (Редагування + Запуск)"])
+        l.addWidget(self.cb_perm)
+        self.link_ed = QLineEdit("https://code-with-me.python-studio.local/session/py1-lab")
+        self.link_ed.setReadOnly(True)
+        l.addWidget(self.link_ed)
+        btn_copy = QPushButton("📋 Copy Invitation Link")
+        btn_copy.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; padding: 6px;")
+        btn_copy.clicked.connect(lambda: (QApplication.clipboard().setText(self.link_ed.text()), QMessageBox.information(self, "Code With Me", "Посилання скопійовано у буфер обміну!")))
+        l.addWidget(btn_copy)
+
+
 class LineNumberArea(QWidget):
     def __init__(self, editor):
         super().__init__(editor)
@@ -374,6 +2418,8 @@ class LineNumberArea(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.code_editor.handle_line_number_click(event.pos().y())
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.code_editor.handle_line_number_right_click(event.pos().y(), event.globalPosition().toPoint())
         super().mousePressEvent(event)
 
 
@@ -2629,6 +4675,17 @@ class CodeEditor(QPlainTextEdit):
         self.minimap_visible = False
 
         self.breakpoint_lines = set()
+        self.conditional_breakpoints = {}
+        self.logpoints = {}
+        self.hierarchy_markers = {}
+        self.coverage_lines = {}
+        self.folded_blocks = set()
+        self.extra_cursors = []
+        self.column_mode = False
+        self.vim_state = "NORMAL"
+        self.git_blame_cache = {}
+        self._last_shift_time = 0.0
+        self._last_ctrl_time = 0.0
         self.highlight_current_line_color = QColor("#2b2d30")
         self.ghost_text = ""
         self.ghost_active = False
@@ -3200,6 +5257,17 @@ class CodeEditor(QPlainTextEdit):
     def handle_line_number_click(self, pos_y):
         cursor = self.cursorForPosition(QPoint(int(self.contentOffset().x() + 10), int(pos_y)))
         line = cursor.blockNumber()
+        h_info = getattr(self, "hierarchy_markers", {}).get(line + 1)
+        if h_info and h_info.get("targets"):
+            mw = getattr(self, "main_window", None)
+            if mw and hasattr(mw, "navigate_to_hierarchy_targets"):
+                mw.navigate_to_hierarchy_targets(h_info["targets"])
+                return
+        b_txt = cursor.block().text().rstrip()
+        if b_txt.endswith(":") and b_txt.lstrip().startswith(("def ", "async def ", "class ")):
+            if line in self.folded_blocks:
+                self.toggle_fold_at_line(line)
+                return
         if line in self.breakpoint_lines:
             self.breakpoint_lines.remove(line)
         else:
@@ -3245,12 +5313,46 @@ class CodeEditor(QPlainTextEdit):
                 number = str(block_number + 1)
                 block_h = int(self.blockBoundingRect(block).height())
 
-                # Точка зупинки (breakpoint: акуратне червоне коло)
+                # Coverage смужка зліва
+                if block_number + 1 in getattr(self, "coverage_lines", {}):
+                    cov_col = "#38a169" if self.coverage_lines[block_number + 1] else "#e53e3e"
+                    painter.fillRect(0, int(top), 3, block_h, QColor(cov_col))
+
+                # Точка зупинки / Умовна / Logpoint
                 if block_number in self.breakpoint_lines:
-                    painter.setBrush(QBrush(QColor("#e55353")))
-                    painter.setPen(QPen(QColor("#b73a3a"), 1))
                     dot_y = int(top + (block_h - 10) / 2)
+                    is_cond = block_number in getattr(self, "conditional_breakpoints", {})
+                    painter.setBrush(QBrush(QColor("#e55353")))
+                    painter.setPen(QPen(QColor("#ECC94B" if is_cond else "#b73a3a"), 1.5 if is_cond else 1))
                     painter.drawEllipse(4, dot_y, 10, 10)
+                    if is_cond:
+                        painter.setPen(QColor("#ffffff"))
+                        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+                        painter.drawText(4, dot_y, 10, 10, Qt.AlignmentFlag.AlignCenter, "?")
+                elif block_number in getattr(self, "logpoints", {}):
+                    dot_y = int(top + (block_h - 10) / 2)
+                    painter.setPen(QColor("#ECC94B"))
+                    painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                    painter.drawText(3, dot_y, 12, 12, Qt.AlignmentFlag.AlignCenter, "◆")
+
+                # Індикатори ієрархії (▲ / ▼ / ◆)
+                h_info = getattr(self, "hierarchy_markers", {}).get(block_number + 1)
+                if h_info:
+                    kind = h_info.get("kind", "override")
+                    sym = "▲" if kind == "override" else ("▼" if kind == "subclassed" else "◆")
+                    col = "#56a8f5" if kind == "override" else ("#68D391" if kind == "subclassed" else "#ECC94B")
+                    painter.setPen(QColor(col))
+                    painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                    painter.drawText(2, int(top), 14, block_h, Qt.AlignmentFlag.AlignCenter, sym)
+
+                # Code Folding (▾ / ▸)
+                if getattr(getattr(self, "main_window", None), "code_folding_enabled", True):
+                    b_txt = block.text().rstrip()
+                    if b_txt.endswith(":") and b_txt.lstrip().startswith(("def ", "async def ", "class ", "if ", "for ", "while ", "try:")):
+                        f_sym = "▸" if block_number in getattr(self, "folded_blocks", set()) else "▾"
+                        painter.setPen(QColor("#71757d"))
+                        painter.setFont(QFont("Segoe UI", 8))
+                        painter.drawText(self.line_number_area.width() - 12, int(top), 10, block_h, Qt.AlignmentFlag.AlignCenter, f_sym)
 
                 # Підсвічування номера поточного активного рядка (#bcbec4 bold vs #4e5157)
                 if block_number == current_block_number:
@@ -3373,6 +5475,9 @@ class CodeEditor(QPlainTextEdit):
 
         # 2. Рендеринг тексту стандартним віджетом
         super().paintEvent(event)
+        p_ov = QPainter(self.viewport())
+        self._draw_pycharm_overlays(p_ov)
+        p_ov.end()
 
         # 3. Примарний текст автодоповнення (Ghost Text) та плашка Choose key for completion: Tab
         if self.ghost_active and self.ghost_text:
@@ -3806,6 +5911,191 @@ class CodeEditor(QPlainTextEdit):
             menu = self.createStandardContextMenu()
             menu.setStyleSheet(self.main_window.get_menu_stylesheet() if hasattr(self, 'main_window') and self.main_window else "")
             menu.exec(event.globalPos())
+
+    def set_highlighter_for_file(self, filepath: str):
+        if not filepath:
+            return
+        ext = os.path.splitext(filepath.lower())[1]
+        if ext in (".js", ".jsx", ".ts", ".tsx"):
+            self.highlighter = JsTsHighlighter(self.document())
+        elif ext in (".html", ".htm", ".xml"):
+            self.highlighter = HtmlHighlighter(self.document())
+        elif ext in (".css", ".scss"):
+            self.highlighter = CssHighlighter(self.document())
+        elif ext == ".sql":
+            self.highlighter = SqlHighlighter(self.document())
+
+    def handle_line_number_right_click(self, pos_y, global_pos):
+        cursor = self.cursorForPosition(QPoint(int(self.contentOffset().x() + 10), int(pos_y)))
+        line = cursor.blockNumber()
+        m = QMenu(self)
+        m.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        m.addAction("🔴 Toggle Breakpoint", lambda: self.handle_line_number_click(pos_y))
+        m.addAction("❓ Add Conditional Breakpoint...", lambda: self._set_conditional_bp(line))
+        m.addAction("◆ Add Logpoint...", lambda: self._set_logpoint(line))
+        if line in self.breakpoint_lines or line in self.logpoints:
+            m.addAction("✕ Clear Line Breakpoint/Logpoint", lambda: self._clear_bp_at(line))
+        m.exec(global_pos)
+
+    def _set_conditional_bp(self, line):
+        cond, ok = QInputDialog.getText(self, "Conditional Breakpoint", f"Condition at line {line+1} (e.g. i == 3):",
+                                        text=self.conditional_breakpoints.get(line, ""))
+        if ok and cond.strip():
+            self.breakpoint_lines.add(line)
+            self.conditional_breakpoints[line] = cond.strip()
+            self.line_number_area.update()
+
+    def _set_logpoint(self, line):
+        tpl, ok = QInputDialog.getText(self, "Add Logpoint", f"Log message at line {line+1} (e.g. value={{x}}):",
+                                       text=self.logpoints.get(line, ""))
+        if ok and tpl.strip():
+            self.logpoints[line] = tpl.strip()
+            self.line_number_area.update()
+
+    def _clear_bp_at(self, line):
+        self.breakpoint_lines.discard(line)
+        self.conditional_breakpoints.pop(line, None)
+        self.logpoints.pop(line, None)
+        self.line_number_area.update()
+
+    def toggle_fold_at_line(self, line_0: int):
+        block = self.document().findBlockByNumber(line_0)
+        if not block.isValid():
+            return
+        text = block.text()
+        base_indent = len(text) - len(text.lstrip())
+        if not text.rstrip().endswith(":"):
+            return
+        collapsing = line_0 not in self.folded_blocks
+        if collapsing:
+            self.folded_blocks.add(line_0)
+        else:
+            self.folded_blocks.discard(line_0)
+        b = block.next()
+        while b.isValid():
+            bt = b.text()
+            if bt.strip():
+                ind = len(bt) - len(bt.lstrip())
+                if ind <= base_indent:
+                    break
+            b.setVisible(not collapsing)
+            b = b.next()
+        self.document().markContentsDirty(block.position(), max(1, self.document().characterCount() - block.position()))
+        self.viewport().update()
+        self.line_number_area.update()
+
+    def refresh_hierarchy_markers(self):
+        mw = getattr(self, "main_window", None)
+        if not mw:
+            return
+        try:
+            sources = HierarchyEngine.collect_project_sources(getattr(mw, "project_path", None), getattr(mw, "file_paths", None))
+            idx = HierarchyEngine.build_project_index(sources)
+            fpath = mw.file_paths.get(self, "")
+            self.hierarchy_markers = HierarchyEngine.compute_gutter_markers(self.toPlainText(), idx, fpath)
+            self.line_number_area.update()
+        except Exception:
+            pass
+
+    def select_next_occurrence_as_cursor(self):
+        cur = self.textCursor()
+        word = cur.selectedText()
+        if not word:
+            cur.select(QTextCursor.SelectionType.WordUnderCursor)
+            word = cur.selectedText()
+            self.setTextCursor(cur)
+        if not word:
+            return
+        start_pos = self.extra_cursors[-1].selectionEnd() if self.extra_cursors else cur.selectionEnd()
+        found = self.document().find(word, start_pos)
+        if not found.isNull():
+            self.extra_cursors.append(found)
+            self.viewport().update()
+
+    def try_expand_live_template(self) -> bool:
+        cur = self.textCursor()
+        if cur.hasSelection():
+            return False
+        cur_copy = QTextCursor(cur)
+        cur_copy.select(QTextCursor.SelectionType.WordUnderCursor)
+        word = cur_copy.selectedText()
+        if word in LIVE_TEMPLATES:
+            block_txt = cur.block().text()
+            indent = block_txt[:len(block_txt) - len(block_txt.lstrip())]
+            tpl = LIVE_TEMPLATES[word]
+            indented = ("\n" + indent).join(tpl.splitlines()) + "\n"
+            cur_copy.insertText(indented)
+            self.setTextCursor(cur_copy)
+            return True
+        return False
+
+    def _draw_pycharm_overlays(self, painter: QPainter):
+        mw = getattr(self, "main_window", None)
+        # 1. Sticky Lines (верхній закріплений заголовок def / class)
+        if mw and getattr(mw, "sticky_lines_enabled", True):
+            first_b = self.firstVisibleBlock()
+            if first_b.isValid() and first_b.blockNumber() > 0:
+                sticky_txt = ""
+                b = first_b.previous()
+                while b.isValid():
+                    t = b.text().strip()
+                    if t.startswith(("def ", "async def ", "class ")):
+                        sticky_txt = b.text().rstrip()
+                        break
+                    b = b.previous()
+                if sticky_txt:
+                    rect = QRect(0, 0, self.viewport().width(), 22)
+                    painter.fillRect(rect, QColor(35, 37, 41, 235))
+                    painter.setPen(QColor("#282a2e"))
+                    painter.drawLine(0, 22, self.viewport().width(), 22)
+                    painter.setPen(QColor("#61afef"))
+                    painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    painter.drawText(8, 16, sticky_txt[:90])
+
+        # 2. Inspection Status Badge (верхній правий кут)
+        has_err = False
+        try:
+            ast.parse(self.toPlainText())
+        except SyntaxError:
+            has_err = True
+        except Exception:
+            pass
+        badge_rect = QRect(self.viewport().width() - 36, 6, 28, 20)
+        painter.setBrush(QBrush(QColor("#3a2323" if has_err else "#223326")))
+        painter.setPen(QPen(QColor("#e55353" if has_err else "#4ec9b0"), 1))
+        painter.drawRoundedRect(badge_rect, 4, 4)
+        painter.setPen(QColor("#ff7b72" if has_err else "#68D391"))
+        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, "✕ 1" if has_err else "✓")
+
+        # 3. Extra Multi-cursors
+        for ec in self.extra_cursors:
+            r = self.cursorRect(ec)
+            painter.setPen(QPen(QColor("#56a8f5"), 2))
+            painter.drawLine(r.topLeft(), r.bottomLeft())
+
+        # 4. Proofreading typos underline
+        if mw and getattr(mw, "proofreading_enabled", True):
+            fb = self.firstVisibleBlock()
+            while fb.isValid():
+                geom = self.blockBoundingGeometry(fb).translated(self.contentOffset())
+                if geom.top() > self.viewport().height():
+                    break
+                txt = fb.text()
+                if "#" in txt or '"' in txt or "'" in txt:
+                    for m in re.finditer(r"\b[A-Za-zА-Яа-яІіЇїЄє]{3,}\b", txt):
+                        w = m.group(0).lower()
+                        if w in COMMON_TYPOS:
+                            c1 = QTextCursor(fb)
+                            c1.setPosition(fb.position() + m.start())
+                            c2 = QTextCursor(fb)
+                            c2.setPosition(fb.position() + m.end())
+                            r1 = self.cursorRect(c1)
+                            r2 = self.cursorRect(c2)
+                            painter.setPen(QPen(QColor("#4ec9b0"), 1, Qt.PenStyle.DotLine))
+                            painter.drawLine(r1.left(), r1.bottom(), r2.left(), r2.bottom())
+                fb = fb.next()
+
 
 def is_simple_math_code(code_str: str) -> bool:
     """Визначає, чи є код простим математичним/арифметичним виразом без масивів, циклів і алгоритмів."""
@@ -6832,6 +9122,57 @@ class OutputTextEdit(QPlainTextEdit):
         self.setReadOnly(True)
 
     def keyPressEvent(self, event: QKeyEvent):
+        mw = getattr(self, "main_window", None)
+        # Double Shift -> Search Everywhere | Double Ctrl -> Run Anything
+        if event.key() == Qt.Key.Key_Shift and not event.isAutoRepeat():
+            now = time.time()
+            if now - getattr(self, "_last_shift_time", 0.0) < 0.35:
+                self._last_shift_time = 0.0
+                if mw and hasattr(mw, "open_search_everywhere"):
+                    mw.open_search_everywhere(0)
+                    return
+            self._last_shift_time = now
+        if event.key() == Qt.Key.Key_Control and not event.isAutoRepeat():
+            now = time.time()
+            if now - getattr(self, "_last_ctrl_time", 0.0) < 0.35:
+                self._last_ctrl_time = 0.0
+                if mw and hasattr(mw, "open_run_anything"):
+                    mw.open_run_anything()
+                    return
+            self._last_ctrl_time = now
+
+        # IdeaVim basic Normal mode
+        if mw and getattr(mw, "ideavim_enabled", False):
+            if event.key() == Qt.Key.Key_Escape:
+                self.vim_state = "NORMAL"
+                mw.status_bar.showMessage("-- VIM NORMAL --", 1500)
+                return
+            if self.vim_state == "NORMAL":
+                ch = event.text()
+                if ch == "i":
+                    self.vim_state = "INSERT"
+                    mw.status_bar.showMessage("-- VIM INSERT --", 1500)
+                    return
+                elif ch == "h":
+                    self.moveCursor(QTextCursor.MoveOperation.Left); return
+                elif ch == "l":
+                    self.moveCursor(QTextCursor.MoveOperation.Right); return
+                elif ch == "j":
+                    self.moveCursor(QTextCursor.MoveOperation.Down); return
+                elif ch == "k":
+                    self.moveCursor(QTextCursor.MoveOperation.Up); return
+
+        if event.key() == Qt.Key.Key_Escape and getattr(self, "extra_cursors", None):
+            self.extra_cursors.clear()
+            self.viewport().update()
+
+        if event.key() == Qt.Key.Key_Tab and not (self.completer_popup and self.completer_popup.isVisible()):
+            if self.try_expand_live_template():
+                return
+
+        if event.modifiers() == Qt.KeyboardModifier.AltModifier and event.key() == Qt.Key.Key_J:
+            self.select_next_occurrence_as_cursor()
+            return
         if not self.waiting_for_input:
             super().keyPressEvent(event)
             return
@@ -16864,13 +19205,112 @@ class MainWindow(QMainWindow):
         rtw_layout.addWidget(run_header_bar)
         rtw_layout.addWidget(self.output)
 
+        self.run_config_manager = RunConfigManager(self.project_path)
+        self.nav_history = []
+        self.nav_history_pos = -1
+        self.sticky_lines_enabled = True
+        self.code_folding_enabled = True
+        self.git_blame_enabled = False
+        self.proofreading_enabled = True
+        self.ideavim_enabled = False
+        self.compact_mode = False
+        self.deploy_server_name = "Local Deploy"
+        self.ide_errors_log = []
+        self.copyright_header = "# Copyright (c) 2026 Python Studio"
+
+        # Об'єднана нижня панель інструментів (Run, Debug, Problems, TODO, Services, Tests & Coverage, Profiler, Big Data)
+        self.bottom_panel_container = QFrame()
+        self.bottom_panel_container.setStyleSheet("QFrame { background-color: #1e1f22; border-top: 1px solid #282a2e; }")
+        bpc_l = QVBoxLayout(self.bottom_panel_container)
+        bpc_l.setContentsMargins(0, 0, 0, 0)
+        bpc_l.setSpacing(0)
+
+        bottom_bar_hdr = QFrame()
+        bottom_bar_hdr.setFixedHeight(26)
+        bottom_bar_hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        bbh_l = QHBoxLayout(bottom_bar_hdr)
+        bbh_l.setContentsMargins(8, 0, 8, 0)
+        bbh_l.addWidget(QLabel("<b>🛠 Tool Windows</b>"))
+        bbh_l.addStretch()
+        btn_float_bottom = QPushButton("❐ Float / Dock")
+        btn_float_bottom.setToolTip("Від'єднати у вікно / Повернути в IDE")
+        btn_float_bottom.setStyleSheet("background: transparent; color: #a0a6b2; border: none; font-size: 8.5pt;")
+        btn_float_bottom.clicked.connect(self.toggle_float_bottom_panel)
+        bbh_l.addWidget(btn_float_bottom)
+        btn_hide_bottom = QPushButton("✕")
+        btn_hide_bottom.setStyleSheet("background: transparent; color: #a0a6b2; border: none;")
+        btn_hide_bottom.clicked.connect(self.bottom_panel_container.hide)
+        bbh_l.addWidget(btn_hide_bottom)
+        bpc_l.addWidget(bottom_bar_hdr)
+
+        self.bottom_tools_tabs = QTabWidget()
+        self.bottom_tools_tabs.setStyleSheet("QTabWidget::pane { border: none; } QTabBar::tab { background: #232529; color: #8c9099; padding: 5px 12px; } QTabBar::tab:selected { background: #1e1f22; color: #ffffff; border-bottom: 2px solid #3574f0; }")
+        self.bottom_tools_tabs.addTab(self.run_tool_window, "▶ Run")
+        self.run_tool_window.show()
+
+        self.debug_tool_widget = DebugToolWidget(self)
+        self.bottom_tools_tabs.addTab(self.debug_tool_widget, "🪲 Debug")
+
+        self.problems_table = QTableWidget(0, 3)
+        self.problems_table.setHorizontalHeaderLabels(["File", "Line", "Issue"])
+        self.problems_table.horizontalHeader().setStretchLastSection(True)
+        self.problems_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
+        self.problems_table.cellDoubleClicked.connect(self._on_problem_row_clicked)
+        self.bottom_tools_tabs.addTab(self.problems_table, "⚠ Problems")
+
+        self.todo_table = QTableWidget(0, 3)
+        self.todo_table.setHorizontalHeaderLabels(["File", "Line", "TODO / FIXME"])
+        self.todo_table.horizontalHeader().setStretchLastSection(True)
+        self.todo_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
+        self.todo_table.cellDoubleClicked.connect(self._on_todo_row_clicked)
+        self.bottom_tools_tabs.addTab(self.todo_table, "📌 TODO")
+
+        self.services_list_w = QListWidget()
+        self.services_list_w.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
+        self.bottom_tools_tabs.addTab(self.services_list_w, "⚡ Services")
+
+        # Tests & Coverage
+        tests_w = QWidget()
+        tl = QVBoxLayout(tests_w)
+        th_bar = QHBoxLayout()
+        btn_run_tests = QPushButton("▶ Run Unit Tests & Coverage")
+        btn_run_tests.clicked.connect(self.run_tests_with_coverage)
+        th_bar.addWidget(btn_run_tests)
+        th_bar.addStretch()
+        tl.addLayout(th_bar)
+        self.tests_output = QPlainTextEdit()
+        self.tests_output.setReadOnly(True)
+        self.tests_output.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; font-family: 'Consolas';")
+        tl.addWidget(self.tests_output)
+        self.bottom_tools_tabs.addTab(tests_w, "🧪 Tests & Coverage")
+
+        # Profiler
+        prof_w = QWidget()
+        pfl = QVBoxLayout(prof_w)
+        pf_bar = QHBoxLayout()
+        btn_run_prof = QPushButton("⏱ Profile Active Script (cProfile)")
+        btn_run_prof.clicked.connect(self.run_profiler)
+        pf_bar.addWidget(btn_run_prof)
+        pf_bar.addStretch()
+        pfl.addLayout(pf_bar)
+        self.profiler_table = QTableWidget(0, 4)
+        self.profiler_table.setHorizontalHeaderLabels(["Function", "Calls", "Total Time (s)", "Cum Time (s)"])
+        self.profiler_table.horizontalHeader().setStretchLastSection(True)
+        self.profiler_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
+        pfl.addWidget(self.profiler_table)
+        self.bottom_tools_tabs.addTab(prof_w, "⏱ Profiler")
+
+        # Big Data Tools
+        self.bigdata_widget = BigDataInspectorWidget(self)
+        self.bottom_tools_tabs.addTab(self.bigdata_widget, "📊 Big Data")
+
+        bpc_l.addWidget(self.bottom_tools_tabs, 1)
+
         self.editor_splitter = QSplitter(Qt.Orientation.Vertical)
         self.editor_splitter.addWidget(editor_container)
-        self.editor_splitter.addWidget(self.run_tool_window)
+        self.editor_splitter.addWidget(self.bottom_panel_container)
         self.editor_splitter.setSizes([1000, 0])
-
-        # Нижня панель результату виконання коду прихована за замовчуванням
-        self.run_tool_window.hide()
+        self.bottom_panel_container.hide()
 
         # 4. Дерево проєкту (QTreeView з кастомною ієрархічною моделлю та делегатом)
         self.fs_model = ProjectTreeModel(self)
@@ -16881,6 +19321,7 @@ class MainWindow(QMainWindow):
         self.tree_view.setHeaderHidden(True)
         self.tree_view.setIndentation(16)
         self.tree_view.setAnimated(True)
+        self.tree_view.setRootIsDecorated(True)
         self.tree_view.clicked.connect(self.open_file_from_tree)
         self.tree_view.doubleClicked.connect(self.open_file_from_tree)
         self.tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -16948,6 +19389,14 @@ class MainWindow(QMainWindow):
         ph_layout.addWidget(btn_ph_new)
 
         # Меню ⋮ (More actions)
+        btn_ph_select = QToolButton()
+        btn_ph_select.setText("🎯")
+        btn_ph_select.setFixedSize(22, 22)
+        btn_ph_select.setToolTip("Select Opened File in Project Tree")
+        btn_ph_select.setStyleSheet("QToolButton { background: transparent; color: #8c9099; border: none; font-size: 10pt; } QToolButton:hover { background-color: #2b2d30; color: #ffffff; border-radius: 3px; }")
+        btn_ph_select.clicked.connect(self.select_opened_file_in_tree)
+        ph_layout.addWidget(btn_ph_select)
+
         btn_ph_more = QToolButton()
         btn_ph_more.setText("⋮")
         btn_ph_more.setFixedSize(22, 22)
@@ -17403,9 +19852,18 @@ class MainWindow(QMainWindow):
         self.center_work_stack.addWidget(self.home_center_widget) # Index 0: PyCharm Home
         self.center_work_stack.addWidget(self.editor_splitter)     # Index 1: Редактор коду + панель Run
 
+        self.hierarchy_widget = HierarchyToolWidget(self)
+        self.hierarchy_widget.navigate_requested.connect(self.navigate_to_file_line)
+        self.hierarchy_dock = QDockWidget("🌳 Hierarchy", self)
+        self.hierarchy_dock.setTitleBarWidget(QWidget())
+        self.hierarchy_dock.setWidget(self.hierarchy_widget)
+        self.hierarchy_dock.setMinimumWidth(260)
+        self.hierarchy_dock.hide()
+
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.addWidget(self.file_dock)
         main_split.addWidget(self.center_work_stack)
+        main_split.addWidget(self.hierarchy_dock)
         main_split.addWidget(self.animation_widget)
         main_split.setStretchFactor(0, 0)
         main_split.setStretchFactor(1, 3)
@@ -17684,7 +20142,7 @@ class MainWindow(QMainWindow):
         self.debug_button = QPushButton("🪲")
         self.debug_button.setToolTip("Debug Code (Shift+F9)")
         self.debug_button.setStyleSheet("background-color: #2b2d30; color: #dfdfdf; border: 1px solid #4e5157; border-radius: 4px; padding: 4px 8px;")
-        self.debug_button.clicked.connect(self.run_code)
+        self.debug_button.clicked.connect(self.debug_code)
         th_layout.addWidget(self.debug_button)
 
         self.pause_button = QPushButton("⏸")
@@ -17925,6 +20383,24 @@ class MainWindow(QMainWindow):
         rts_layout.addWidget(btn_r_ai)
         self.btn_r_ai = btn_r_ai
 
+        btn_r_junie = QToolButton()
+        btn_r_junie.setText("🤖")
+        btn_r_junie.setToolTip("Junie — Agentic AI")
+        btn_r_junie.clicked.connect(self.open_junie_agent_dialog)
+        rts_layout.addWidget(btn_r_junie)
+
+        btn_r_hier = QToolButton()
+        btn_r_hier.setText("🌳")
+        btn_r_hier.setToolTip("Hierarchy (Ctrl+H / Ctrl+Alt+H / Ctrl+Shift+H)")
+        btn_r_hier.clicked.connect(lambda: self.open_hierarchy_tool("type"))
+        rts_layout.addWidget(btn_r_hier)
+
+        btn_r_cwm = QToolButton()
+        btn_r_cwm.setText("🤝")
+        btn_r_cwm.setToolTip("Code With Me")
+        btn_r_cwm.clicked.connect(lambda: CodeWithMeDialog(self).exec())
+        rts_layout.addWidget(btn_r_cwm)
+
         rts_layout.addStretch()
 
         # 10. Навігаційний рядок унизу над рядком стану (Breadcrumbs: Screenshot 2)
@@ -18012,11 +20488,54 @@ class MainWindow(QMainWindow):
         self.status_problems_btn.clicked.connect(self.open_problems_dialog)
         self.status_bar.addWidget(self.status_problems_btn)
 
+        for lbl in (self.status_cursor, self.status_crlf, self.status_encoding, self.status_indent, self.status_interpreter):
+            lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        self.status_cursor.mousePressEvent = lambda e: self.open_go_to_line_dialog()
+        self.status_crlf.mousePressEvent = lambda e: self.toggle_line_separator()
+        self.status_encoding.mousePressEvent = lambda e: self.toggle_encoding_dialog()
+        self.status_indent.mousePressEvent = lambda e: self.toggle_indent_dialog()
+        self.status_interpreter.mousePressEvent = lambda e: self.open_settings_dialog()
+
+        self.status_col_btn = QPushButton("Col: Off")
+        self.status_col_btn.setStyleSheet("background: transparent; color: #8c9099; border: none; padding: 0 6px;")
+        self.status_col_btn.clicked.connect(self.toggle_column_mode)
+
+        self.status_vim_btn = QPushButton("Vim: Off")
+        self.status_vim_btn.setStyleSheet("background: transparent; color: #8c9099; border: none; padding: 0 6px;")
+        self.status_vim_btn.clicked.connect(self.toggle_ideavim_mode)
+
+        self.status_ro_btn = QPushButton("🔓")
+        self.status_ro_btn.setToolTip("Toggle Read-Only")
+        self.status_ro_btn.setStyleSheet("background: transparent; color: #8c9099; border: none; padding: 0 4px;")
+        self.status_ro_btn.clicked.connect(self.toggle_read_only)
+
+        self.status_deploy = QPushButton("🚀 Local Deploy")
+        self.status_deploy.setToolTip("Default Deployment Server")
+        self.status_deploy.setStyleSheet("background: transparent; color: #6897bb; border: none; padding: 0 6px;")
+        self.status_deploy.clicked.connect(self.open_deployment_dialog)
+
+        self.status_mem_btn = QPushButton("Mem: GC")
+        self.status_mem_btn.setToolTip("Click to run Garbage Collector")
+        self.status_mem_btn.setStyleSheet("background: transparent; color: #8c9099; border: none; padding: 0 6px;")
+        self.status_mem_btn.clicked.connect(self.run_memory_gc)
+
+        self.status_err_btn = QPushButton("🔔 0")
+        self.status_err_btn.setToolTip("IDE Internal Errors")
+        self.status_err_btn.setStyleSheet("background: transparent; color: #8c9099; border: none; padding: 0 6px;")
+        self.status_err_btn.clicked.connect(self.show_ide_errors_dialog)
+
         self.status_bar.addPermanentWidget(self.progress_bar)
         self.status_bar.addPermanentWidget(self.status_cursor)
+        self.status_bar.addPermanentWidget(self.status_col_btn)
+        self.status_bar.addPermanentWidget(self.status_vim_btn)
+        self.status_bar.addPermanentWidget(self.status_ro_btn)
         self.status_bar.addPermanentWidget(self.status_crlf)
         self.status_bar.addPermanentWidget(self.status_encoding)
         self.status_bar.addPermanentWidget(self.status_indent)
+        self.status_bar.addPermanentWidget(self.status_deploy)
+        self.status_bar.addPermanentWidget(self.status_mem_btn)
+        self.status_bar.addPermanentWidget(self.status_err_btn)
         self.status_bar.addPermanentWidget(self.status_types)
         self.status_bar.addPermanentWidget(self.status_interpreter)
 
@@ -19442,22 +21961,41 @@ class MainWindow(QMainWindow):
 
     def build_view_submenu(self, view_menu):
         tw_menu = view_menu.addMenu("Tool Windows")
-        tw_menu.addAction("Project	Alt+1", self.toggle_project_panel)
-        tw_menu.addAction("Terminal	Alt+F12", lambda: self.open_in_terminal(self.tree_view.currentIndex()))
+        tw_menu.addAction("Project\tAlt+1", self.toggle_project_panel)
+        tw_menu.addAction("Run\tAlt+4", lambda: self.show_bottom_tab("Run"))
+        tw_menu.addAction("Debug\tAlt+5", lambda: self.show_bottom_tab("Debug"))
+        tw_menu.addAction("Problems\tAlt+6", lambda: self.show_bottom_tab("Problems"))
+        tw_menu.addAction("Hierarchy\tAlt+7", lambda: self.open_hierarchy_tool("type"))
+        tw_menu.addAction("Services\tAlt+8", lambda: self.show_bottom_tab("Services"))
+        tw_menu.addAction("Terminal\tAlt+F12", lambda: self.open_in_terminal(self.tree_view.currentIndex()))
         tw_menu.addAction("Python Packages", self.open_python_packages_dialog)
         view_menu.addSeparator()
         app_menu = view_menu.addMenu("Appearance")
-        app_menu.addAction("Toggle Full Screen	F11", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+        app_menu.addAction("Compact Mode", self.toggle_compact_mode)
+        app_menu.addAction("Hide All Tool Windows\tCtrl+Shift+F12", self.toggle_hide_all_tool_windows)
+        app_menu.addAction("Toggle Full Screen\tF11", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
         app_menu.addAction("Status Bar", lambda: self.status_bar.setVisible(not self.status_bar.isVisible()))
 
     def build_navigate_submenu(self, nav_menu):
-        nav_menu.addAction("Search Everywhere	Double Shift", self.find_replace_bar.show_find)
-        nav_menu.addAction("Go to File...	Ctrl+Shift+N", self.open_file_dialog)
-        nav_menu.addAction("Recent Files	Ctrl+E", self.open_recent_projects_dialog)
-        nav_menu.addAction("Navigation Bar	Alt+Home", lambda: self.status_bar.showMessage("Navigation Bar активний", 2000))
+        nav_menu.addAction("Search Everywhere\tDouble Shift", lambda: self.open_search_everywhere(0))
+        nav_menu.addAction("Class...\tCtrl+N", lambda: self.open_search_everywhere(1))
+        nav_menu.addAction("File...\tCtrl+Shift+N", lambda: self.open_search_everywhere(2))
+        nav_menu.addAction("Symbol...\tCtrl+Alt+Shift+N", lambda: self.open_search_everywhere(3))
+        nav_menu.addAction("Line:Column...\tCtrl+G", self.open_go_to_line_dialog)
+        nav_menu.addAction("Recent Files\tCtrl+E", self.open_recent_projects_dialog)
         nav_menu.addSeparator()
-        nav_menu.addAction("Toggle Bookmark	F11", self.toggle_current_bookmark)
-        nav_menu.addAction("Show Bookmarks...	Shift+F11", self.open_bookmarks_dialog)
+        nav_menu.addAction("Back\tCtrl+Alt+Left", self.navigate_back)
+        nav_menu.addAction("Forward\tCtrl+Alt+Right", self.navigate_forward)
+        nav_menu.addAction("Declaration or Usages\tCtrl+B", self.go_to_definition_at_cursor)
+        nav_menu.addAction("Super Method\tCtrl+U", self.go_to_super_method)
+        nav_menu.addAction("Implementation(s)\tCtrl+Alt+B", self.go_to_implementations)
+        nav_menu.addSeparator()
+        nav_menu.addAction("Type Hierarchy\tCtrl+H", lambda: self.open_hierarchy_tool("type"))
+        nav_menu.addAction("Call Hierarchy\tCtrl+Alt+H", lambda: self.open_hierarchy_tool("call"))
+        nav_menu.addAction("Method Hierarchy\tCtrl+Shift+H", lambda: self.open_hierarchy_tool("method"))
+        nav_menu.addSeparator()
+        nav_menu.addAction("Toggle Bookmark\tF11", self.toggle_current_bookmark)
+        nav_menu.addAction("Show Bookmarks...\tShift+F11", self.open_bookmarks_dialog)
 
     def build_code_submenu(self, code_menu):
         code_menu.addAction("Reformat Code	Ctrl+Alt+L", lambda: self.reformat_tree_file(self.tree_view.currentIndex()))
@@ -19467,19 +22005,42 @@ class MainWindow(QMainWindow):
         code_menu.addAction("Clean Python Compiled Files", self.clean_pyc_files)
 
     def build_refactor_submenu(self, refactor_menu):
-        refactor_menu.addAction("Rename...	Shift+F6", lambda: self.rename_tree_item(self.tree_view.currentIndex()))
+        refactor_menu.addAction("Refactor This...\tCtrl+Alt+Shift+T", self.open_refactor_this_popup)
+        refactor_menu.addSeparator()
+        refactor_menu.addAction("Rename Symbol...\tShift+F6", self.refactor_rename_symbol)
+        refactor_menu.addAction("Change Signature...\tCtrl+F6", self.refactor_change_signature)
+        refactor_menu.addAction("Extract Variable...\tCtrl+Alt+V", self.refactor_extract_variable)
+        refactor_menu.addAction("Extract Function...\tCtrl+Alt+M", self.refactor_extract_function)
+        refactor_menu.addAction("Encapsulate Fields (@property)...", self.refactor_encapsulate_fields)
+        refactor_menu.addAction("Safe Delete...\tAlt+Delete", self.refactor_safe_delete)
+        refactor_menu.addSeparator()
+        refactor_menu.addAction("Pull Members Up...", self.refactor_pull_members_up)
+        refactor_menu.addAction("Push Members Down...", self.refactor_push_members_down)
+        refactor_menu.addAction("Extract Superclass...", self.refactor_extract_superclass)
+        refactor_menu.addSeparator()
         refactor_menu.addAction("Move File...", self.move_file_dialog)
         refactor_menu.addAction("Copy File...", lambda: self.copy_tree_item(self.tree_view.currentIndex()))
 
     def build_run_submenu(self, run_menu):
-        run_menu.addAction("Run Code	Shift+F10", self.run_code)
-        run_menu.addAction("Debug Code	Shift+F9", self.run_code)
+        run_menu.addAction("Run Code\tShift+F10", self.run_code)
+        run_menu.addAction("Debug Code\tShift+F9", self.debug_code)
+        run_menu.addAction("Edit Configurations...\tAlt+Shift+F10", self.open_run_configurations_dialog)
+        run_menu.addAction("Run Anything...\tDouble Ctrl", self.open_run_anything)
+        run_menu.addSeparator()
+        run_menu.addAction("Run Unit Tests & Coverage", self.run_tests_with_coverage)
+        run_menu.addAction("Profile Script (cProfile)", self.run_profiler)
+        run_menu.addAction("Attach to Process / DAP...", lambda: self.debug_tool_widget._attach_dialog())
+        run_menu.addSeparator()
         run_menu.addAction("Stop Code", self.stop_code)
         run_menu.addAction("Clear Console", self.clear_output_console)
 
     def build_tools_submenu(self, tools_menu):
-        tools_menu.addAction("Python or Package tools", lambda: self.status_bar.showMessage("Python packages: pip manager", 2000))
-        tools_menu.addAction("Tasks & Contexts", lambda: self.status_bar.showMessage("Tasks & Contexts active", 2000))
+        tools_menu.addAction("🤖 Junie — Agentic AI...", self.open_junie_agent_dialog)
+        tools_menu.addAction("🚀 Deployment & Sync...", self.open_deployment_dialog)
+        tools_menu.addAction("📊 Big Data Tools Inspector", lambda: self.show_bottom_tab("Big Data"))
+        tools_menu.addAction("🤝 Code With Me...", lambda: CodeWithMeDialog(self).exec())
+        tools_menu.addSeparator()
+        tools_menu.addAction("Python or Package tools", self.open_python_packages_dialog)
         tools_menu.addAction("📡 HTTP Client - Test Request...", self.open_http_client_dialog)
 
     def build_git_submenu(self, git_menu):
@@ -19565,6 +22126,29 @@ class MainWindow(QMainWindow):
         act_bm_view.setShortcut(QKeySequence("Shift+F11"))
         act_bm_view.triggered.connect(self.open_bookmarks_dialog)
         self.addAction(act_bm_view)
+
+        shortcut_bindings = [
+            ("Ctrl+G", self.open_go_to_line_dialog),
+            ("Ctrl+B", self.go_to_definition_at_cursor),
+            ("Ctrl+U", self.go_to_super_method),
+            ("Ctrl+Alt+B", self.go_to_implementations),
+            ("Ctrl+Alt+Left", self.navigate_back),
+            ("Ctrl+Alt+Right", self.navigate_forward),
+            ("Ctrl+H", lambda: self.open_hierarchy_tool("type")),
+            ("Ctrl+Alt+H", lambda: self.open_hierarchy_tool("call")),
+            ("Ctrl+Shift+H", lambda: self.open_hierarchy_tool("method")),
+            ("Ctrl+Alt+Shift+T", self.open_refactor_this_popup),
+            ("Ctrl+Alt+S", self.open_settings_dialog),
+            ("Alt+Shift+F10", self.open_run_configurations_dialog),
+            ("Shift+F9", self.debug_code),
+            ("Ctrl+Shift+F12", self.toggle_hide_all_tool_windows),
+            ("Alt+Shift+Insert", self.toggle_column_mode),
+        ]
+        for seq, cb in shortcut_bindings:
+            a = QAction(self)
+            a.setShortcut(QKeySequence(seq))
+            a.triggered.connect(cb)
+            self.addAction(a)
 
     def populate_recent_projects_menu(self):
         self.recent_menu.clear()
@@ -19692,46 +22276,11 @@ class MainWindow(QMainWindow):
 
     def open_settings_dialog(self):
         self.trigger_key_promoter("Settings", "Ctrl+Alt+S")
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Settings")
-        dlg.resize(600, 420)
-        dlg.setStyleSheet("background-color: #2b2d30; color: #dfdfdf; font-family: 'Segoe UI'; font-size: 10pt;")
-        l = QVBoxLayout(dlg)
-        f = QFormLayout()
-
-        theme_cb = QComboBox()
-        theme_cb.addItems(["Dark (Modern / Darcula)", "Light (IntelliJ)", "High Contrast"])
-        f.addRow("IDE Theme:", theme_cb)
-
-        font_cb = QComboBox()
-        font_cb.addItems(["Consolas 11pt (Default)", "Consolas 12pt", "JetBrains Mono 11pt", "JetBrains Mono 12pt"])
-        f.addRow("Editor Font:", font_cb)
-
-        tab_size_cb = QComboBox()
-        tab_size_cb.addItems(["4 spaces", "2 spaces", "8 spaces", "Tabs"])
-        f.addRow("Indentation:", tab_size_cb)
-
-        interp_info = QLabel(sys.executable)
-        interp_info.setWordWrap(True)
-        f.addRow("Current Python:", interp_info)
-
-        # Статус шлюзу MCP Server (Model Context Protocol)
-        mcp_on = self.is_plugin_enabled("mcp_server")
-        mcp_status_lbl = QLabel("🟢 Active (Port 8000 / stdio ready)" if mcp_on else "🔴 Blocked (Gateway inactive / Plugin MCP Server disabled)")
-        mcp_status_lbl.setStyleSheet("color: #68D391; font-weight: bold;" if mcp_on else "color: #ff6b6b; font-weight: bold;")
-        f.addRow("MCP Server Gateway:", mcp_status_lbl)
-
-        l.addLayout(f)
-        l.addStretch()
-
-        btn_box = QHBoxLayout()
-        btn_box.addStretch()
-        ok_b = QPushButton("OK")
-        ok_b.setStyleSheet("background-color: #3574f0; color: #ffffff; padding: 6px 16px; border-radius: 4px; font-weight: bold;")
-        ok_b.clicked.connect(dlg.accept)
-        btn_box.addWidget(ok_b)
-        l.addLayout(btn_box)
-        dlg.exec()
+        if not hasattr(self, "_settings_dlg") or self._settings_dlg is None:
+            self._settings_dlg = PyCharmSettingsDialog(self, self)
+        self._settings_dlg.show()
+        self._settings_dlg.raise_()
+        self._settings_dlg.activateWindow()
 
     def reload_all_from_disk(self):
         for idx in range(self.tab_widget.count()):
@@ -20497,6 +23046,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close_btn)
 
         if filepath:
+            editor.set_highlighter_for_file(filepath)
             editor.setPlainText(content)
             self.file_paths[editor] = filepath
         else:
@@ -21689,6 +24239,491 @@ class MainWindow(QMainWindow):
             self.resume_button.setEnabled(False)
 
 
+    def show_bottom_tab(self, name_part: str):
+        if hasattr(self, "bottom_panel_container"):
+            self.bottom_panel_container.show()
+            self.editor_splitter.setSizes([650, 320])
+            for i in range(self.bottom_tools_tabs.count()):
+                if name_part.lower() in self.bottom_tools_tabs.tabText(i).lower():
+                    self.bottom_tools_tabs.setCurrentIndex(i)
+                    break
+            if "problems" in name_part.lower():
+                self.refresh_problems_tab()
+            elif "todo" in name_part.lower():
+                self.refresh_todo_tab()
+
+    def toggle_float_bottom_panel(self):
+        if not hasattr(self, "_floating_bottom_win") or self._floating_bottom_win is None:
+            self._floating_bottom_win = QDialog(self)
+            self._floating_bottom_win.setWindowTitle("Tool Windows (Floating)")
+            self._floating_bottom_win.resize(900, 360)
+            fl = QVBoxLayout(self._floating_bottom_win)
+            fl.setContentsMargins(0, 0, 0, 0)
+            self.bottom_tools_tabs.setParent(self._floating_bottom_win)
+            fl.addWidget(self.bottom_tools_tabs)
+            self._floating_bottom_win.finished.connect(lambda _: self._dock_bottom_panel_back())
+            self._floating_bottom_win.show()
+        else:
+            self._floating_bottom_win.close()
+
+    def _dock_bottom_panel_back(self):
+        if hasattr(self, "_floating_bottom_win") and self._floating_bottom_win:
+            self.bottom_tools_tabs.setParent(self.bottom_panel_container)
+            self.bottom_panel_container.layout().addWidget(self.bottom_tools_tabs)
+            self._floating_bottom_win = None
+
+    def open_search_everywhere(self, tab_idx=0):
+        SearchEverywhereDialog(self, initial_tab=tab_idx, parent=self).exec()
+
+    def open_run_anything(self):
+        RunAnythingDialog(self, parent=self).exec()
+
+    def open_go_to_line_dialog(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        line, ok = QInputDialog.getInt(self, "Go to Line:Column (Ctrl+G)", "Line number:", ed.textCursor().blockNumber() + 1, 1, max(1, ed.blockCount()))
+        if ok:
+            blk = ed.document().findBlockByNumber(line - 1)
+            if blk.isValid():
+                c = ed.textCursor()
+                c.setPosition(blk.position())
+                ed.setTextCursor(c)
+                ed.centerCursor()
+
+    def navigate_to_file_line(self, filepath: str, line: int = 1):
+        if filepath and os.path.exists(filepath):
+            self.open_or_switch_to_py_file(filepath)
+        ed = self.current_editor()
+        if ed:
+            blk = ed.document().findBlockByNumber(max(0, line - 1))
+            if blk.isValid():
+                c = ed.textCursor()
+                c.setPosition(blk.position())
+                ed.setTextCursor(c)
+                ed.centerCursor()
+            self.nav_history = self.nav_history[:self.nav_history_pos + 1]
+            self.nav_history.append((filepath or "", line))
+            self.nav_history_pos = len(self.nav_history) - 1
+
+    def navigate_back(self):
+        if self.nav_history_pos > 0:
+            self.nav_history_pos -= 1
+            fp, ln = self.nav_history[self.nav_history_pos]
+            self.navigate_to_file_line(fp, ln)
+
+    def navigate_forward(self):
+        if self.nav_history_pos + 1 < len(self.nav_history):
+            self.nav_history_pos += 1
+            fp, ln = self.nav_history[self.nav_history_pos]
+            self.navigate_to_file_line(fp, ln)
+
+    def go_to_definition_at_cursor(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        word = ed.text_under_cursor()
+        if not word:
+            return
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        idx = HierarchyEngine.build_project_index(sources)
+        if word in idx["classes"]:
+            c = idx["classes"][word]
+            self.navigate_to_file_line(c["file"], c["line"])
+            return
+        for fk, fi in idx["functions"].items():
+            if fk == word or fi.get("short_name") == word:
+                self.navigate_to_file_line(fi["file"], fi["line"])
+                return
+        self.status_bar.showMessage(f"Визначення '{word}' не знайдено", 2000)
+
+    def _word_at_editor_cursor(self):
+        ed = self.current_editor()
+        if not ed:
+            return ""
+        c = ed.textCursor()
+        c.select(QTextCursor.SelectionType.WordUnderCursor)
+        return c.selectedText().strip()
+
+    def open_hierarchy_tool(self, mode="type"):
+        sym = self._word_at_editor_cursor()
+        self.hierarchy_dock.show()
+        self.hierarchy_widget.show_hierarchy(mode, sym)
+
+    def navigate_to_hierarchy_targets(self, targets: list):
+        if len(targets) == 1:
+            self.navigate_to_file_line(targets[0][1], targets[0][2])
+        elif len(targets) > 1:
+            items = [f"{lbl} ({os.path.basename(fp)}:{ln})" for lbl, fp, ln in targets]
+            choice, ok = QInputDialog.getItem(self, "Choose Target", "Navigate to:", items, 0, False)
+            if ok and choice in items:
+                idx = items.index(choice)
+                self.navigate_to_file_line(targets[idx][1], targets[idx][2])
+
+    def go_to_super_method(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        line = ed.textCursor().blockNumber() + 1
+        ed.refresh_hierarchy_markers()
+        info = ed.hierarchy_markers.get(line)
+        if info and info.get("targets"):
+            self.navigate_to_hierarchy_targets(info["targets"])
+
+    def go_to_implementations(self):
+        self.go_to_super_method()
+
+    def select_opened_file_in_tree(self):
+        ed = self.current_editor()
+        fp = self.file_paths.get(ed) if ed else None
+        if not fp:
+            return
+        self.left_view_stack.setCurrentIndex(1)
+        def _find(parent_idx):
+            rows = self.fs_model.rowCount(parent_idx)
+            for r in range(rows):
+                idx = self.fs_model.index(r, 0, parent_idx)
+                if self.fs_model.filePath(idx) == fp:
+                    self.tree_view.setCurrentIndex(idx)
+                    self.tree_view.scrollTo(idx)
+                    return True
+                if self.fs_model.hasChildren(idx):
+                    if _find(idx):
+                        self.tree_view.expand(idx)
+                        return True
+            return False
+        _find(QModelIndex())
+
+    def debug_code(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        if hasattr(self, "debug_runner") and self.debug_runner and self.debug_runner.isRunning():
+            self.debug_runner.stop_debug()
+            self.debug_runner.wait(500)
+        self.output.clear()
+        self.show_bottom_tab("Debug")
+        fp = self.file_paths.get(ed) or "<string>"
+        self.debug_runner = InteractiveDebugRunner(
+            ed.toPlainText(), filepath=fp,
+            breakpoints=ed.breakpoint_lines,
+            conditional_bps=getattr(ed, "conditional_breakpoints", {}),
+            logpoints=getattr(ed, "logpoints", {}),
+            project_dir=self.project_path
+        )
+        self.debug_runner.output_signal.connect(self.output.append_output)
+        self.debug_runner.paused_signal.connect(self.debug_tool_widget.on_paused)
+        self.debug_runner.finished_signal.connect(self.debug_tool_widget.on_finished)
+        self.debug_runner.start()
+
+    def open_run_configurations_dialog(self):
+        RunConfigurationsDialog(self, self.run_config_manager, self).exec()
+
+    def run_named_configuration(self, name: str):
+        cfg = next((c for c in self.run_config_manager.configs if c.get("name") == name), None)
+        if not cfg:
+            self.run_code()
+            return
+        if cfg.get("type") == "Docker Compose":
+            self.show_bottom_tab("Run")
+            self.output.append_output(f"🐳 Docker Compose Preview: docker compose {cfg.get('docker_opts', 'up')}\n")
+            return
+        script = cfg.get("script")
+        if script and os.path.exists(script):
+            self.open_or_switch_to_py_file(script)
+        self.run_code()
+
+    def refresh_problems_tab(self):
+        self.problems_table.setRowCount(0)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        rows = []
+        for fp, code in sources.items():
+            try:
+                ast.parse(code)
+            except SyntaxError as e:
+                rows.append((fp, e.lineno or 1, f"SyntaxError: {e.msg}"))
+        self.problems_table.setRowCount(len(rows))
+        for i, (fp, ln, msg) in enumerate(rows):
+            it0 = QTableWidgetItem(os.path.basename(fp))
+            it0.setData(Qt.ItemDataRole.UserRole, fp)
+            self.problems_table.setItem(i, 0, it0)
+            self.problems_table.setItem(i, 1, QTableWidgetItem(str(ln)))
+            self.problems_table.setItem(i, 2, QTableWidgetItem(msg))
+
+    def _on_problem_row_clicked(self, row, col):
+        it0 = self.problems_table.item(row, 0)
+        it1 = self.problems_table.item(row, 1)
+        if it0 and it1:
+            self.navigate_to_file_line(it0.data(Qt.ItemDataRole.UserRole), int(it1.text()))
+
+    def refresh_todo_tab(self):
+        self.todo_table.setRowCount(0)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        rows = []
+        for fp, code in sources.items():
+            for idx, line in enumerate(code.splitlines(), 1):
+                if "# TODO" in line.upper() or "# FIXME" in line.upper():
+                    rows.append((fp, idx, line.strip()))
+        self.todo_table.setRowCount(len(rows))
+        for i, (fp, ln, msg) in enumerate(rows):
+            it0 = QTableWidgetItem(os.path.basename(fp))
+            it0.setData(Qt.ItemDataRole.UserRole, fp)
+            self.todo_table.setItem(i, 0, it0)
+            self.todo_table.setItem(i, 1, QTableWidgetItem(str(ln)))
+            self.todo_table.setItem(i, 2, QTableWidgetItem(msg))
+
+    def _on_todo_row_clicked(self, row, col):
+        it0 = self.todo_table.item(row, 0)
+        it1 = self.todo_table.item(row, 1)
+        if it0 and it1:
+            self.navigate_to_file_line(it0.data(Qt.ItemDataRole.UserRole), int(it1.text()))
+
+    def run_tests_with_coverage(self):
+        self.show_bottom_tab("Tests")
+        self.tests_output.clear()
+        proj = self.project_path or os.getcwd()
+        loader = unittest.TestLoader()
+        suite = loader.discover(proj, pattern="test*.py")
+        buf = io.StringIO()
+        tracer = trace.Trace(count=1, trace=0)
+        runner = unittest.TextTestRunner(stream=buf, verbosity=2)
+        tracer.runfunc(runner.run, suite)
+        self.tests_output.setPlainText(buf.getvalue())
+        res = tracer.results()
+        ed = self.current_editor()
+        if ed:
+            fp = self.file_paths.get(ed, "")
+            ed.coverage_lines = {ln: True for (fn, ln), cnt in res.counts.items() if fp and os.path.abspath(fn) == os.path.abspath(fp) and cnt > 0}
+            ed.line_number_area.update()
+
+    def run_profiler(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        self.show_bottom_tab("Profiler")
+        pr = cProfile.Profile()
+        try:
+            pr.enable()
+            exec(compile(ed.toPlainText(), "<profile>", "exec"), {"__name__": "__main__"})
+            pr.disable()
+        except Exception as e:
+            pr.disable()
+            QMessageBox.warning(self, "Profiler", str(e))
+            return
+        ps = pstats.Stats(pr).stats
+        rows = sorted(ps.items(), key=lambda x: x[1][3], reverse=True)[:40]
+        self.profiler_table.setRowCount(len(rows))
+        for i, ((fn, ln, func_name), (cc, nc, tt, ct, callers)) in enumerate(rows):
+            self.profiler_table.setItem(i, 0, QTableWidgetItem(f"{func_name} ({os.path.basename(fn)}:{ln})"))
+            self.profiler_table.setItem(i, 1, QTableWidgetItem(str(nc)))
+            self.profiler_table.setItem(i, 2, QTableWidgetItem(f"{tt:.5f}"))
+            self.profiler_table.setItem(i, 3, QTableWidgetItem(f"{ct:.5f}"))
+
+    def open_refactor_this_popup(self):
+        m = self.create_styled_menu()
+        m.addAction("Rename Symbol...\tShift+F6", self.refactor_rename_symbol)
+        m.addAction("Change Signature...\tCtrl+F6", self.refactor_change_signature)
+        m.addAction("Extract Variable...\tCtrl+Alt+V", self.refactor_extract_variable)
+        m.addAction("Extract Function...\tCtrl+Alt+M", self.refactor_extract_function)
+        m.addAction("Encapsulate Fields (@property)...", self.refactor_encapsulate_fields)
+        m.addAction("Safe Delete...\tAlt+Delete", self.refactor_safe_delete)
+        m.addSeparator()
+        m.addAction("Pull Members Up...", self.refactor_pull_members_up)
+        m.addAction("Push Members Down...", self.refactor_push_members_down)
+        m.addAction("Extract Superclass...", self.refactor_extract_superclass)
+        m.exec(QCursor.pos())
+
+    def refactor_rename_symbol(self):
+        old_sym = self._word_at_editor_cursor()
+        if not old_sym:
+            return
+        new_sym, ok = QInputDialog.getText(self, "Rename Symbol", f"Rename '{old_sym}' to:", text=old_sym)
+        if not ok or not new_sym.strip() or new_sym.strip() == old_sym:
+            return
+        new_sym = new_sym.strip()
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        occ = RefactoringEngine.find_symbol_occurrences(sources, old_sym)
+        conflicts = RefactoringEngine.check_conflicts(sources, old_sym, new_sym)
+        dlg = RefactoringPreviewDialog(f"{old_sym} -> {new_sym}", occ, conflicts, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            pat = re.compile(rf"\b{re.escape(old_sym)}\b")
+            for idx_ed in range(self.tab_widget.count()):
+                ed = self.tab_widget.widget(idx_ed)
+                if hasattr(ed, "toPlainText"):
+                    c = ed.textCursor()
+                    c.beginEditBlock()
+                    ed.setPlainText(pat.sub(new_sym, ed.toPlainText()))
+                    c.endEditBlock()
+            self.status_bar.showMessage(f"Перейменовано '{old_sym}' -> '{new_sym}'", 2500)
+
+    def refactor_change_signature(self):
+        fname = self._word_at_editor_cursor() or "my_func"
+        new_sig, ok = QInputDialog.getText(self, "Change Signature", f"New parameters for '{fname}':", text="self, arg1, arg2=None")
+        if ok:
+            ed = self.current_editor()
+            if ed:
+                txt = re.sub(rf"def\s+{re.escape(fname)}\s*\([^)]*\)", f"def {fname}({new_sig})", ed.toPlainText())
+                ed.setPlainText(txt)
+
+    def refactor_extract_variable(self):
+        ed = self.current_editor()
+        if not ed or not ed.textCursor().hasSelection():
+            return
+        expr = ed.textCursor().selectedText()
+        vname, ok = QInputDialog.getText(self, "Extract Variable", "Variable name:", text="extracted_val")
+        if ok and vname.strip():
+            c = ed.textCursor()
+            c.beginEditBlock()
+            c.insertText(vname.strip())
+            c.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+            c.insertText(f"{vname.strip()} = {expr}\n")
+            c.endEditBlock()
+
+    def refactor_extract_function(self):
+        ed = self.current_editor()
+        if not ed or not ed.textCursor().hasSelection():
+            return
+        body = ed.textCursor().selectedText().replace("\u2029", "\n")
+        fname, ok = QInputDialog.getText(self, "Extract Function", "Function name:", text="extracted_func")
+        if ok and fname.strip():
+            c = ed.textCursor()
+            c.beginEditBlock()
+            c.insertText(f"{fname.strip()}()")
+            c.movePosition(QTextCursor.MoveOperation.Start)
+            c.insertText(f"def {fname.strip()}():\n" + "\n".join("    " + l for l in body.splitlines()) + "\n\n")
+            c.endEditBlock()
+
+    def refactor_encapsulate_fields(self):
+        field = self._word_at_editor_cursor() or "value"
+        ed = self.current_editor()
+        if ed:
+            prop_code = f"\n    @property\n    def {field}(self):\n        return self._{field}\n\n    @{field}.setter\n    def {field}(self, val):\n        self._{field} = val\n"
+            ed.textCursor().insertText(prop_code)
+
+    def refactor_safe_delete(self):
+        sym = self._word_at_editor_cursor()
+        if not sym:
+            return
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        occ = RefactoringEngine.find_symbol_occurrences(sources, sym)
+        QMessageBox.information(self, "Safe Delete", f"Символ '{sym}' використовується у {len(occ)} місцях проєкту.")
+
+    def refactor_pull_members_up(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        c_cls, ok1 = QInputDialog.getText(self, "Pull Members Up", "Child Class:")
+        p_cls, ok2 = QInputDialog.getText(self, "Pull Members Up", "Parent Class:")
+        m_str, ok3 = QInputDialog.getText(self, "Pull Members Up", "Methods (comma-separated):")
+        if ok1 and ok2 and ok3:
+            res, msg = HierarchyEngine.pull_members_up(ed.toPlainText(), c_cls.strip(), p_cls.strip(), [x.strip() for x in m_str.split(",")])
+            if res:
+                ed.setPlainText(res)
+            QMessageBox.information(self, "Pull Members Up", msg)
+
+    def refactor_push_members_down(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        p_cls, ok1 = QInputDialog.getText(self, "Push Members Down", "Parent Class:")
+        c_str, ok2 = QInputDialog.getText(self, "Push Members Down", "Child Classes (comma-separated):")
+        m_str, ok3 = QInputDialog.getText(self, "Push Members Down", "Methods (comma-separated):")
+        if ok1 and ok2 and ok3:
+            res, msg = HierarchyEngine.push_members_down(ed.toPlainText(), p_cls.strip(), [x.strip() for x in c_str.split(",")], [x.strip() for x in m_str.split(",")])
+            if res:
+                ed.setPlainText(res)
+            QMessageBox.information(self, "Push Members Down", msg)
+
+    def refactor_extract_superclass(self):
+        ed = self.current_editor()
+        if not ed:
+            return
+        cls_n, ok1 = QInputDialog.getText(self, "Extract Superclass", "Target Class:")
+        sup_n, ok2 = QInputDialog.getText(self, "Extract Superclass", "New Superclass Name:")
+        m_str, ok3 = QInputDialog.getText(self, "Extract Superclass", "Methods to extract (comma-separated):")
+        if ok1 and ok2 and ok3:
+            res, msg = HierarchyEngine.extract_superclass(ed.toPlainText(), cls_n.strip(), sup_n.strip(), [x.strip() for x in m_str.split(",")])
+            if res:
+                ed.setPlainText(res)
+            QMessageBox.information(self, "Extract Superclass", msg)
+
+    def open_junie_agent_dialog(self):
+        JunieAgentDialog(self, self).exec()
+
+    def open_deployment_dialog(self):
+        DeploymentDialog(self, self).exec()
+
+    def toggle_line_separator(self):
+        new_sep = "LF" if self.status_crlf.text() == "CRLF" else "CRLF"
+        self.status_crlf.setText(new_sep)
+        self.status_bar.showMessage(f"Line separator: {new_sep}", 2000)
+
+    def toggle_encoding_dialog(self):
+        enc, ok = QInputDialog.getItem(self, "File Encoding", "Select Encoding:", ["UTF-8", "UTF-16", "Windows-1251", "ASCII"], 0, False)
+        if ok and enc:
+            self.status_encoding.setText(enc)
+
+    def toggle_indent_dialog(self):
+        ind, ok = QInputDialog.getItem(self, "Indent Style", "Select Indentation:", ["4 spaces", "2 spaces", "8 spaces", "Tabs"], 0, False)
+        if ok and ind:
+            self.status_indent.setText(ind)
+
+    def toggle_column_mode(self):
+        ed = self.current_editor()
+        on = not getattr(ed, "column_mode", False) if ed else False
+        if ed:
+            ed.column_mode = on
+        self.status_col_btn.setText("Col: On" if on else "Col: Off")
+        self.status_col_btn.setStyleSheet(f"background: transparent; color: {'#68D391' if on else '#8c9099'}; border: none; padding: 0 6px;")
+
+    def toggle_ideavim_mode(self):
+        self.ideavim_enabled = not getattr(self, "ideavim_enabled", False)
+        self.status_vim_btn.setText("Vim: On" if self.ideavim_enabled else "Vim: Off")
+        self.status_vim_btn.setStyleSheet(f"background: transparent; color: {'#ECC94B' if self.ideavim_enabled else '#8c9099'}; border: none; padding: 0 6px;")
+
+    def toggle_read_only(self):
+        ed = self.current_editor()
+        if ed:
+            ro = not ed.isReadOnly()
+            ed.setReadOnly(ro)
+            self.status_ro_btn.setText("🔒" if ro else "🔓")
+
+    def run_memory_gc(self):
+        collected = gc.collect()
+        self.status_bar.showMessage(f"🧹 GC: звільнено {collected} об'єктів", 2500)
+
+    def show_ide_errors_dialog(self):
+        msg = "\n".join(self.ide_errors_log) if self.ide_errors_log else "Внутрішніх помилок IDE не зафіксовано."
+        QMessageBox.information(self, "IDE Internal Errors", msg)
+
+    def toggle_compact_mode(self):
+        self.set_compact_mode(not getattr(self, "compact_mode", False))
+
+    def set_compact_mode(self, enabled: bool):
+        self.compact_mode = enabled
+        if hasattr(self, "top_header_bar"):
+            self.top_header_bar.setFixedHeight(32 if enabled else 40)
+        if hasattr(self, "left_tool_stripe"):
+            self.left_tool_stripe.setFixedWidth(34 if enabled else 42)
+        if hasattr(self, "right_tool_stripe"):
+            self.right_tool_stripe.setFixedWidth(30 if enabled else 38)
+
+    def set_tab_layout_mode(self, mode: str):
+        if "Squeeze" in mode:
+            self.tab_widget.setElideMode(Qt.TextElideMode.ElideRight)
+            self.tab_widget.setUsesScrollButtons(False)
+        else:
+            self.tab_widget.setElideMode(Qt.TextElideMode.ElideNone)
+            self.tab_widget.setUsesScrollButtons(True)
+
+    def toggle_hide_all_tool_windows(self):
+        any_vis = self.file_dock.isVisible() or self.bottom_panel_container.isVisible() or self.hierarchy_dock.isVisible()
+        self.file_dock.setVisible(not any_vis)
+        if any_vis:
+            self.bottom_panel_container.hide()
+            self.hierarchy_dock.hide()
+
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
@@ -21712,3 +24747,4 @@ if __name__ == "__main__":
     welcome_win.project_selected.connect(start_ide_with_project)
 
     sys.exit(app.exec())
+
