@@ -14,6 +14,10 @@ import queue
 import threading
 import subprocess
 import venv
+import difflib
+import zipfile
+import sqlite3
+import socket
 
 # --- Налаштування контексту до створення QApplication ---
 from PyQt6.QtCore import Qt, QCoreApplication
@@ -13257,7 +13261,1112 @@ class ModalCommitDialog(QDialog):
         self.accept()
 
 
+
+# --- Real Local History, Diff, Inspection, Git Worker, Packages, Database & Remote Dev ---
+LOCAL_HISTORY_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_local_history.json")
+
+
+def _load_all_local_history():
+    try:
+        if os.path.exists(LOCAL_HISTORY_FILE):
+            with open(LOCAL_HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_all_local_history(data):
+    try:
+        with open(LOCAL_HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def record_local_history(filepath: str, content: str, label: str = ""):
+    if not filepath:
+        return
+    norm_path = os.path.abspath(filepath)
+    data = _load_all_local_history()
+    entries = data.get(norm_path, [])
+    if entries and not label and entries[0].get("content") == content:
+        return
+    entries.insert(0, {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "label": label.strip(),
+        "content": content,
+    })
+    data[norm_path] = entries[:30]
+    _save_all_local_history(data)
+
+
+def load_local_history(filepath: str):
+    if not filepath:
+        return []
+    norm_path = os.path.abspath(filepath)
+    data = _load_all_local_history()
+    return data.get(norm_path, [])
+
+
+class GitCommandWorker(QThread):
+    finished_signal = pyqtSignal(bool, str, str)  # ok, stdout, stderr
+
+    def __init__(self, args, cwd, parent=None):
+        super().__init__(parent)
+        self.args = list(args)
+        self.cwd = cwd
+
+    def run(self):
+        git_exe = shutil.which("git")
+        if not git_exe:
+            self.finished_signal.emit(False, "", "Git executable not found in PATH.")
+            return
+        try:
+            env = os.environ.copy()
+            env["GIT_TERMINAL_PROMPT"] = "0"
+            proc = subprocess.run(
+                [git_exe] + self.args,
+                cwd=self.cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            self.finished_signal.emit(proc.returncode == 0, proc.stdout.strip(), proc.stderr.strip())
+        except Exception as e:
+            self.finished_signal.emit(False, "", str(e))
+
+
+class LocalHistoryDialog(QDialog):
+    def __init__(self, filepath: str, current_content: str, parent=None):
+        super().__init__(parent)
+        self.filepath = filepath
+        self.current_content = current_content
+        self.restored_content = None
+        self.setWindowTitle(f"Local History — {os.path.basename(filepath) if filepath else 'Unsaved'}")
+        self.resize(900, 560)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QListWidget { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 6px; }
+            QListWidget::item { padding: 8px 10px; border-bottom: 1px solid #323438; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QTextEdit { background-color: #18191b; color: #dfe1e5; border: 1px solid #393b40; border-radius: 6px; font-family: 'Consolas', monospace; font-size: 10pt; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+            QPushButton:hover { background-color: #35383d; border-color: #4e5157; color: #ffffff; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        hdr = QLabel(f"<b>📜 Local History:</b> {html.escape(filepath or 'Current Buffer')}")
+        hdr.setStyleSheet("color: #ffffff; font-size: 10.5pt;")
+        layout.addWidget(hdr)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.rev_list = QListWidget()
+        self.rev_list.setMinimumWidth(260)
+        self.rev_list.currentRowChanged.connect(self.on_revision_selected)
+        splitter.addWidget(self.rev_list)
+
+        self.diff_view = QTextEdit()
+        self.diff_view.setReadOnly(True)
+        splitter.addWidget(self.diff_view)
+        splitter.setSizes([280, 600])
+        layout.addWidget(splitter, 1)
+
+        btn_row = QHBoxLayout()
+        self.btn_label = QPushButton("🏷️ Put Label...")
+        self.btn_label.clicked.connect(self.on_put_label)
+        btn_row.addWidget(self.btn_label)
+
+        btn_row.addStretch()
+
+        self.btn_revert = QPushButton("⏪ Revert to Selected")
+        self.btn_revert.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: 1px solid #3574f0; border-radius: 4px; padding: 6px 16px;")
+        self.btn_revert.clicked.connect(self.on_revert)
+        btn_row.addWidget(self.btn_revert)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.reject)
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+
+        self.revisions = load_local_history(filepath)
+        if not self.revisions and filepath:
+            record_local_history(filepath, current_content, "Initial snapshot")
+            self.revisions = load_local_history(filepath)
+        self.populate_revisions()
+
+    def populate_revisions(self):
+        self.rev_list.clear()
+        if not self.revisions:
+            item = QListWidgetItem("No history snapshots yet")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.rev_list.addItem(item)
+            self.btn_revert.setEnabled(False)
+            return
+        self.btn_revert.setEnabled(True)
+        for rev in self.revisions:
+            lbl = rev.get("label", "")
+            lines_cnt = len(rev.get("content", "").splitlines())
+            title = f"🕒 {rev.get('ts', '')}"
+            if lbl:
+                title += f"  🏷️ {lbl}"
+            title += f"\n   ({lines_cnt} lines)"
+            self.rev_list.addItem(title)
+        self.rev_list.setCurrentRow(0)
+
+    def on_revision_selected(self, row: int):
+        if row < 0 or row >= len(self.revisions):
+            return
+        rev_content = self.revisions[row].get("content", "")
+        diff_lines = list(difflib.unified_diff(
+            rev_content.splitlines(),
+            self.current_content.splitlines(),
+            fromfile=f"Revision ({self.revisions[row].get('ts', '')})",
+            tofile="Current Editor",
+            lineterm=""
+        ))
+        if not diff_lines:
+            self.diff_view.setHtml(
+                "<div style='color:#8c9099; padding:8px;'>No differences between this revision and the current content.</div>"
+                f"<pre style='color:#dfe1e5;'>{html.escape(rev_content)}</pre>"
+            )
+            return
+        html_lines = []
+        for line in diff_lines:
+            esc = html.escape(line)
+            if line.startswith("+++") or line.startswith("---"):
+                html_lines.append(f"<div style='color:#8c9099; font-weight:bold;'>{esc}</div>")
+            elif line.startswith("@@"):
+                html_lines.append(f"<div style='color:#56a8f5; background-color:#232c3b;'>{esc}</div>")
+            elif line.startswith("+"):
+                html_lines.append(f"<div style='color:#6aab73; background-color:#1e2f23;'>{esc}</div>")
+            elif line.startswith("-"):
+                html_lines.append(f"<div style='color:#f75464; background-color:#352024;'>{esc}</div>")
+            else:
+                html_lines.append(f"<div style='color:#bcbec4;'>{esc}</div>")
+        self.diff_view.setHtml("<pre style='margin:0;'>" + "".join(html_lines) + "</pre>")
+
+    def on_put_label(self):
+        lbl, ok = QInputDialog.getText(self, "Put Label", "Label name for current state:")
+        if ok and lbl.strip():
+            record_local_history(self.filepath, self.current_content, lbl.strip())
+            self.revisions = load_local_history(self.filepath)
+            self.populate_revisions()
+
+    def on_revert(self):
+        row = self.rev_list.currentRow()
+        if 0 <= row < len(self.revisions):
+            self.restored_content = self.revisions[row].get("content", "")
+            self.accept()
+
+
+class CompareFilesDialog(QDialog):
+    def __init__(self, left_path: str, left_content: str, right_path: str = "", parent=None):
+        super().__init__(parent)
+        self.left_path = left_path or "Current Buffer"
+        self.left_content = left_content
+        self.right_path = right_path
+        self.setWindowTitle("Compare Files")
+        self.resize(920, 580)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QLineEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 5px 8px; }
+            QTextEdit { background-color: #18191b; color: #dfe1e5; border: 1px solid #393b40; border-radius: 6px; font-family: 'Consolas', monospace; font-size: 10pt; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 12px; }
+            QPushButton:hover { background-color: #35383d; color: #ffffff; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Left:"))
+        self.left_edit = QLineEdit(self.left_path)
+        self.left_edit.setReadOnly(True)
+        top.addWidget(self.left_edit, 1)
+
+        top.addWidget(QLabel("Right:"))
+        self.right_edit = QLineEdit(self.right_path)
+        self.right_edit.setPlaceholderText("Select file to compare with...")
+        top.addWidget(self.right_edit, 1)
+
+        btn_browse = QPushButton("Browse...")
+        btn_browse.clicked.connect(self.choose_right_file)
+        top.addWidget(btn_browse)
+        layout.addLayout(top)
+
+        self.stats_lbl = QLabel("Select a second file to view differences.")
+        self.stats_lbl.setStyleSheet("color: #8c9099; font-size: 9pt;")
+        layout.addWidget(self.stats_lbl)
+
+        self.diff_view = QTextEdit()
+        self.diff_view.setReadOnly(True)
+        layout.addWidget(self.diff_view, 1)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+        if self.right_path and os.path.exists(self.right_path):
+            self.compute_diff()
+
+    def choose_right_file(self):
+        start_dir = os.path.dirname(self.left_path) if os.path.exists(self.left_path) else os.getcwd()
+        path, _ = QFileDialog.getOpenFileName(self, "Compare With", start_dir, "All Files (*)")
+        if path:
+            self.right_path = path
+            self.right_edit.setText(path)
+            self.compute_diff()
+
+    def compute_diff(self):
+        if not self.right_path or not os.path.exists(self.right_path):
+            return
+        try:
+            with open(self.right_path, "r", encoding="utf-8", errors="replace") as f:
+                right_content = f.read()
+        except Exception as e:
+            QMessageBox.critical(self, "Compare Error", str(e))
+            return
+
+        diff_lines = list(difflib.unified_diff(
+            self.left_content.splitlines(),
+            right_content.splitlines(),
+            fromfile=os.path.basename(self.left_path),
+            tofile=os.path.basename(self.right_path),
+            lineterm=""
+        ))
+        if not diff_lines:
+            self.stats_lbl.setText("Files are identical.")
+            self.diff_view.setHtml("<div style='color:#6aab73; padding:12px;'>No differences found — contents are identical.</div>")
+            return
+
+        added = sum(1 for l in diff_lines if l.startswith("+") and not l.startswith("+++"))
+        removed = sum(1 for l in diff_lines if l.startswith("-") and not l.startswith("---"))
+        self.stats_lbl.setText(f"Changes: +{added} added, -{removed} removed lines")
+
+        html_lines = []
+        for line in diff_lines:
+            esc = html.escape(line)
+            if line.startswith("+++") or line.startswith("---"):
+                html_lines.append(f"<div style='color:#8c9099; font-weight:bold;'>{esc}</div>")
+            elif line.startswith("@@"):
+                html_lines.append(f"<div style='color:#56a8f5; background-color:#232c3b;'>{esc}</div>")
+            elif line.startswith("+"):
+                html_lines.append(f"<div style='color:#6aab73; background-color:#1e2f23;'>{esc}</div>")
+            elif line.startswith("-"):
+                html_lines.append(f"<div style='color:#f75464; background-color:#352024;'>{esc}</div>")
+            else:
+                html_lines.append(f"<div style='color:#bcbec4;'>{esc}</div>")
+        self.diff_view.setHtml("<pre style='margin:0;'>" + "".join(html_lines) + "</pre>")
+
+
+class CodeInspectionDialog(QDialog):
+    jump_to_line_signal = pyqtSignal(str, int)
+
+    def __init__(self, target_files: list, parent=None):
+        super().__init__(parent)
+        self.target_files = target_files
+        self.findings = []
+        self.setWindowTitle("Inspect Code — Static AST Analysis")
+        self.resize(780, 480)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QListWidget { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 6px; }
+            QListWidget::item { padding: 7px 10px; border-bottom: 1px solid #323438; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+            QPushButton:hover { background-color: #35383d; color: #ffffff; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        self.summary_lbl = QLabel("Running AST inspection...")
+        self.summary_lbl.setStyleSheet("color: #ffffff; font-weight: bold;")
+        layout.addWidget(self.summary_lbl)
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self.on_jump)
+        layout.addWidget(self.list_widget, 1)
+
+        btn_row = QHBoxLayout()
+        btn_jump = QPushButton("Go to Line")
+        btn_jump.clicked.connect(lambda: self.on_jump(self.list_widget.currentItem()))
+        btn_row.addWidget(btn_jump)
+        btn_row.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+
+        self.run_inspection()
+
+    def run_inspection(self):
+        self.findings.clear()
+        for fpath, content in self.target_files:
+            fname = os.path.basename(fpath) if fpath else "<buffer>"
+            lines = content.splitlines()
+            for idx, line in enumerate(lines, 1):
+                if "TODO" in line or "FIXME" in line:
+                    self.findings.append(("INFO", fpath, idx, f"[{fname}:{idx}] Comment marker found: {line.strip()[:70]}"))
+            try:
+                tree = ast.parse(content, filename=fname)
+            except SyntaxError as e:
+                self.findings.append(("ERROR", fpath, e.lineno or 1, f"[{fname}:{e.lineno or 1}] SyntaxError: {e.msg}"))
+                continue
+
+            imported = {}
+            used_names = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        name = alias.asname or alias.name.split(".")[0]
+                        imported[name] = node.lineno
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            name = alias.asname or alias.name
+                            imported[name] = node.lineno
+                elif isinstance(node, ast.Name):
+                    used_names.add(node.id)
+                elif isinstance(node, ast.ExceptHandler) and node.type is None:
+                    self.findings.append(("WARNING", fpath, node.lineno, f"[{fname}:{node.lineno}] Bare 'except:' clause (catch specific exceptions)"))
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    end_ln = getattr(node, "end_lineno", node.lineno)
+                    if end_ln - node.lineno > 60:
+                        self.findings.append(("INFO", fpath, node.lineno, f"[{fname}:{node.lineno}] Long function '{node.name}' ({end_ln - node.lineno} lines)"))
+
+            for imp_name, ln in imported.items():
+                if imp_name not in used_names:
+                    self.findings.append(("WARNING", fpath, ln, f"[{fname}:{ln}] Unused import '{imp_name}'"))
+
+        self.list_widget.clear()
+        if not self.findings:
+            self.summary_lbl.setText(f"✅ Inspection complete ({len(self.target_files)} file(s)) — no issues found.")
+            item = QListWidgetItem("No warnings, syntax errors, or unused imports detected.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list_widget.addItem(item)
+        else:
+            errs = sum(1 for f in self.findings if f[0] == "ERROR")
+            warns = sum(1 for f in self.findings if f[0] == "WARNING")
+            infos = sum(1 for f in self.findings if f[0] == "INFO")
+            self.summary_lbl.setText(f"Inspection Results: {errs} error(s), {warns} warning(s), {infos} info")
+            for sev, fpath, ln, msg in self.findings:
+                icon = "❌" if sev == "ERROR" else ("⚠️" if sev == "WARNING" else "ℹ️")
+                item = QListWidgetItem(f"{icon} {msg}")
+                item.setData(Qt.ItemDataRole.UserRole, (fpath, ln))
+                self.list_widget.addItem(item)
+
+    def on_jump(self, item):
+        if not item:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if data:
+            fpath, ln = data
+            self.jump_to_line_signal.emit(fpath, ln)
+            self.accept()
+
+
+class PythonPackagesDialog(QDialog):
+    def __init__(self, python_exe: str, parent=None):
+        super().__init__(parent)
+        self.python_exe = python_exe or sys.executable
+        self.packages = []
+        self.setWindowTitle("Python Packages")
+        self.resize(740, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QLineEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 6px 10px; }
+            QListWidget { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 6px; }
+            QListWidget::item { padding: 6px 10px; border-bottom: 1px solid #323438; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QTextEdit { background-color: #18191b; color: #9ecbff; border: 1px solid #393b40; border-radius: 6px; font-family: 'Consolas', monospace; font-size: 9pt; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 12px; }
+            QPushButton:hover { background-color: #35383d; color: #ffffff; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        hdr = QLabel(f"<b>📦 Python Packages</b> <span style='color:#8c9099;'>({html.escape(self.python_exe)})</span>")
+        layout.addWidget(hdr)
+
+        top_row = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Filter installed packages or type package name to install...")
+        self.search_edit.textChanged.connect(self.filter_list)
+        top_row.addWidget(self.search_edit, 1)
+
+        self.btn_install = QPushButton("➕ Install")
+        self.btn_install.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: 1px solid #3574f0; border-radius: 4px; padding: 6px 14px;")
+        self.btn_install.clicked.connect(self.install_package)
+        top_row.addWidget(self.btn_install)
+
+        self.btn_uninstall = QPushButton("🗑 Uninstall")
+        self.btn_uninstall.clicked.connect(self.uninstall_selected)
+        top_row.addWidget(self.btn_uninstall)
+
+        self.btn_refresh = QPushButton("🔄 Refresh")
+        self.btn_refresh.clicked.connect(self.load_packages)
+        top_row.addWidget(self.btn_refresh)
+        layout.addLayout(top_row)
+
+        self.pkg_list = QListWidget()
+        layout.addWidget(self.pkg_list, 1)
+
+        self.log_box = QTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setMaximumHeight(110)
+        layout.addWidget(self.log_box)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+        self.load_packages()
+
+    def _run_pip(self, args, callback):
+        self.btn_install.setEnabled(False)
+        self.btn_uninstall.setEnabled(False)
+        self.btn_refresh.setEnabled(False)
+
+        class PipWorker(QThread):
+            done = pyqtSignal(bool, str, str)
+            def __init__(self, exe, pip_args, p=None):
+                super().__init__(p)
+                self.exe = exe
+                self.pip_args = pip_args
+            def run(self):
+                try:
+                    proc = subprocess.run([self.exe, "-m", "pip"] + self.pip_args, capture_output=True, text=True, timeout=120)
+                    self.done.emit(proc.returncode == 0, proc.stdout, proc.stderr)
+                except Exception as e:
+                    self.done.emit(False, "", str(e))
+
+        self._worker = PipWorker(self.python_exe, args, self)
+        self._worker.done.connect(callback)
+        self._worker.start()
+
+    def load_packages(self):
+        self.log_box.append("Loading installed packages...")
+        self._run_pip(["list", "--format=json"], self._on_loaded)
+
+    def _on_loaded(self, ok, out, err):
+        self.btn_install.setEnabled(True)
+        self.btn_uninstall.setEnabled(True)
+        self.btn_refresh.setEnabled(True)
+        if ok:
+            try:
+                self.packages = json.loads(out)
+                self.filter_list(self.search_edit.text())
+                self.log_box.append(f"Loaded {len(self.packages)} packages.")
+            except Exception as e:
+                self.log_box.append(f"Parse error: {e}")
+        else:
+            self.log_box.append(f"Error: {err}")
+
+    def filter_list(self, text: str):
+        q = text.strip().lower()
+        self.pkg_list.clear()
+        for pkg in self.packages:
+            name = pkg.get("name", "")
+            ver = pkg.get("version", "")
+            if q and q not in name.lower():
+                continue
+            item = QListWidgetItem(f"📦 {name}   ({ver})")
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self.pkg_list.addItem(item)
+
+    def install_package(self):
+        pkg_name = self.search_edit.text().strip()
+        if not pkg_name:
+            pkg_name, ok = QInputDialog.getText(self, "Install Package", "Package name (e.g. requests):")
+            if not ok or not pkg_name.strip():
+                return
+            pkg_name = pkg_name.strip()
+        self.log_box.append(f"Installing {pkg_name}...")
+        self._run_pip(["install", pkg_name], self._on_action_done)
+
+    def uninstall_selected(self):
+        item = self.pkg_list.currentItem()
+        if not item:
+            return
+        pkg_name = item.data(Qt.ItemDataRole.UserRole)
+        if not pkg_name:
+            return
+        if QMessageBox.question(self, "Uninstall", f"Uninstall package '{pkg_name}'?") == QMessageBox.StandardButton.Yes:
+            self.log_box.append(f"Uninstalling {pkg_name}...")
+            self._run_pip(["uninstall", "-y", pkg_name], self._on_action_done)
+
+    def _on_action_done(self, ok, out, err):
+        if out:
+            self.log_box.append(out.strip())
+        if err:
+            self.log_box.append(err.strip())
+        self.load_packages()
+
+
+class DatabaseToolDialog(QDialog):
+    def __init__(self, project_path: str = None, parent=None):
+        super().__init__(parent)
+        self.project_path = project_path
+        self.db_path = ":memory:"
+        self.setWindowTitle("Database — SQLite Explorer & Query Console")
+        self.resize(780, 520)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QLineEdit, QTextEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 6px; font-family: 'Consolas', monospace; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 12px; }
+            QPushButton:hover { background-color: #35383d; color: #ffffff; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        self.db_edit = QLineEdit(self.db_path)
+        top.addWidget(QLabel("SQLite DB:"))
+        top.addWidget(self.db_edit, 1)
+        btn_open = QPushButton("Open .db...")
+        btn_open.clicked.connect(self.pick_db)
+        top.addWidget(btn_open)
+        btn_tables = QPushButton("List Tables")
+        btn_tables.clicked.connect(self.list_tables)
+        top.addWidget(btn_tables)
+        layout.addLayout(top)
+
+        self.sql_edit = QTextEdit()
+        self.sql_edit.setPlaceholderText("Enter SQL query (e.g. SELECT sqlite_version();)...")
+        self.sql_edit.setPlainText("SELECT sqlite_version();")
+        self.sql_edit.setMaximumHeight(110)
+        layout.addWidget(self.sql_edit)
+
+        run_row = QHBoxLayout()
+        btn_run = QPushButton("▶ Execute SQL")
+        btn_run.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold; border: 1px solid #3574f0;")
+        btn_run.clicked.connect(self.run_sql)
+        run_row.addWidget(btn_run)
+        run_row.addStretch()
+        layout.addLayout(run_row)
+
+        self.out_view = QTextEdit()
+        self.out_view.setReadOnly(True)
+        layout.addWidget(self.out_view, 1)
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+    def pick_db(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open SQLite Database", self.project_path or os.getcwd(), "SQLite (*.db *.sqlite *.sqlite3);;All Files (*)")
+        if path:
+            self.db_path = path
+            self.db_edit.setText(path)
+            self.list_tables()
+
+    def list_tables(self):
+        self.sql_edit.setPlainText("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;")
+        self.run_sql()
+
+    def run_sql(self):
+        db = self.db_edit.text().strip() or ":memory:"
+        query = self.sql_edit.toPlainText().strip()
+        if not query:
+            return
+        try:
+            conn = sqlite3.connect(db)
+            cur = conn.cursor()
+            cur.execute(query)
+            if cur.description:
+                cols = [d[0] for d in cur.description]
+                rows = cur.fetchall()
+                lines = [" | ".join(cols), "-" * max(20, len(" | ".join(cols)))]
+                for r in rows[:200]:
+                    lines.append(" | ".join(str(x) for x in r))
+                self.out_view.setPlainText("\n".join(lines) + f"\n\n({len(rows)} row(s))")
+            else:
+                conn.commit()
+                self.out_view.setPlainText(f"Query executed successfully. Rows affected: {cur.rowcount}")
+            conn.close()
+        except Exception as e:
+            self.out_view.setPlainText(f"SQL Error: {e}")
+
+
+class RemoteDevelopmentDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Remote Development")
+        self.resize(680, 440)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI', Arial, sans-serif; }
+            QTabWidget::pane { border: 1px solid #393b40; border-radius: 6px; background-color: #232528; }
+            QTabBar::tab { background-color: #2b2d30; color: #8c9099; padding: 8px 16px; border-top-left-radius: 4px; border-top-right-radius: 4px; margin-right: 2px; }
+            QTabBar::tab:selected { background-color: #3574f0; color: #ffffff; font-weight: bold; }
+            QLineEdit, QTextEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #393b40; border-radius: 4px; padding: 6px; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 6px 14px; }
+            QPushButton:hover { background-color: #35383d; color: #ffffff; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        tabs = QTabWidget()
+
+        # SSH Tab
+        ssh_w = QWidget()
+        sf = QFormLayout(ssh_w)
+        sf.setContentsMargins(16, 16, 16, 16)
+        self.ssh_host = QLineEdit("localhost")
+        self.ssh_port = QLineEdit("22")
+        self.ssh_user = QLineEdit(os.environ.get("USER") or os.environ.get("USERNAME") or "developer")
+        sf.addRow("Host:", self.ssh_host)
+        sf.addRow("Port:", self.ssh_port)
+        sf.addRow("Username:", self.ssh_user)
+        btn_test_ssh = QPushButton("Test TCP/SSH Reachability")
+        btn_test_ssh.clicked.connect(self.test_ssh)
+        sf.addRow("", btn_test_ssh)
+        self.ssh_status = QLabel("Ready to test SSH host.")
+        self.ssh_status.setStyleSheet("color: #8c9099;")
+        sf.addRow("Status:", self.ssh_status)
+        tabs.addTab(ssh_w, "SSH")
+
+        # WSL Tab
+        wsl_w = QWidget()
+        wl = QVBoxLayout(wsl_w)
+        wl.setContentsMargins(16, 16, 16, 16)
+        self.wsl_out = QTextEdit()
+        self.wsl_out.setReadOnly(True)
+        wl.addWidget(QLabel("Detected WSL Distributions:"))
+        wl.addWidget(self.wsl_out, 1)
+        btn_wsl = QPushButton("🔄 Scan WSL Distros")
+        btn_wsl.clicked.connect(self.scan_wsl)
+        wl.addWidget(btn_wsl, 0, Qt.AlignmentFlag.AlignLeft)
+        tabs.addTab(wsl_w, "WSL")
+
+        # Docker Tab
+        doc_w = QWidget()
+        dl = QVBoxLayout(doc_w)
+        dl.setContentsMargins(16, 16, 16, 16)
+        self.docker_out = QTextEdit()
+        self.docker_out.setReadOnly(True)
+        dl.addWidget(QLabel("Running Docker Containers:"))
+        dl.addWidget(self.docker_out, 1)
+        btn_doc = QPushButton("🔄 Refresh Containers")
+        btn_doc.clicked.connect(self.scan_docker)
+        dl.addWidget(btn_doc, 0, Qt.AlignmentFlag.AlignLeft)
+        tabs.addTab(doc_w, "Docker")
+
+        layout.addWidget(tabs, 1)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        layout.addWidget(btn_close, 0, Qt.AlignmentFlag.AlignRight)
+
+        self.scan_wsl()
+        self.scan_docker()
+
+    def test_ssh(self):
+        host = self.ssh_host.text().strip()
+        try:
+            port = int(self.ssh_port.text().strip() or "22")
+        except ValueError:
+            port = 22
+        try:
+            with socket.create_connection((host, port), timeout=2.5):
+                self.ssh_status.setText(f"✅ Port {port} on {host} is reachable.")
+                self.ssh_status.setStyleSheet("color: #6aab73;")
+        except Exception as e:
+            self.ssh_status.setText(f"❌ Connection failed: {e}")
+            self.ssh_status.setStyleSheet("color: #f75464;")
+
+    def scan_wsl(self):
+        wsl_exe = shutil.which("wsl")
+        if not wsl_exe:
+            self.wsl_out.setPlainText("WSL is not available on this system (Windows Subsystem for Linux required).")
+            return
+        try:
+            p = subprocess.run([wsl_exe, "-l", "-q"], capture_output=True, text=True, timeout=5)
+            self.wsl_out.setPlainText(p.stdout.strip() or p.stderr.strip() or "No WSL distributions found.")
+        except Exception as e:
+            self.wsl_out.setPlainText(f"Error: {e}")
+
+    def scan_docker(self):
+        docker_exe = shutil.which("docker")
+        if not docker_exe:
+            self.docker_out.setPlainText("Docker CLI not found in PATH.")
+            return
+        try:
+            p = subprocess.run([docker_exe, "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"], capture_output=True, text=True, timeout=5)
+            if p.returncode == 0:
+                self.docker_out.setPlainText(p.stdout.strip() or "No running containers.")
+            else:
+                self.docker_out.setPlainText(p.stderr.strip() or "Docker daemon is not running.")
+        except Exception as e:
+            self.docker_out.setPlainText(f"Error: {e}")
+
+
 class MainWindow(QMainWindow):
+
+    def _get_current_git_branch_fast(self):
+        if not self.project_path or not os.path.exists(self.project_path):
+            return "master"
+        head_file = os.path.join(self.project_path, ".git", "HEAD")
+        if os.path.exists(head_file):
+            try:
+                with open(head_file, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read().strip()
+                if content.startswith("ref: refs/heads/"):
+                    return content[len("ref: refs/heads/"):].strip() or "HEAD"
+                return content[:7] if content else "HEAD"
+            except Exception:
+                pass
+        return getattr(self, "git_branch", "master") or "master"
+
+    def refresh_git_branch_status(self):
+        branch = self._get_current_git_branch_fast()
+        self.git_branch = branch
+        if hasattr(self, "git_branch_btn") and self.git_branch_btn:
+            git_on = self.is_plugin_enabled("vc_git") if hasattr(self, "is_plugin_enabled") else True
+            self.git_branch_btn.setText(f"{branch} ▾")
+            self.git_branch_btn.setVisible(git_on and not getattr(self, "is_home_mode", False))
+
+    def _run_git_async(self, args, success_msg="", on_done=None):
+        if not self.project_path or not os.path.exists(self.project_path):
+            QMessageBox.warning(self, "Git", "No project folder is open.")
+            return
+        self.status_bar.showMessage(f"Running: git {' '.join(args)}...", 4000)
+        worker = GitCommandWorker(args, self.project_path, self)
+        if not hasattr(self, "_background_threads"):
+            self._background_threads = []
+        self._background_threads.append(worker)
+
+        def _finished(ok, out, err):
+            if worker in self._background_threads:
+                self._background_threads.remove(worker)
+            self.refresh_git_branch_status()
+            if ok:
+                msg = success_msg or out or f"git {args[0]} completed."
+                self.status_bar.showMessage(msg, 3500)
+                if self.project_path:
+                    self.populate_project_tree(self.project_path)
+            else:
+                QMessageBox.warning(self, "Git Error", err or out or f"git {' '.join(args)} failed.")
+            if on_done:
+                on_done(ok, out, err)
+
+        worker.finished_signal.connect(_finished)
+        worker.start()
+
+    def git_init_repo(self):
+        self._run_git_async(["init"], "Git repository initialized.")
+
+    def git_new_branch_dialog(self):
+        if not self.project_path or not os.path.exists(os.path.join(self.project_path, ".git")):
+            if QMessageBox.question(self, "Git", "This project is not a Git repository yet. Initialize Git here?") == QMessageBox.StandardButton.Yes:
+                self.git_init_repo()
+            return
+        name, ok = QInputDialog.getText(self, "New Branch", "New branch name:")
+        if ok and name.strip():
+            self._run_git_async(["checkout", "-b", name.strip()], f"Switched to new branch '{name.strip()}'")
+
+    def git_fetch(self):
+        self._run_git_async(["fetch", "--all"], "Git Fetch completed.")
+
+    def git_pull(self):
+        self._run_git_async(["pull"], "Git Pull completed.")
+
+    def git_push(self):
+        self._run_git_async(["push"], "Git Push completed.")
+
+    def open_local_history_dialog(self, target_path=None):
+        editor = self.current_editor()
+        path = target_path or (self.file_paths.get(editor) if editor else None)
+        if not path and not editor:
+            QMessageBox.information(self, "Local History", "Open or select a file to view its Local History.")
+            return
+        content = editor.toPlainText() if (editor and (not target_path or self.file_paths.get(editor) == target_path)) else ""
+        if not content and path and os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+            except Exception:
+                content = ""
+        dlg = LocalHistoryDialog(path or "", content, parent=self)
+        if dlg.exec() and dlg.restored_content is not None:
+            if editor and (not target_path or self.file_paths.get(editor) == target_path):
+                editor.setPlainText(dlg.restored_content)
+                self.modified_tabs.add(editor)
+                self.update_title_bar()
+            elif path:
+                try:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(dlg.restored_content)
+                except Exception as e:
+                    QMessageBox.critical(self, "Local History", str(e))
+                    return
+            self.status_bar.showMessage("Restored file from Local History.", 3000)
+
+    def put_local_history_label(self, target_path=None):
+        editor = self.current_editor()
+        path = target_path or (self.file_paths.get(editor) if editor else None)
+        if not path:
+            QMessageBox.information(self, "Local History", "Save the file first to attach a Local History label.")
+            return
+        content = editor.toPlainText() if (editor and self.file_paths.get(editor) == target_path) else ""
+        if not content and os.path.exists(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        lbl, ok = QInputDialog.getText(self, "Put Label", "Label name:")
+        if ok and lbl.strip():
+            record_local_history(path, content, lbl.strip())
+            self.status_bar.showMessage(f"Local History label '{lbl.strip()}' saved.", 2500)
+
+    def open_compare_files_dialog(self, left_path=None):
+        editor = self.current_editor()
+        path = left_path or (self.file_paths.get(editor) if editor else "")
+        content = ""
+        if editor and (not left_path or self.file_paths.get(editor) == left_path):
+            content = editor.toPlainText()
+        elif path and os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+            except Exception:
+                content = ""
+        if not content and not path:
+            QMessageBox.information(self, "Compare With", "Open or select a file first.")
+            return
+        dlg = CompareFilesDialog(path, content, parent=self)
+        dlg.exec()
+
+    def open_inspect_code_dialog(self, target_path=None):
+        files_to_check = []
+        if target_path and os.path.isfile(target_path):
+            try:
+                with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                    files_to_check.append((target_path, f.read()))
+            except Exception:
+                pass
+        else:
+            editor = self.current_editor()
+            if editor:
+                files_to_check.append((self.file_paths.get(editor, ""), editor.toPlainText()))
+            elif self.project_path and os.path.exists(self.project_path):
+                for root_dir, dirs, filenames in os.walk(self.project_path):
+                    dirs[:] = [d for d in dirs if d not in (".venv", "venv", "__pycache__", ".git", "python_stubs")]
+                    for fn in filenames:
+                        if fn.endswith(".py"):
+                            fp = os.path.join(root_dir, fn)
+                            try:
+                                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                                    files_to_check.append((fp, f.read()))
+                            except Exception:
+                                pass
+                            if len(files_to_check) >= 40:
+                                break
+        if not files_to_check:
+            QMessageBox.information(self, "Inspect Code", "No Python files found to inspect.")
+            return
+        dlg = CodeInspectionDialog(files_to_check, parent=self)
+
+        def _jump(fpath, line_no):
+            if fpath and os.path.exists(fpath):
+                opened_ed = None
+                for idx in range(self.tab_widget.count()):
+                    w = self.tab_widget.widget(idx)
+                    if self.file_paths.get(w) == fpath:
+                        self.tab_widget.setCurrentIndex(idx)
+                        opened_ed = w
+                        break
+                if opened_ed is None:
+                    with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                        self.new_tab(f.read(), fpath)
+                    opened_ed = self.current_editor()
+            else:
+                opened_ed = self.current_editor()
+            if opened_ed and hasattr(opened_ed, "textCursor"):
+                cur = opened_ed.textCursor()
+                cur.movePosition(QTextCursor.MoveOperation.Start)
+                cur.movePosition(QTextCursor.MoveOperation.Down, QTextCursor.MoveMode.MoveAnchor, max(0, line_no - 1))
+                opened_ed.setTextCursor(cur)
+                opened_ed.setFocus()
+
+        dlg.jump_to_line_signal.connect(_jump)
+        dlg.exec()
+
+    def open_python_packages_dialog(self):
+        py_exe = sys.executable
+        if self.project_path:
+            for rel in (".venv/Scripts/python.exe", ".venv/bin/python", "venv/Scripts/python.exe", "venv/bin/python"):
+                cand = os.path.join(self.project_path, rel)
+                if os.path.exists(cand):
+                    py_exe = cand
+                    break
+        dlg = PythonPackagesDialog(py_exe, parent=self)
+        dlg.exec()
+
+    def export_to_html(self):
+        editor = self.current_editor()
+        if not editor:
+            QMessageBox.information(self, "Export to HTML", "No active editor tab to export.")
+            return
+        src_path = self.file_paths.get(editor, "untitled.py")
+        default_name = os.path.splitext(os.path.basename(src_path))[0] + ".html"
+        out_path, _ = QFileDialog.getSaveFileName(self, "Export to HTML", default_name, "HTML Files (*.html)")
+        if not out_path:
+            return
+        title = html.escape(os.path.basename(src_path))
+        body = html.escape(editor.toPlainText())
+        html_doc = (
+            f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{title}</title>"
+            "<style>body{background:#1e1f22;color:#dfe1e5;font-family:'Consolas',monospace;padding:24px;}"
+            "h2{color:#56a8f5;font-family:'Segoe UI',sans-serif;}pre{background:#2b2d30;padding:16px;border-radius:8px;overflow:auto;}</style>"
+            f"</head><body><h2>{title}</h2><pre>{body}</pre></body></html>"
+        )
+        try:
+            with open(out_path, "w", encoding="utf-8") as f:
+                f.write(html_doc)
+            self.status_bar.showMessage(f"Exported to {os.path.basename(out_path)}", 3000)
+        except Exception as e:
+            QMessageBox.critical(self, "Export Error", str(e))
+
+    def export_to_zip(self):
+        if not self.project_path or not os.path.exists(self.project_path):
+            QMessageBox.warning(self, "Export to Zip", "No project folder is open.")
+            return
+        proj_name = os.path.basename(self.project_path) or "project"
+        out_path, _ = QFileDialog.getSaveFileName(self, "Export Project to Zip", f"{proj_name}.zip", "Zip Archives (*.zip)")
+        if not out_path:
+            return
+        try:
+            count = 0
+            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for root_dir, dirs, filenames in os.walk(self.project_path):
+                    dirs[:] = [d for d in dirs if d not in (".venv", "venv", "__pycache__", "python_stubs")]
+                    for fn in filenames:
+                        full_p = os.path.join(root_dir, fn)
+                        rel_p = os.path.relpath(full_p, self.project_path)
+                        zf.write(full_p, rel_p)
+                        count += 1
+            self.status_bar.showMessage(f"Archived {count} files to {os.path.basename(out_path)}", 3500)
+        except Exception as e:
+            QMessageBox.critical(self, "Zip Export Error", str(e))
+
+    def export_ide_settings(self):
+        out_path, _ = QFileDialog.getSaveFileName(self, "Export IDE Settings", "pycharm_ide_settings.json", "JSON Files (*.json)")
+        if not out_path:
+            return
+        payload = {
+            "theme": getattr(self, "current_theme_name", "Islands Dark"),
+            "plugins": {p.get("id"): p.get("enabled", True) for p in PLUGINS_CATALOG if p.get("id")},
+            "recent_projects": load_recent_projects(),
+        }
+        try:
+            with open(out_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            self.status_bar.showMessage(f"Settings exported to {os.path.basename(out_path)}", 3000)
+        except Exception as e:
+            QMessageBox.critical(self, "Export Settings Error", str(e))
+
+    def import_ide_settings(self):
+        in_path, _ = QFileDialog.getOpenFileName(self, "Import IDE Settings", "", "JSON Files (*.json)")
+        if not in_path:
+            return
+        try:
+            with open(in_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if "theme" in payload:
+                self.apply_named_theme(payload["theme"])
+            if "plugins" in payload and isinstance(payload["plugins"], dict):
+                for p in PLUGINS_CATALOG:
+                    pid = p.get("id")
+                    if pid in payload["plugins"]:
+                        p["enabled"] = bool(payload["plugins"][pid])
+                self.apply_plugins_state()
+            self.status_bar.showMessage("Settings imported successfully.", 3000)
+        except Exception as e:
+            QMessageBox.critical(self, "Import Settings Error", str(e))
+
+    def restore_default_ide_settings(self):
+        if QMessageBox.question(self, "Restore Default Settings", "Restore default Islands Dark theme and enable bundled plugins?") != QMessageBox.StandardButton.Yes:
+            return
+        self.apply_named_theme("Islands Dark")
+        for p in PLUGINS_CATALOG:
+            p["enabled"] = True
+        self.apply_plugins_state()
+        self.status_bar.showMessage("Default settings restored.", 3000)
+
+    def toggle_file_read_only(self):
+        editor = self.current_editor()
+        if not editor:
+            return
+        new_ro = not editor.isReadOnly()
+        editor.setReadOnly(new_ro)
+        path = self.file_paths.get(editor)
+        if path and os.path.exists(path):
+            try:
+                mode = os.stat(path).st_mode
+                os.chmod(path, (mode & ~0o222) if new_ro else (mode | 0o200))
+            except Exception:
+                pass
+        state_str = "Read-Only" if new_ro else "Writable"
+        self.status_bar.showMessage(f"File marked as {state_str}", 2500)
+
+    def move_file_dialog(self, src_path=None):
+        editor = self.current_editor()
+        path = src_path or (self.file_paths.get(editor) if editor else None)
+        if not path or not os.path.exists(path):
+            QMessageBox.information(self, "Move File", "No saved file selected to move.")
+            return
+        dest_dir = QFileDialog.getExistingDirectory(self, "Move File To", os.path.dirname(path))
+        if not dest_dir:
+            return
+        new_path = os.path.join(dest_dir, os.path.basename(path))
+        if os.path.abspath(new_path) == os.path.abspath(path):
+            return
+        try:
+            shutil.move(path, new_path)
+            for idx in range(self.tab_widget.count()):
+                w = self.tab_widget.widget(idx)
+                if self.file_paths.get(w) == path:
+                    self.file_paths[w] = new_path
+                    self.tab_widget.setTabText(idx, os.path.basename(new_path))
+            if self.project_path:
+                self.populate_project_tree(self.project_path)
+            self.status_bar.showMessage(f"Moved to {new_path}", 3000)
+        except Exception as e:
+            QMessageBox.critical(self, "Move Error", str(e))
+
+    def create_gist_action(self, target_path=None):
+        editor = self.current_editor()
+        content = ""
+        name = "snippet.py"
+        if target_path and os.path.isfile(target_path):
+            name = os.path.basename(target_path)
+            with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        elif editor:
+            content = editor.toPlainText()
+            p = self.file_paths.get(editor)
+            if p:
+                name = os.path.basename(p)
+        if not content.strip():
+            QMessageBox.information(self, "Create Gist", "Nothing to share — file is empty.")
+            return
+        QApplication.clipboard().setText(content)
+        self.status_bar.showMessage(f"Gist snippet '{name}' copied to clipboard.", 3000)
+        QMessageBox.information(self, "Create Gist", f"Snippet '{name}' ({len(content.splitlines())} lines) copied to clipboard.\nYou can paste it directly on gist.github.com.")
+
     def _safely_terminate_thread(self, thread, timeout_ms=1000):
         """Безпечно зупиняє та очікує завершення QThread без аварійного падіння."""
         if thread is not None and thread.isRunning():
@@ -14553,7 +15662,7 @@ class MainWindow(QMainWindow):
         btn_tool_pkg = QToolButton()
         btn_tool_pkg.setText("📦")
         btn_tool_pkg.setToolTip("Python Packages")
-        btn_tool_pkg.clicked.connect(lambda: QMessageBox.information(self, "Packages", "Менеджер пакетів Python: встановлення модулів через pip."))
+        btn_tool_pkg.clicked.connect(self.open_python_packages_dialog)
         lts_layout.addWidget(btn_tool_pkg)
 
         btn_tool_term = QToolButton()
@@ -15343,17 +16452,25 @@ class MainWindow(QMainWindow):
             self.btn_tool_pkg.setToolTip("Python Packages & Artifacts" if artifacts_on else "Python Packages [Resolver вимкнено]")
 
     def on_commit_action_clicked(self):
-        """Обробник дії коміту з підтримкою плагіна Modal Commit Interface."""
+        """Обробник дії коміту з реальним git add + git commit."""
         if not self.is_plugin_enabled("vc_git"):
             QMessageBox.warning(self, "Version Control", "Плагін Git вимкнено в налаштуваннях Plugins.")
             return
+        if not self.project_path or not os.path.exists(os.path.join(self.project_path, ".git")):
+            if QMessageBox.question(self, "Git Commit", "Проєкт ще не є Git-репозиторієм. Ініціалізувати Git?") == QMessageBox.StandardButton.Yes:
+                self.git_init_repo()
+            return
+        msg = None
         if self.is_plugin_enabled("vc_modal_commit"):
             dlg = ModalCommitDialog(self.project_path, parent=self)
             if dlg.exec():
                 msg = dlg.msg_edit.toPlainText().strip()
-                self.status_bar.showMessage(f"Зміни зафіксовано: '{msg}'", 3000)
         else:
-            QMessageBox.information(self, "Commit", "Git Commit Tool Window: зміни зафіксовано у репозиторії (Non-modal commit mode).")
+            text, ok = QInputDialog.getText(self, "Git Commit", "Commit message:")
+            if ok and text.strip():
+                msg = text.strip()
+        if msg:
+            self._run_git_async(["add", "-A"], on_done=lambda ok, _o, _e: self._run_git_async(["commit", "-m", msg], f"Committed: '{msg}'") if ok else None)
 
     def open_http_client_dialog(self):
         """Інтерактивний тестер запитів HTTP Client."""
@@ -15392,13 +16509,15 @@ class MainWindow(QMainWindow):
         if not self.is_plugin_enabled("db_tools"):
             QMessageBox.warning(self, "Database", "Плагін Database Tools and SQL вимкнено в налаштуваннях Plugins.")
             return
-        QMessageBox.information(self, "Database", "Database Tool Window: SQLite, PostgreSQL, MySQL.")
+        dlg = DatabaseToolDialog(self.project_path, parent=self)
+        dlg.exec()
 
     def on_services_tool_clicked(self):
         if not self.is_plugin_enabled("docker"):
             QMessageBox.warning(self, "Services", "Плагін Docker деактивовано в налаштуваннях Plugins.")
             return
-        QMessageBox.information(self, "Services", "Docker / Services: керування контейнерами та процесами активне.")
+        dlg = RemoteDevelopmentDialog(parent=self)
+        dlg.exec()
 
     def open_plugins_dialog(self):
         """Діалог керування плагінами Plugins у стилі PyCharm Islands Dark (image_ba9b2b.png)."""
@@ -15978,17 +17097,33 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Git Plugin", "Плагін Git вимкнено в налаштуваннях Plugins.")
             return
         m = self.create_styled_menu()
-        m.addAction("🌿 master (current)")
-        m.addAction("🌿 main")
-        m.addAction("🌿 dev")
-        m.addSeparator()
-        m.addAction("➕ New Branch...", lambda: QMessageBox.information(self, "Git", "Діалог створення нової гілки"))
-        m.addAction("🔄 Fetch", lambda: self.status_bar.showMessage("Git Fetch: All branches up to date", 2000))
-        if self.is_plugin_enabled("vc_github"):
+        is_repo = bool(self.project_path and os.path.exists(os.path.join(self.project_path, ".git")))
+        current_branch = self._get_current_git_branch_fast()
+        if not is_repo:
+            m.addAction("🌱 Initialize Git Repository...", self.git_init_repo)
+        else:
+            branches = []
+            git_exe = shutil.which("git")
+            if git_exe:
+                try:
+                    p = subprocess.run([git_exe, "branch", "--format=%(refname:short)"], cwd=self.project_path, capture_output=True, text=True, timeout=2)
+                    if p.returncode == 0:
+                        branches = [b.strip() for b in p.stdout.splitlines() if b.strip()]
+                except Exception:
+                    pass
+            if not branches:
+                branches = [current_branch]
+            for br in branches:
+                label = f"🌿 {br} (current)" if br == current_branch else f"🌿 {br}"
+                act = m.addAction(label)
+                if br != current_branch:
+                    act.triggered.connect(lambda _checked=False, b=br: self._run_git_async(["checkout", b], f"Switched to branch '{b}'"))
             m.addSeparator()
-            m.addAction("🐙 Share on GitHub...", lambda: QMessageBox.information(self, "GitHub", "Репозиторій успішно підключено до GitHub."))
-        if self.is_plugin_enabled("vc_gitlab"):
-            m.addAction("🦊 GitLab Merge Requests...", lambda: QMessageBox.information(self, "GitLab", "GitLab: перегляд запитів на злиття."))
+            m.addAction("➕ New Branch...", self.git_new_branch_dialog)
+            m.addAction("✓ Commit...", self.on_commit_action_clicked)
+            m.addAction("🔄 Fetch", self.git_fetch)
+            m.addAction("⬇️ Pull", self.git_pull)
+            m.addAction("⬆️ Push", self.git_push)
         m.exec(self.git_branch_btn.mapToGlobal(QPoint(0, self.git_branch_btn.height())))
 
     def popup_main_menu(self):
@@ -16069,11 +17204,11 @@ class MainWindow(QMainWindow):
         prop_menu = file_menu.addMenu("File Properties")
         prop_menu.addAction("File Encoding: UTF-8", lambda: self.status_bar.showMessage("Кодування: UTF-8", 2000))
         prop_menu.addAction("Line Separators: CRLF", lambda: self.status_bar.showMessage("Розділювач: CRLF", 2000))
-        prop_menu.addAction("Make File Read-Only", lambda: QMessageBox.information(self, "File Properties", "Статус лише для читання встановлено."))
+        prop_menu.addAction("Toggle Read-Only", self.toggle_file_read_only)
 
         hist_menu = file_menu.addMenu("Local History")
-        hist_menu.addAction("Show History...", lambda: QMessageBox.information(self, "Local History", "Локальна історія версій."))
-        hist_menu.addAction("Put Label...", lambda: QMessageBox.information(self, "Local History", "Мітку збережено."))
+        hist_menu.addAction("Show History...", lambda: self.open_local_history_dialog())
+        hist_menu.addAction("Put Label...", lambda: self.put_local_history_label())
 
         file_menu.addSeparator()
         file_menu.addAction("Save All	Ctrl+S", self.save_all_files)
@@ -16083,9 +17218,9 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
 
         manage_menu = file_menu.addMenu("Manage IDE Settings")
-        manage_menu.addAction("Export Settings...", lambda: QMessageBox.information(self, "Settings", "Налаштування експортовано."))
-        manage_menu.addAction("Import Settings...", lambda: QMessageBox.information(self, "Settings", "Налаштування імпортовано."))
-        manage_menu.addAction("Restore Default Settings...", lambda: QMessageBox.information(self, "Settings", "Відновлено стандартні налаштування."))
+        manage_menu.addAction("Export Settings...", self.export_ide_settings)
+        manage_menu.addAction("Import Settings...", self.import_ide_settings)
+        manage_menu.addAction("Restore Default Settings...", self.restore_default_ide_settings)
 
         setup_menu = file_menu.addMenu("New Projects Setup")
         setup_menu.addAction("Settings for New Projects...", self.open_settings_dialog)
@@ -16093,8 +17228,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction("Save File as Template...", self.save_file_as_template)
 
         export_menu = file_menu.addMenu("Export")
-        export_menu.addAction("To HTML...", lambda: QMessageBox.information(self, "Export", "Експорт коду в HTML завершено."))
-        export_menu.addAction("To Zip Archive...", lambda: QMessageBox.information(self, "Export", "Проєкт архівовано в zip."))
+        export_menu.addAction("To HTML...", self.export_to_html)
+        export_menu.addAction("To Zip Archive...", self.export_to_zip)
 
         file_menu.addAction("Print...	Ctrl+P", self.print_file)
         file_menu.addSeparator()
@@ -16125,7 +17260,7 @@ class MainWindow(QMainWindow):
         tw_menu = view_menu.addMenu("Tool Windows")
         tw_menu.addAction("Project	Alt+1", self.toggle_project_panel)
         tw_menu.addAction("Terminal	Alt+F12", lambda: self.open_in_terminal(self.tree_view.currentIndex()))
-        tw_menu.addAction("Python Packages", lambda: QMessageBox.information(self, "Packages", "Python Packages доступні для інсталяції через pip."))
+        tw_menu.addAction("Python Packages", self.open_python_packages_dialog)
         view_menu.addSeparator()
         app_menu = view_menu.addMenu("Appearance")
         app_menu.addAction("Toggle Full Screen	F11", lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
@@ -16143,13 +17278,13 @@ class MainWindow(QMainWindow):
     def build_code_submenu(self, code_menu):
         code_menu.addAction("Reformat Code	Ctrl+Alt+L", lambda: self.reformat_tree_file(self.tree_view.currentIndex()))
         code_menu.addAction("Optimize Imports	Ctrl+Alt+O", lambda: self.optimize_imports_tree_file(self.tree_view.currentIndex()))
-        code_menu.addAction("Inspect Code...", lambda: QMessageBox.information(self, "Inspect Code", "Аналіз синтаксису AST: помилок не виявлено."))
+        code_menu.addAction("Inspect Code...", self.open_inspect_code_dialog)
         code_menu.addAction("Insert Example: Numbers Loop (range)", self.insert_sample_loop_code)
         code_menu.addAction("Clean Python Compiled Files", self.clean_pyc_files)
 
     def build_refactor_submenu(self, refactor_menu):
         refactor_menu.addAction("Rename...	Shift+F6", lambda: self.rename_tree_item(self.tree_view.currentIndex()))
-        refactor_menu.addAction("Move File...", lambda: QMessageBox.information(self, "Move", "Діалог переміщення файлу."))
+        refactor_menu.addAction("Move File...", self.move_file_dialog)
         refactor_menu.addAction("Copy File...", lambda: self.copy_tree_item(self.tree_view.currentIndex()))
 
     def build_run_submenu(self, run_menu):
@@ -16166,7 +17301,9 @@ class MainWindow(QMainWindow):
     def build_git_submenu(self, git_menu):
         git_menu.addAction("Commit...	Ctrl+K", self.on_commit_action_clicked)
         git_menu.addAction("Branches...", self.open_git_branches_menu)
-        git_menu.addAction("Fetch", lambda: self.status_bar.showMessage("Git Fetch: All branches up to date", 2000))
+        git_menu.addAction("Fetch", self.git_fetch)
+        git_menu.addAction("Pull", self.git_pull)
+        git_menu.addAction("Push", self.git_push)
 
     def build_window_submenu(self, win_menu):
         win_menu.addAction("Minimize", self.showMinimized)
@@ -16365,11 +17502,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.critical(self, "Error", f"Помилка перейменування: {str(e)}")
 
     def remote_development_dialog(self):
-        QMessageBox.information(
-            self,
-            "Remote Development",
-            "Remote Development Gateway\n\nПідтримуються з'єднання:\n• SSH\n• WSL (Windows Subsystem for Linux)\n• Docker контейнери"
-        )
+        dlg = RemoteDevelopmentDialog(parent=self)
+        dlg.exec()
 
     def open_settings_dialog(self):
         self.trigger_key_promoter("Settings", "Ctrl+Alt+S")
@@ -16799,10 +17933,7 @@ class MainWindow(QMainWindow):
             self.proj_py_files_btn.setText(f"{proj_name} ▾")
             self.proj_py_files_btn.setIcon(QIcon())
             self.proj_py_files_btn.setVisible(True)
-        if hasattr(self, 'git_branch_btn'):
-            git_on = self.is_plugin_enabled("vc_git") if hasattr(self, "is_plugin_enabled") else True
-            self.git_branch_btn.setText("master ▾")
-            self.git_branch_btn.setVisible(git_on)
+        self.refresh_git_branch_status()
 
         # Відкриття пріоритетного файлу проєкту (main.py для PythonProject2, models.py тощо)
         preferred_files = ["main.py", "models.py", "app.py", "sample_numbers_loop.py"]
@@ -17229,8 +18360,10 @@ class MainWindow(QMainWindow):
         if not path:
             return self.save_file_as()
         try:
+            content_to_save = editor.toPlainText()
             with open(path, "w", encoding="utf-8") as f:
-                f.write(editor.toPlainText())
+                f.write(content_to_save)
+            record_local_history(path, content_to_save)
             self.modified_tabs.discard(editor)
             self.update_title_bar()
             self.status_bar.showMessage(f"Saved: {os.path.basename(path)}", 2000)
@@ -17247,8 +18380,10 @@ class MainWindow(QMainWindow):
                 path = self.file_paths.get(editor)
                 if path:
                     try:
+                        content_to_save = editor.toPlainText()
                         with open(path, "w", encoding="utf-8") as f:
-                            f.write(editor.toPlainText())
+                            f.write(content_to_save)
+                        record_local_history(path, content_to_save)
                         self.modified_tabs.discard(editor)
                         self.update_title_bar()
                         saved_count += 1
@@ -17487,23 +18622,23 @@ class MainWindow(QMainWindow):
         act_rif.setShortcut(QKeySequence("Ctrl+Shift+R"))
         act_rif.triggered.connect(self.find_replace_bar.toggle_replace_row)
 
-        menu.addAction("Inspect Code...", lambda: QMessageBox.information(self, "Inspect Code", "Аналіз синтаксису AST: критичних помилок не виявлено."))
+        menu.addAction("Inspect Code...", self.open_inspect_code_dialog)
 
         menu.addSeparator()
 
         menu.addAction("Rename...\tShift+F6", lambda: self.rename_in_editor(editor))
         refactor_menu = menu.addMenu("Refactor")
         refactor_menu.addAction("Rename...\tShift+F6", lambda: self.rename_in_editor(editor))
-        refactor_menu.addAction("Move File...", lambda: QMessageBox.information(self, "Move", "Діалог переміщення файлу."))
-        refactor_menu.addAction("Copy File...", lambda: QMessageBox.information(self, "Copy", "Діалог копіювання файлу."))
+        refactor_menu.addAction("Move File...", self.move_file_dialog)
+        refactor_menu.addAction("Copy File...", self.save_file_as)
 
         menu.addSeparator()
 
         menu.addAction("Clean Python Compiled Files", self.clean_pyc_files)
 
         bm_menu = menu.addMenu("Bookmarks")
-        bm_menu.addAction("Toggle Bookmark", lambda: self.status_bar.showMessage("Закладку додано", 2000))
-        bm_menu.addAction("Show Bookmarks", lambda: QMessageBox.information(self, "Bookmarks", "Список закладок проєкту."))
+        bm_menu.addAction("Toggle Bookmark", self.toggle_current_bookmark)
+        bm_menu.addAction("Show Bookmarks", self.open_bookmarks_dialog)
 
         menu.addSeparator()
 
@@ -17523,14 +18658,14 @@ class MainWindow(QMainWindow):
         open_in_menu.addAction("Default Application", lambda: self.open_current_in_default_app())
 
         hist_menu = menu.addMenu("Local History")
-        hist_menu.addAction("Show History...", lambda: QMessageBox.information(self, "Local History", "Історія версій поточного файлу."))
-        hist_menu.addAction("Put Label...", lambda: QMessageBox.information(self, "Local History", "Мітку збережено."))
+        hist_menu.addAction("Show History...", lambda: self.open_local_history_dialog())
+        hist_menu.addAction("Put Label...", lambda: self.put_local_history_label())
 
         menu.addAction("Repair IDE on File", lambda: self.status_bar.showMessage("Індекси файлу оновлено", 2000))
         menu.addAction("Reload from Disk\tCtrl+Alt+Y", self.reload_all_from_disk)
 
         menu.addSeparator()
-        menu.addAction("Compare With...\tCtrl+D", lambda: QMessageBox.information(self, "Compare", "Діалог вибору файлу для порівняння."))
+        menu.addAction("Compare With...\tCtrl+D", self.open_compare_files_dialog)
 
         mark_menu = menu.addMenu("Mark Directory As")
         mark_menu.addAction("Sources Root")
@@ -17540,7 +18675,7 @@ class MainWindow(QMainWindow):
         diag_menu = menu.addMenu("Diagrams")
         diag_menu.addAction("Show Diagram...", lambda: QMessageBox.information(self, "Diagrams", "Діаграма класів та блок-схеми активні у правому вікні."))
 
-        menu.addAction("Create Gist...", lambda: QMessageBox.information(self, "Gist", "GitHub Gist успішно сформовано."))
+        menu.addAction("Create Gist...", self.create_gist_action)
 
         menu.exec(global_pos)
 
@@ -17699,7 +18834,7 @@ class MainWindow(QMainWindow):
         act_rif.setShortcut(QKeySequence("Ctrl+Shift+R"))
         act_rif.triggered.connect(self.find_replace_bar.toggle_replace_row)
 
-        menu.addAction("Inspect Code...", lambda: QMessageBox.information(self, "Inspect Code", "Аналіз синтаксису AST: критичних помилок не виявлено."))
+        menu.addAction("Inspect Code...", self.open_inspect_code_dialog)
 
         menu.addSeparator()
 
@@ -17712,7 +18847,7 @@ class MainWindow(QMainWindow):
         ref_ren = refactor_menu.addAction("Rename...")
         ref_ren.setShortcut(QKeySequence("Shift+F6"))
         ref_ren.triggered.connect(lambda: self.rename_tree_item(index))
-        refactor_menu.addAction("Move File...", lambda: QMessageBox.information(self, "Move", "Діалог переміщення файлу."))
+        refactor_menu.addAction("Move File...", self.move_file_dialog)
         refactor_menu.addAction("Copy File...", lambda: self.copy_tree_item(index))
 
         menu.addSeparator()
@@ -17722,8 +18857,8 @@ class MainWindow(QMainWindow):
 
         # 6. Bookmarks >
         bm_menu = menu.addMenu("Bookmarks")
-        bm_menu.addAction("Toggle Bookmark", lambda: self.status_bar.showMessage("Закладку додано", 2000))
-        bm_menu.addAction("Show Bookmarks", lambda: QMessageBox.information(self, "Bookmarks", "Список закладок проєкту."))
+        bm_menu.addAction("Toggle Bookmark", self.toggle_current_bookmark)
+        bm_menu.addAction("Show Bookmarks", self.open_bookmarks_dialog)
 
         menu.addSeparator()
 
@@ -17746,8 +18881,8 @@ class MainWindow(QMainWindow):
 
         # 9. Local History >
         hist_menu = menu.addMenu("Local History")
-        hist_menu.addAction("Show History...", lambda: QMessageBox.information(self, "Local History", f"Історія версій для {os.path.basename(path)}."))
-        hist_menu.addAction("Put Label...", lambda: QMessageBox.information(self, "Local History", "Мітку збережено."))
+        hist_menu.addAction("Show History...", lambda _c=False, p=path: self.open_local_history_dialog(p))
+        hist_menu.addAction("Put Label...", lambda _c=False, p=path: self.put_local_history_label(p))
 
         menu.addAction("Repair IDE on File", lambda: self.status_bar.showMessage("Індекси файлу оновлено", 2000))
         menu.addAction("Reload from Disk", self.reload_all_from_disk)
@@ -17756,7 +18891,7 @@ class MainWindow(QMainWindow):
         # 10. Compare With (Ctrl+D), Mark Directory As >, Diagrams >, Create Gist...
         act_cmp = menu.addAction("Compare With...")
         act_cmp.setShortcut(QKeySequence("Ctrl+D"))
-        act_cmp.triggered.connect(lambda: QMessageBox.information(self, "Compare", "Діалог вибору файлу для порівняння."))
+        act_cmp.triggered.connect(lambda _c=False, p=path: self.open_compare_files_dialog(p))
 
         mark_menu = menu.addMenu("Mark Directory As")
         mark_menu.addAction("Sources Root")
@@ -17766,7 +18901,7 @@ class MainWindow(QMainWindow):
         diag_menu = menu.addMenu("Diagrams")
         diag_menu.addAction("Show Diagram...", lambda: QMessageBox.information(self, "Diagrams", "Діаграма класів побудована у правому вікні."))
 
-        menu.addAction("Create Gist...", lambda: QMessageBox.information(self, "Gist", "GitHub Gist успішно сформовано."))
+        menu.addAction("Create Gist...", self.create_gist_action)
 
         menu.exec(self.tree_view.viewport().mapToGlobal(point))
 
