@@ -26757,16 +26757,6 @@ def _install_bookmarks_extension():
         self._refresh_custom_bookmark_shortcuts()
         self._fit_window_to_screen()
 
-    def _setup_bookmarks_ui_hooks(self):
-        # 1) Dock для Bookmarks Tool Window
-        self.bookmarks_tool_window = BookmarksToolWindow(self.bookmarks_manager, self, parent=self)
-        self.bookmarks_tool_window.setMinimumWidth(0)
-        self.bookmarks_dock = QDockWidget("Bookmarks", self)
-        self.bookmarks_dock.setMinimumWidth(0)
-        self.bookmarks_dock.setWidget(self.bookmarks_tool_window)
-        self.bookmarks_dock.setVisible(False)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.bookmarks_dock)
-
     def _fit_window_to_screen(self):
         from PyQt6.QtWidgets import QSizePolicy
         for attr in ("top_header_bar", "status_bar", "nav_bar", "bookmarks_dock"):
@@ -26783,6 +26773,16 @@ def _install_bookmarks_extension():
             w = min(self.width(), avail.width())
             h = min(self.height(), avail.height())
             self.resize(w, h)
+
+    def _setup_bookmarks_ui_hooks(self):
+        # 1) Dock для Bookmarks Tool Window
+        self.bookmarks_tool_window = BookmarksToolWindow(self.bookmarks_manager, self, parent=self)
+        self.bookmarks_tool_window.setMinimumWidth(0)
+        self.bookmarks_dock = QDockWidget("Bookmarks", self)
+        self.bookmarks_dock.setMinimumWidth(0)
+        self.bookmarks_dock.setWidget(self.bookmarks_tool_window)
+        self.bookmarks_dock.setVisible(False)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.bookmarks_dock)
 
         # 2) Кнопка на лівій панелі інструментів (left_tool_stripe)
         if hasattr(self, "left_tool_stripe") and self.left_tool_stripe.layout():
@@ -27219,6 +27219,293 @@ def _install_bookmarks_extension():
 
 _install_bookmarks_extension()
 
+
+
+# ==============================================================================
+# РОЗШИРЕННЯ: Вільне розтягування, відкріплення та масштабування вікна візуалізації
+# ==============================================================================
+def _install_visualization_free_resize():
+    if getattr(_install_visualization_free_resize, "_installed", False):
+        return
+    _install_visualization_free_resize._installed = True
+
+    from PyQt6.QtWidgets import QSizePolicy
+
+    _orig_anim_init = AdaptiveAnimationWidget.__init__
+    _orig_diag_init = CodeDiagramDialog.__init__
+    _orig_mw_init_vis = MainWindow.__init__
+    _orig_switch_proj = MainWindow.switch_to_project_mode
+
+    class _FloatingVisWindow(QWidget):
+        """Окреме вікно візуалізації, яке можна вільно розтягувати до будь-якого розміру."""
+        def __init__(self, vis_widget, on_close_cb):
+            super().__init__(None, Qt.WindowType.Window)
+            self.setWindowTitle("📊 Візуалізація коду — Python Studio")
+            self.setMinimumSize(220, 160)
+            self.setMaximumSize(16777215, 16777215)
+            self.setStyleSheet("background-color: #1e1f22;")
+            self._vis_widget = vis_widget
+            self._on_close_cb = on_close_cb
+            lay = QVBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+            self.resize(900, 650)
+
+        def closeEvent(self, event):
+            if self._on_close_cb:
+                self._on_close_cb()
+            super().closeEvent(event)
+
+    def _vis_anim_init(self, parent=None):
+        _orig_anim_init(self, parent)
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16777215, 16777215)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+
+        self.view.setMinimumSize(0, 0)
+        self.view.setMaximumSize(16777215, 16777215)
+        self.view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+
+        # Ctrl + Коліщатко миші для плавного зуму сцени
+        orig_wheel = self.view.wheelEvent
+
+        def _vis_wheel(ev):
+            if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                factor = 1.15 if ev.angleDelta().y() > 0 else 1.0 / 1.15
+                self.view.scale(factor, factor)
+                ev.accept()
+                return
+            orig_wheel(ev)
+
+        self.view.wheelEvent = _vis_wheel
+
+        # Компактна панель керування розміром, масштабом та відкріпленням
+        bar = QFrame(self)
+        bar.setFixedHeight(28)
+        bar.setStyleSheet(
+            "QFrame { background-color: #232529; border-bottom: 1px solid #393b40; }"
+            "QLabel { color: #dfe1e5; font-size: 9pt; font-weight: bold; border: none; }"
+            "QToolButton { background: transparent; color: #a0a6b2; border: 1px solid transparent; "
+            "border-radius: 3px; padding: 1px 6px; font-size: 8.5pt; }"
+            "QToolButton:hover { background-color: #2b2d30; color: #ffffff; border-color: #4b4e54; }"
+            "QToolButton:checked { background-color: #2e436e; color: #ffffff; border-color: #3574f0; }"
+        )
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(6, 2, 6, 2)
+        bl.setSpacing(4)
+
+        lbl = QLabel("📊 Візуалізація")
+        bl.addWidget(lbl)
+        bl.addStretch()
+
+        btn_zout = QToolButton()
+        btn_zout.setText("🔍-")
+        btn_zout.setToolTip("Зменшити масштаб (Ctrl + Коліщатко вниз)")
+        btn_zout.clicked.connect(lambda: self.view.scale(1.0 / 1.15, 1.0 / 1.15))
+        bl.addWidget(btn_zout)
+
+        btn_zin = QToolButton()
+        btn_zin.setText("🔍+")
+        btn_zin.setToolTip("Збільшити масштаб (Ctrl + Коліщатко вгору)")
+        btn_zin.clicked.connect(lambda: self.view.scale(1.15, 1.15))
+        bl.addWidget(btn_zin)
+
+        btn_fit = QToolButton()
+        btn_fit.setText("⊡ Fit")
+        btn_fit.setToolTip("Вписати схему у поточний розмір вікна")
+        btn_fit.clicked.connect(self._vis_fit_scene)
+        bl.addWidget(btn_fit)
+
+        self._vis_max_btn = QToolButton()
+        self._vis_max_btn.setText("⛶")
+        self._vis_max_btn.setToolTip("Розгорнути вікно візуалізації на всю ширину / Відновити")
+        self._vis_max_btn.setCheckable(True)
+        self._vis_max_btn.clicked.connect(self._vis_toggle_maximize_docked)
+        bl.addWidget(self._vis_max_btn)
+
+        self._vis_detach_btn = QToolButton()
+        self._vis_detach_btn.setText("⤢ Відкріпити")
+        self._vis_detach_btn.setToolTip("Відкрити візуалізатор у окремому вільно розтягуваному вікні")
+        self._vis_detach_btn.setCheckable(True)
+        self._vis_detach_btn.clicked.connect(self._vis_toggle_detach)
+        bl.addWidget(self._vis_detach_btn)
+
+        lay = self.layout()
+        if lay is not None:
+            lay.insertWidget(0, bar)
+
+        self._vis_floating_win = None
+        self._vis_host_splitter = None
+        self._vis_saved_sizes = None
+
+    def _vis_fit_scene(self):
+        rect = self.scene.itemsBoundingRect()
+        if not rect.isNull():
+            rect.adjust(-20, -20, 20, 20)
+            self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        else:
+            self.view.resetTransform()
+
+    def _vis_toggle_maximize_docked(self):
+        sp = getattr(self, "_vis_host_splitter", None)
+        if not sp or self._vis_floating_win is not None:
+            self._vis_max_btn.setChecked(False)
+            return
+        idx = sp.indexOf(self)
+        if idx < 0:
+            return
+        sizes = sp.sizes()
+        if self._vis_max_btn.isChecked():
+            self._vis_saved_sizes = list(sizes)
+            total = max(sum(sizes), 800)
+            new_sizes = [0] * sp.count()
+            new_sizes[idx] = total
+            sp.setSizes(new_sizes)
+        else:
+            if self._vis_saved_sizes and len(self._vis_saved_sizes) == sp.count():
+                sp.setSizes(self._vis_saved_sizes)
+            else:
+                sp.setSizes([260, 520, 0, 420][:sp.count()])
+
+    def _vis_toggle_detach(self):
+        if self._vis_floating_win is None:
+            sp = getattr(self, "_vis_host_splitter", None)
+            if sp:
+                self._vis_saved_sizes = sp.sizes()
+            self._vis_max_btn.setChecked(False)
+            self._vis_floating_win = _FloatingVisWindow(self, self._vis_reattach)
+            self.setParent(self._vis_floating_win)
+            self._vis_floating_win.layout().addWidget(self)
+            self.show()
+            self._vis_floating_win.show()
+            self._vis_detach_btn.setText("⤡ Закріпити")
+            self._vis_detach_btn.setChecked(True)
+        else:
+            self._vis_reattach()
+
+    def _vis_reattach(self):
+        fw = getattr(self, "_vis_floating_win", None)
+        self._vis_floating_win = None
+        sp = getattr(self, "_vis_host_splitter", None)
+        if sp is not None:
+            self.setParent(sp)
+            if sp.indexOf(self) < 0:
+                sp.addWidget(self)
+            if self._vis_saved_sizes and len(self._vis_saved_sizes) == sp.count():
+                sp.setSizes(self._vis_saved_sizes)
+            self.show()
+        if fw is not None:
+            fw._on_close_cb = None
+            fw.close()
+        self._vis_detach_btn.setText("⤢ Відкріпити")
+        self._vis_detach_btn.setChecked(False)
+
+    AdaptiveAnimationWidget.__init__ = _vis_anim_init
+    AdaptiveAnimationWidget._vis_fit_scene = _vis_fit_scene
+    AdaptiveAnimationWidget._vis_toggle_maximize_docked = _vis_toggle_maximize_docked
+    AdaptiveAnimationWidget._vis_toggle_detach = _vis_toggle_detach
+    AdaptiveAnimationWidget._vis_reattach = _vis_reattach
+
+    # Вільне розтягування для CodeDiagramDialog
+    def _vis_diag_init(self, filepath: str, code: str, parent=None):
+        _orig_diag_init(self, filepath, code, parent)
+        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(320, 220)
+        self.setMaximumSize(16777215, 16777215)
+        if hasattr(self, "view") and self.view:
+            self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+            self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+            orig_dw = self.view.wheelEvent
+
+            def _dw(ev):
+                if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    f = 1.15 if ev.angleDelta().y() > 0 else 1.0 / 1.15
+                    self.view.scale(f, f)
+                    ev.accept()
+                    return
+                orig_dw(ev)
+
+            self.view.wheelEvent = _dw
+
+    CodeDiagramDialog.__init__ = _vis_diag_init
+
+    # Налаштування головного спліттера для вільного розтягування вікна візуалізації на будь-яку ширину
+    def _vis_configure_splitters(self):
+        anim = getattr(self, "animation_widget", None)
+        if not anim:
+            return
+        sp = anim.parentWidget()
+        if isinstance(sp, QSplitter):
+            anim._vis_host_splitter = sp
+            sp.setChildrenCollapsible(True)
+            sp.setOpaqueResize(True)
+            sp.setHandleWidth(6)
+            sp.setStyleSheet(
+                "QSplitter::handle { background-color: #282a2e; } "
+                "QSplitter::handle:hover { background-color: #3574f0; }"
+            )
+            for i in range(sp.count()):
+                w = sp.widget(i)
+                if w is not None:
+                    w.setMinimumWidth(0)
+                    w.setMinimumSize(0, 0)
+                    pol = w.sizePolicy()
+                    pol.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                    w.setSizePolicy(pol)
+            # Знімаємо приховані min-width з внутрішніх сторінок стеку, які блокують розтягування спліттера
+            for attr in ("home_center_widget", "editor_splitter", "tab_widget", "file_dock", "hierarchy_dock"):
+                sub = getattr(self, attr, None)
+                if sub is not None:
+                    sub.setMinimumWidth(0)
+                    sub.setMinimumSize(0, 0)
+                    pol = sub.sizePolicy()
+                    pol.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                    sub.setSizePolicy(pol)
+            idx_anim = sp.indexOf(anim)
+            if idx_anim >= 0:
+                sp.setStretchFactor(idx_anim, 2)
+
+        vsp = getattr(self, "workspace_vertical_splitter", None)
+        if isinstance(vsp, QSplitter):
+            vsp.setChildrenCollapsible(True)
+            vsp.setOpaqueResize(True)
+            vsp.setHandleWidth(6)
+
+    def _vis_mw_init(self, *args, **kwargs):
+        _orig_mw_init_vis(self, *args, **kwargs)
+        self._vis_configure_splitters()
+
+    def _vis_switch_to_project_mode(self):
+        _orig_switch_proj(self)
+        anim = getattr(self, "animation_widget", None)
+        sp = getattr(anim, "_vis_host_splitter", None) if anim else None
+        if sp and sp.indexOf(anim) >= 0:
+            sizes = sp.sizes()
+            idx = sp.indexOf(anim)
+            if idx < len(sizes) and sizes[idx] < 180:
+                total = max(sum(sizes), 1200)
+                vis_w = max(320, int(total * 0.30))
+                rem = max(0, total - vis_w)
+                f_w = min(sizes[0], int(rem * 0.28)) if len(sizes) > 0 else 250
+                c_w = max(200, rem - f_w)
+                new_sizes = [0] * len(sizes)
+                if len(new_sizes) > 0:
+                    new_sizes[0] = f_w
+                if len(new_sizes) > 1:
+                    new_sizes[1] = c_w
+                new_sizes[idx] = vis_w
+                sp.setSizes(new_sizes)
+
+    MainWindow._vis_configure_splitters = _vis_configure_splitters
+    MainWindow.__init__ = _vis_mw_init
+    MainWindow.switch_to_project_mode = _vis_switch_to_project_mode
+
+
+_install_visualization_free_resize()
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
