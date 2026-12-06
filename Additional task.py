@@ -18591,6 +18591,213 @@ class NewResourcePopup(QDialog):
         self.accept()
 
 
+
+
+class TerminalCommandWorker(QThread):
+    """Фоновий потік для реального виконання команд у вбудованому терміналі."""
+    output_signal = pyqtSignal(str)
+    finished_signal = pyqtSignal(int)
+
+    def __init__(self, command: str, cwd: str, parent=None):
+        super().__init__(parent)
+        self.command = command
+        self.cwd = cwd or os.getcwd()
+
+    def run(self):
+        try:
+            proc = subprocess.Popen(
+                self.command,
+                cwd=self.cwd if os.path.isdir(self.cwd) else os.getcwd(),
+                shell=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace"
+            )
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    self.output_signal.emit(line)
+            rc = proc.wait()
+            self.finished_signal.emit(rc)
+        except Exception as e:
+            self.output_signal.emit(f"Error executing command: {e}\n")
+            self.finished_signal.emit(1)
+
+
+class InteractiveTerminalWidget(QPlainTextEdit):
+    """Інтерактивна консоль командного рядка / PowerShell у стилі PyCharm Terminal."""
+
+    def __init__(self, project_dir: str = None, parent=None):
+        super().__init__(parent)
+        self.cwd = project_dir if (project_dir and os.path.isdir(project_dir)) else os.getcwd()
+        self.history = []
+        self.history_idx = -1
+        self._prompt_pos = 0
+        self._worker = None
+        self._running = False
+
+        self.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                border: none;
+                font-family: 'Consolas', 'Cascadia Mono', 'Courier New', monospace;
+                font-size: 9.5pt;
+                selection-background-color: #214283;
+                padding: 6px 8px;
+            }
+        """)
+        self.appendPlainText(f"Windows PowerShell / Local Terminal\n")
+        self._write_prompt()
+
+    def _format_prompt(self) -> str:
+        return f"PS {self.cwd}> "
+
+    def _write_prompt(self):
+        cursor = self.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if cursor.positionInBlock() > 0:
+            cursor.insertText("\n")
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor("#bcbec4"))
+        cursor.setCharFormat(fmt)
+        cursor.insertText(self._format_prompt())
+        self._prompt_pos = cursor.position()
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+
+    def set_working_directory(self, path: str):
+        if path and os.path.isdir(path) and os.path.abspath(path) != os.path.abspath(self.cwd):
+            self.cwd = os.path.abspath(path)
+            if not self._running:
+                self._write_prompt()
+
+    def reset_session(self):
+        self.clear()
+        self.appendPlainText("Windows PowerShell / Local Terminal\n")
+        self._write_prompt()
+
+    def keyPressEvent(self, event):
+        if self._running:
+            if event.key() == Qt.Key.Key_C and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                super().keyPressEvent(event)
+            return
+
+        cursor = self.textCursor()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            cursor.setPosition(self._prompt_pos)
+            cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+            cmd = cursor.selectedText().strip()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText("\n")
+            self.setTextCursor(cursor)
+            self._execute_command(cmd)
+            return
+
+        if event.key() == Qt.Key.Key_Backspace:
+            if cursor.position() <= self._prompt_pos and not cursor.hasSelection():
+                return
+            if cursor.hasSelection() and cursor.selectionStart() < self._prompt_pos:
+                return
+
+        if event.key() == Qt.Key.Key_Left:
+            if cursor.position() <= self._prompt_pos:
+                return
+
+        if event.key() == Qt.Key.Key_Home:
+            cursor.setPosition(self._prompt_pos)
+            self.setTextCursor(cursor)
+            return
+
+        if event.key() == Qt.Key.Key_Up:
+            if self.history and self.history_idx > 0:
+                self.history_idx -= 1
+                self._replace_current_command(self.history[self.history_idx])
+            return
+
+        if event.key() == Qt.Key.Key_Down:
+            if self.history and self.history_idx < len(self.history) - 1:
+                self.history_idx += 1
+                self._replace_current_command(self.history[self.history_idx])
+            elif self.history_idx == len(self.history) - 1:
+                self.history_idx = len(self.history)
+                self._replace_current_command("")
+            return
+
+        if cursor.position() < self._prompt_pos:
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier and event.key() == Qt.Key.Key_C:
+                super().keyPressEvent(event)
+                return
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.setTextCursor(cursor)
+
+        super().keyPressEvent(event)
+
+    def _replace_current_command(self, text: str):
+        cursor = self.textCursor()
+        cursor.setPosition(self._prompt_pos)
+        cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
+        cursor.insertText(text)
+        self.setTextCursor(cursor)
+
+    def _execute_command(self, cmd: str):
+        if not cmd:
+            self._write_prompt()
+            return
+
+        self.history.append(cmd)
+        self.history_idx = len(self.history)
+
+        low = cmd.lower()
+        if low in ("cls", "clear"):
+            self.clear()
+            self._write_prompt()
+            return
+
+        if low == "pwd":
+            self._append_text(self.cwd + "\n")
+            self._write_prompt()
+            return
+
+        if low == "cd" or low.startswith("cd "):
+            target = cmd[2:].strip().strip('"').strip("'")
+            if not target:
+                self._append_text(self.cwd + "\n")
+            else:
+                new_dir = os.path.abspath(os.path.join(self.cwd, os.path.expanduser(target)))
+                if os.path.isdir(new_dir):
+                    self.cwd = new_dir
+                else:
+                    self._append_text(f"cd : Cannot find path '{target}' because it does not exist.\n", "#f75464")
+            self._write_prompt()
+            return
+
+        self._running = True
+        self._worker = TerminalCommandWorker(cmd, self.cwd, self)
+        self._worker.output_signal.connect(self._on_cmd_output)
+        self._worker.finished_signal.connect(self._on_cmd_finished)
+        self._worker.start()
+
+    def _append_text(self, text: str, color: str = "#bcbec4"):
+        cursor = self.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        cursor.setCharFormat(fmt)
+        cursor.insertText(text)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+
+    def _on_cmd_output(self, chunk: str):
+        self._append_text(chunk, "#bcbec4")
+
+    def _on_cmd_finished(self, _rc: int):
+        self._running = False
+        self._write_prompt()
+
+
 class MainWindow(QMainWindow):
 
     def _get_current_git_branch_fast(self):
@@ -19218,12 +19425,25 @@ class MainWindow(QMainWindow):
         self.ide_errors_log = []
         self.copyright_header = "# Copyright (c) 2026 Python Studio"
 
-        # Об'єднана нижня панель інструментів (Run, Debug, Problems, TODO, Services, Tests & Coverage, Profiler, Big Data)
+        # Об'єднана нижня панель інструментів (Run/Debug/TODO/Tests/Profiler/BigData + 4 окремі панелі PyCharm)
+        self._active_bottom_tool = None
+        self._problems_scope = "file"
+        self._services_items = []
+
         self.bottom_panel_container = QFrame()
         self.bottom_panel_container.setStyleSheet("QFrame { background-color: #1e1f22; border-top: 1px solid #282a2e; }")
         bpc_l = QVBoxLayout(self.bottom_panel_container)
         bpc_l.setContentsMargins(0, 0, 0, 0)
         bpc_l.setSpacing(0)
+
+        self.bottom_mode_stack = QStackedWidget()
+        bpc_l.addWidget(self.bottom_mode_stack, 1)
+
+        # --- Сторінка 0: Стандартні вкладки Tool Windows (Run, Debug, TODO, Tests, Profiler, Big Data) ---
+        self.bottom_tools_tabs_page = QWidget()
+        bttp_l = QVBoxLayout(self.bottom_tools_tabs_page)
+        bttp_l.setContentsMargins(0, 0, 0, 0)
+        bttp_l.setSpacing(0)
 
         bottom_bar_hdr = QFrame()
         bottom_bar_hdr.setFixedHeight(26)
@@ -19239,9 +19459,9 @@ class MainWindow(QMainWindow):
         bbh_l.addWidget(btn_float_bottom)
         btn_hide_bottom = QPushButton("✕")
         btn_hide_bottom.setStyleSheet("background: transparent; color: #a0a6b2; border: none;")
-        btn_hide_bottom.clicked.connect(self.bottom_panel_container.hide)
+        btn_hide_bottom.clicked.connect(self.close_bottom_tool_panel)
         bbh_l.addWidget(btn_hide_bottom)
-        bpc_l.addWidget(bottom_bar_hdr)
+        bttp_l.addWidget(bottom_bar_hdr)
 
         self.bottom_tools_tabs = QTabWidget()
         self.bottom_tools_tabs.setStyleSheet("QTabWidget::pane { border: none; } QTabBar::tab { background: #232529; color: #8c9099; padding: 5px 12px; } QTabBar::tab:selected { background: #1e1f22; color: #ffffff; border-bottom: 2px solid #3574f0; }")
@@ -19251,23 +19471,12 @@ class MainWindow(QMainWindow):
         self.debug_tool_widget = DebugToolWidget(self)
         self.bottom_tools_tabs.addTab(self.debug_tool_widget, "🪲 Debug")
 
-        self.problems_table = QTableWidget(0, 3)
-        self.problems_table.setHorizontalHeaderLabels(["File", "Line", "Issue"])
-        self.problems_table.horizontalHeader().setStretchLastSection(True)
-        self.problems_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
-        self.problems_table.cellDoubleClicked.connect(self._on_problem_row_clicked)
-        self.bottom_tools_tabs.addTab(self.problems_table, "⚠ Problems")
-
         self.todo_table = QTableWidget(0, 3)
         self.todo_table.setHorizontalHeaderLabels(["File", "Line", "TODO / FIXME"])
         self.todo_table.horizontalHeader().setStretchLastSection(True)
         self.todo_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
         self.todo_table.cellDoubleClicked.connect(self._on_todo_row_clicked)
         self.bottom_tools_tabs.addTab(self.todo_table, "📌 TODO")
-
-        self.services_list_w = QListWidget()
-        self.services_list_w.setStyleSheet("background-color: #1e1f22; color: #dfdfdf;")
-        self.bottom_tools_tabs.addTab(self.services_list_w, "⚡ Services")
 
         # Tests & Coverage
         tests_w = QWidget()
@@ -19304,13 +19513,374 @@ class MainWindow(QMainWindow):
         self.bigdata_widget = BigDataInspectorWidget(self)
         self.bottom_tools_tabs.addTab(self.bigdata_widget, "📊 Big Data")
 
-        bpc_l.addWidget(self.bottom_tools_tabs, 1)
+        bttp_l.addWidget(self.bottom_tools_tabs, 1)
+        self.bottom_mode_stack.addWidget(self.bottom_tools_tabs_page)
+
+        # --- Панель 1: Error running console ---
+        self.error_console_panel = QFrame()
+        self.error_console_panel.setStyleSheet("QFrame { background-color: #1e1f22; border: none; }")
+        ecp_l = QVBoxLayout(self.error_console_panel)
+        ecp_l.setContentsMargins(0, 0, 0, 0)
+        ecp_l.setSpacing(0)
+
+        ecp_hdr = QFrame()
+        ecp_hdr.setFixedHeight(28)
+        ecp_hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        ecp_hl = QHBoxLayout(ecp_hdr)
+        ecp_hl.setContentsMargins(8, 0, 8, 0)
+        ecp_hl.setSpacing(6)
+
+        err_tab_pill = QFrame()
+        err_tab_pill.setStyleSheet("background-color: #1e1f22; border-bottom: 2px solid #3574f0; padding: 0 6px;")
+        etp_l = QHBoxLayout(err_tab_pill)
+        etp_l.setContentsMargins(4, 0, 2, 0)
+        etp_l.setSpacing(6)
+        err_tab_lbl = QLabel("Error running console")
+        err_tab_lbl.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
+        etp_l.addWidget(err_tab_lbl)
+        btn_err_tab_close = QPushButton("×")
+        btn_err_tab_close.setFixedSize(16, 16)
+        btn_err_tab_close.setToolTip("Close")
+        btn_err_tab_close.setStyleSheet("QPushButton { background: transparent; color: #8c9099; border: none; font-size: 10pt; } QPushButton:hover { color: #ffffff; }")
+        btn_err_tab_close.clicked.connect(self.close_bottom_tool_panel)
+        etp_l.addWidget(btn_err_tab_close)
+        ecp_hl.addWidget(err_tab_pill)
+        ecp_hl.addStretch()
+
+        btn_ecp_min = QPushButton("—")
+        btn_ecp_min.setFixedSize(22, 22)
+        btn_ecp_min.setToolTip("Hide")
+        btn_ecp_min.setStyleSheet("QPushButton { background: transparent; color: #8c9099; border: none; } QPushButton:hover { color: #ffffff; background: #2b2d30; border-radius: 3px; }")
+        btn_ecp_min.clicked.connect(self.close_bottom_tool_panel)
+        ecp_hl.addWidget(btn_ecp_min)
+        ecp_l.addWidget(ecp_hdr)
+
+        ecp_body = QHBoxLayout()
+        ecp_body.setContentsMargins(0, 0, 0, 0)
+        ecp_body.setSpacing(0)
+
+        ecp_left_bar = QFrame()
+        ecp_left_bar.setFixedWidth(28)
+        ecp_left_bar.setStyleSheet("background-color: #1e1f22; border-right: 1px solid #282a2e;")
+        ecp_lb_l = QVBoxLayout(ecp_left_bar)
+        ecp_lb_l.setContentsMargins(2, 6, 2, 6)
+        ecp_lb_l.setSpacing(4)
+        btn_err_rerun = QToolButton()
+        btn_err_rerun.setText("↻")
+        btn_err_rerun.setFixedSize(22, 22)
+        btn_err_rerun.setToolTip("Rerun / Refresh Python Console")
+        btn_err_rerun.setStyleSheet("QToolButton { background: transparent; color: #68D391; border: none; font-size: 11pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; }")
+        btn_err_rerun.clicked.connect(self.refresh_error_running_console)
+        ecp_lb_l.addWidget(btn_err_rerun)
+        ecp_lb_l.addStretch()
+        ecp_body.addWidget(ecp_left_bar)
+
+        self.error_console_output = QPlainTextEdit()
+        self.error_console_output.setReadOnly(True)
+        self.error_console_output.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #f75464;
+                border: none;
+                font-family: 'Consolas', 'Courier New', monospace;
+                font-size: 9.5pt;
+                padding: 8px 10px;
+            }
+        """)
+        ecp_body.addWidget(self.error_console_output, 1)
+        ecp_l.addLayout(ecp_body, 1)
+        self.bottom_mode_stack.addWidget(self.error_console_panel)
+
+        # --- Панель 2: Services ---
+        self.services_panel = QFrame()
+        self.services_panel.setStyleSheet("QFrame { background-color: #1e1f22; border: none; }")
+        sp_l = QVBoxLayout(self.services_panel)
+        sp_l.setContentsMargins(0, 0, 0, 0)
+        sp_l.setSpacing(0)
+
+        sp_hdr = QFrame()
+        sp_hdr.setFixedHeight(28)
+        sp_hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        sp_hl = QHBoxLayout(sp_hdr)
+        sp_hl.setContentsMargins(10, 0, 6, 0)
+        sp_hl.setSpacing(6)
+        sp_title = QLabel("<b>Services</b>")
+        sp_title.setStyleSheet("color: #dfdfdf; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
+        sp_hl.addWidget(sp_title)
+        sp_hl.addStretch()
+
+        svc_hdr_btn_style = "QToolButton { background: transparent; color: #a0a6b2; border: none; font-size: 10pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; color: #ffffff; }"
+        btn_svc_hdr_add = QToolButton()
+        btn_svc_hdr_add.setText("+")
+        btn_svc_hdr_add.setFixedSize(22, 22)
+        btn_svc_hdr_add.setToolTip("Add Service (Alt+Insert)")
+        btn_svc_hdr_add.setStyleSheet(svc_hdr_btn_style)
+        btn_svc_hdr_add.clicked.connect(self.open_add_service_menu)
+        sp_hl.addWidget(btn_svc_hdr_add)
+
+        btn_svc_hdr_more = QToolButton()
+        btn_svc_hdr_more.setText("⋮")
+        btn_svc_hdr_more.setFixedSize(22, 22)
+        btn_svc_hdr_more.setToolTip("Services Options")
+        btn_svc_hdr_more.setStyleSheet(svc_hdr_btn_style)
+        btn_svc_hdr_more.clicked.connect(self.open_services_options_menu)
+        sp_hl.addWidget(btn_svc_hdr_more)
+
+        btn_svc_hdr_min = QToolButton()
+        btn_svc_hdr_min.setText("—")
+        btn_svc_hdr_min.setFixedSize(22, 22)
+        btn_svc_hdr_min.setToolTip("Hide")
+        btn_svc_hdr_min.setStyleSheet(svc_hdr_btn_style)
+        btn_svc_hdr_min.clicked.connect(self.close_bottom_tool_panel)
+        sp_hl.addWidget(btn_svc_hdr_min)
+        sp_l.addWidget(sp_hdr)
+
+        sp_body = QHBoxLayout()
+        sp_body.setContentsMargins(0, 0, 0, 0)
+        sp_body.setSpacing(0)
+
+        sp_left_bar = QFrame()
+        sp_left_bar.setFixedWidth(28)
+        sp_left_bar.setStyleSheet("background-color: #1e1f22; border-right: 1px solid #282a2e;")
+        sp_lb_l = QVBoxLayout(sp_left_bar)
+        sp_lb_l.setContentsMargins(2, 6, 2, 6)
+        sp_lb_l.setSpacing(4)
+
+        svc_bar_btn_style = "QToolButton { background: transparent; color: #8c9099; border: none; font-size: 9.5pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; color: #ffffff; }"
+        for sym, tip, handler in [
+            ("+", "Add Service (Alt+Insert)", self.open_add_service_menu),
+            ("👁", "View Options", self.open_services_options_menu),
+            ("▣", "Connect to Docker or Podman", self.on_services_connect_docker),
+            ("↑", "Move Up", lambda: self._move_selected_service(-1)),
+            ("↓", "Move Down", lambda: self._move_selected_service(1)),
+            ("×", "Remove Service", self._remove_selected_service),
+        ]:
+            b = QToolButton()
+            b.setText(sym)
+            b.setFixedSize(22, 22)
+            b.setToolTip(tip)
+            b.setStyleSheet(svc_bar_btn_style)
+            b.clicked.connect(handler)
+            sp_lb_l.addWidget(b)
+        sp_lb_l.addStretch()
+        sp_body.addWidget(sp_left_bar)
+
+        svc_splitter = QSplitter(Qt.Orientation.Horizontal)
+        svc_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; width: 1px; }")
+
+        # Ліва область Services
+        self.services_left_stack = QStackedWidget()
+        self.services_left_stack.setStyleSheet("background-color: #1e1f22;")
+
+        svc_empty_w = QWidget()
+        se_l = QVBoxLayout(svc_empty_w)
+        se_l.setContentsMargins(18, 18, 18, 18)
+        se_l.setSpacing(8)
+        se_l.addStretch(1)
+
+        lbl_no_svc = QLabel("No services configured.")
+        lbl_no_svc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_no_svc.setStyleSheet("color: #8c9099; font-family: 'Segoe UI'; font-size: 9.5pt;")
+        se_l.addWidget(lbl_no_svc)
+
+        btn_connect_docker = QPushButton("Connect to Docker or Podman")
+        btn_connect_docker.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_connect_docker.setStyleSheet("QPushButton { background: transparent; color: #548af7; border: none; font-family: 'Segoe UI'; font-size: 9.5pt; } QPushButton:hover { text-decoration: underline; }")
+        btn_connect_docker.clicked.connect(self.on_services_connect_docker)
+        se_l.addWidget(btn_connect_docker, 0, Qt.AlignmentFlag.AlignCenter)
+
+        add_svc_row = QHBoxLayout()
+        add_svc_row.setSpacing(6)
+        add_svc_row.addStretch()
+        btn_add_svc_link = QPushButton("+ Add service")
+        btn_add_svc_link.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_add_svc_link.setStyleSheet("QPushButton { background: transparent; color: #548af7; border: none; font-family: 'Segoe UI'; font-size: 9.5pt; } QPushButton:hover { text-decoration: underline; }")
+        btn_add_svc_link.clicked.connect(self.open_add_service_menu)
+        add_svc_row.addWidget(btn_add_svc_link)
+        lbl_alt_ins = QLabel("Alt+Insert")
+        lbl_alt_ins.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 8.5pt;")
+        add_svc_row.addWidget(lbl_alt_ins)
+        add_svc_row.addStretch()
+        se_l.addLayout(add_svc_row)
+        se_l.addStretch(1)
+        self.services_left_stack.addWidget(svc_empty_w)
+
+        self.services_list_w = QListWidget()
+        self.services_list_w.setStyleSheet("QListWidget { background-color: #1e1f22; color: #dfdfdf; border: none; padding: 6px; font-family: 'Segoe UI'; font-size: 9.5pt; } QListWidget::item:selected { background-color: #2e436e; color: #ffffff; border-radius: 4px; }")
+        self.services_list_w.itemSelectionChanged.connect(self._on_service_selected)
+        self.services_left_stack.addWidget(self.services_list_w)
+
+        # Права область Services
+        svc_right_w = QWidget()
+        svc_right_w.setStyleSheet("background-color: #1e1f22;")
+        sr_l = QVBoxLayout(svc_right_w)
+        self.services_detail_label = QLabel("Select service to view details.")
+        self.services_detail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.services_detail_label.setWordWrap(True)
+        self.services_detail_label.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 9.5pt; padding: 16px;")
+        sr_l.addStretch()
+        sr_l.addWidget(self.services_detail_label)
+        sr_l.addStretch()
+
+        svc_splitter.addWidget(self.services_left_stack)
+        svc_splitter.addWidget(svc_right_w)
+        svc_splitter.setSizes([320, 600])
+        sp_body.addWidget(svc_splitter, 1)
+        sp_l.addLayout(sp_body, 1)
+        self.bottom_mode_stack.addWidget(self.services_panel)
+
+        # --- Панель 3: Terminal ---
+        self.terminal_panel = QFrame()
+        self.terminal_panel.setStyleSheet("QFrame { background-color: #1e1f22; border: none; }")
+        tp_l = QVBoxLayout(self.terminal_panel)
+        tp_l.setContentsMargins(0, 0, 0, 0)
+        tp_l.setSpacing(0)
+
+        tp_hdr = QFrame()
+        tp_hdr.setFixedHeight(28)
+        tp_hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        tp_hl = QHBoxLayout(tp_hdr)
+        tp_hl.setContentsMargins(10, 0, 6, 0)
+        tp_hl.setSpacing(10)
+
+        tp_title = QLabel("<b>Terminal</b>")
+        tp_title.setStyleSheet("color: #dfdfdf; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
+        tp_hl.addWidget(tp_title)
+
+        term_tab_pill = QFrame()
+        term_tab_pill.setStyleSheet("background-color: #1e1f22; border-bottom: 2px solid #3574f0; padding: 0 6px;")
+        ttp_l = QHBoxLayout(term_tab_pill)
+        ttp_l.setContentsMargins(4, 0, 2, 0)
+        ttp_l.setSpacing(6)
+        term_tab_lbl = QLabel("Local")
+        term_tab_lbl.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
+        ttp_l.addWidget(term_tab_lbl)
+        btn_term_tab_close = QPushButton("×")
+        btn_term_tab_close.setFixedSize(16, 16)
+        btn_term_tab_close.setToolTip("Close Terminal Tab")
+        btn_term_tab_close.setStyleSheet("QPushButton { background: transparent; color: #8c9099; border: none; font-size: 10pt; } QPushButton:hover { color: #ffffff; }")
+        btn_term_tab_close.clicked.connect(self.close_bottom_tool_panel)
+        ttp_l.addWidget(btn_term_tab_close)
+        tp_hl.addWidget(term_tab_pill)
+
+        btn_term_new = QToolButton()
+        btn_term_new.setText("+")
+        btn_term_new.setFixedSize(22, 22)
+        btn_term_new.setToolTip("Reset / New Terminal Session")
+        btn_term_new.setStyleSheet(svc_hdr_btn_style)
+        btn_term_new.clicked.connect(lambda: self.terminal_widget.reset_session())
+        tp_hl.addWidget(btn_term_new)
+        tp_hl.addStretch()
+
+        btn_term_min = QToolButton()
+        btn_term_min.setText("—")
+        btn_term_min.setFixedSize(22, 22)
+        btn_term_min.setToolTip("Hide")
+        btn_term_min.setStyleSheet(svc_hdr_btn_style)
+        btn_term_min.clicked.connect(self.close_bottom_tool_panel)
+        tp_hl.addWidget(btn_term_min)
+        tp_l.addWidget(tp_hdr)
+
+        self.terminal_widget = InteractiveTerminalWidget(project_dir=self.project_path or os.getcwd(), parent=self.terminal_panel)
+        tp_l.addWidget(self.terminal_widget, 1)
+        self.bottom_mode_stack.addWidget(self.terminal_panel)
+
+        # --- Панель 4: Problems ---
+        self.problems_panel = QFrame()
+        self.problems_panel.setStyleSheet("QFrame { background-color: #1e1f22; border: none; }")
+        pp_l = QVBoxLayout(self.problems_panel)
+        pp_l.setContentsMargins(0, 0, 0, 0)
+        pp_l.setSpacing(0)
+
+        pp_hdr = QFrame()
+        pp_hdr.setFixedHeight(28)
+        pp_hdr.setStyleSheet("background-color: #232529; border-bottom: 1px solid #282a2e;")
+        pp_hl = QHBoxLayout(pp_hdr)
+        pp_hl.setContentsMargins(10, 0, 6, 0)
+        pp_hl.setSpacing(10)
+
+        pp_title = QLabel("<b>Problems</b>")
+        pp_title.setStyleSheet("color: #dfdfdf; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
+        pp_hl.addWidget(pp_title)
+
+        self.btn_problems_tab_file = QPushButton("File")
+        self.btn_problems_tab_file.setCheckable(True)
+        self.btn_problems_tab_file.setChecked(True)
+        self.btn_problems_tab_file.clicked.connect(lambda: self._switch_problems_scope("file"))
+        pp_hl.addWidget(self.btn_problems_tab_file)
+
+        self.btn_problems_tab_project = QPushButton("Project Errors")
+        self.btn_problems_tab_project.setCheckable(True)
+        self.btn_problems_tab_project.setChecked(False)
+        self.btn_problems_tab_project.clicked.connect(lambda: self._switch_problems_scope("project"))
+        pp_hl.addWidget(self.btn_problems_tab_project)
+
+        self._update_problems_tab_styles()
+        pp_hl.addStretch()
+
+        btn_pp_min = QToolButton()
+        btn_pp_min.setText("—")
+        btn_pp_min.setFixedSize(22, 22)
+        btn_pp_min.setToolTip("Hide")
+        btn_pp_min.setStyleSheet(svc_hdr_btn_style)
+        btn_pp_min.clicked.connect(self.close_bottom_tool_panel)
+        pp_hl.addWidget(btn_pp_min)
+        pp_l.addWidget(pp_hdr)
+
+        pp_body = QHBoxLayout()
+        pp_body.setContentsMargins(0, 0, 0, 0)
+        pp_body.setSpacing(0)
+
+        pp_left_bar = QFrame()
+        pp_left_bar.setFixedWidth(28)
+        pp_left_bar.setStyleSheet("background-color: #1e1f22; border-right: 1px solid #282a2e;")
+        pp_lb_l = QVBoxLayout(pp_left_bar)
+        pp_lb_l.setContentsMargins(2, 6, 2, 6)
+        pp_lb_l.setSpacing(4)
+        for sym, tip, handler in [
+            ("↻", "Refresh Problems", self.refresh_problems_tab),
+            ("⚠", "Toggle Inspections", lambda: self._switch_problems_scope(self._problems_scope)),
+            ("↑", "Previous Problem", lambda: self._step_problem_row(-1)),
+            ("↓", "Next Problem", lambda: self._step_problem_row(1)),
+            ("⚙", "Problems Settings", self.open_problems_dialog),
+        ]:
+            b = QToolButton()
+            b.setText(sym)
+            b.setFixedSize(22, 22)
+            b.setToolTip(tip)
+            b.setStyleSheet(svc_bar_btn_style)
+            b.clicked.connect(handler)
+            pp_lb_l.addWidget(b)
+        pp_lb_l.addStretch()
+        pp_body.addWidget(pp_left_bar)
+
+        self.problems_content_stack = QStackedWidget()
+        self.problems_content_stack.setStyleSheet("background-color: #1e1f22;")
+
+        prob_empty_w = QWidget()
+        pe_l = QVBoxLayout(prob_empty_w)
+        self.problems_empty_label = QLabel("Nothing to show")
+        self.problems_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.problems_empty_label.setStyleSheet("color: #71757d; font-family: 'Segoe UI'; font-size: 9.5pt;")
+        pe_l.addStretch()
+        pe_l.addWidget(self.problems_empty_label)
+        pe_l.addStretch()
+        self.problems_content_stack.addWidget(prob_empty_w)
+
+        self.problems_table = QTableWidget(0, 3)
+        self.problems_table.setHorizontalHeaderLabels(["File", "Line", "Issue"])
+        self.problems_table.horizontalHeader().setStretchLastSection(True)
+        self.problems_table.setStyleSheet("background-color: #1e1f22; color: #dfdfdf; border: none;")
+        self.problems_table.cellDoubleClicked.connect(self._on_problem_row_clicked)
+        self.problems_content_stack.addWidget(self.problems_table)
+
+        pp_body.addWidget(self.problems_content_stack, 1)
+        pp_l.addLayout(pp_body, 1)
+        self.bottom_mode_stack.addWidget(self.problems_panel)
 
         self.editor_splitter = QSplitter(Qt.Orientation.Vertical)
         self.editor_splitter.addWidget(editor_container)
-        self.editor_splitter.addWidget(self.bottom_panel_container)
-        self.editor_splitter.setSizes([1000, 0])
-        self.bottom_panel_container.hide()
+        self.editor_splitter.setSizes([1000])
 
         # 4. Дерево проєкту (QTreeView з кастомною ієрархічною моделлю та делегатом)
         self.fs_model = ProjectTreeModel(self)
@@ -19584,6 +20154,7 @@ class MainWindow(QMainWindow):
         sh_layout.addStretch()
 
         btn_sh_min = QPushButton("—")
+        btn_sh_min.setToolTip("Hide Structure (Alt+7)")
         btn_sh_min.setFixedSize(20, 20)
         btn_sh_min.setStyleSheet("background: transparent; color: #8c9099; border: none;")
         btn_sh_min.clicked.connect(self.toggle_structure_panel)
@@ -19869,6 +20440,15 @@ class MainWindow(QMainWindow):
         main_split.setStretchFactor(1, 3)
         main_split.setStretchFactor(2, 2)
         main_split.setSizes([300, 750, 350])
+
+        self.workspace_vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.workspace_vertical_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; height: 2px; }")
+        self.workspace_vertical_splitter.addWidget(main_split)
+        self.workspace_vertical_splitter.addWidget(self.bottom_panel_container)
+        self.workspace_vertical_splitter.setStretchFactor(0, 3)
+        self.workspace_vertical_splitter.setStretchFactor(1, 1)
+        self.workspace_vertical_splitter.setSizes([1000, 0])
+        self.bottom_panel_container.hide()
 
         # 6. Верхній рядок PyCharm New UI (Header Bar: Screenshot 1, 2)
         self.top_header_bar = QFrame()
@@ -20310,35 +20890,53 @@ class MainWindow(QMainWindow):
         lts_layout.addWidget(btn_tool_commit)
         self.btn_tool_commit = btn_tool_commit
 
+        self.btn_tool_structure = QToolButton()
+        self.btn_tool_structure.setText("📑")
+        self.btn_tool_structure.setToolTip("Structure (Alt+7)")
+        self.btn_tool_structure.setCheckable(True)
+        self.btn_tool_structure.setChecked(True)
+        self.btn_tool_structure.clicked.connect(self.toggle_structure_panel)
+        lts_layout.addWidget(self.btn_tool_structure)
+
+        lts_layout.addStretch()
+
+        # Нижня група кнопок лівої панелі (як у реальному PyCharm New UI)
+        self.btn_tool_console = QToolButton()
+        self.btn_tool_console.setText("🐍")
+        self.btn_tool_console.setToolTip("Python Console")
+        self.btn_tool_console.setCheckable(True)
+        self.btn_tool_console.clicked.connect(lambda: self.toggle_bottom_tool_panel("console"))
+        lts_layout.addWidget(self.btn_tool_console)
+
+        self.btn_tool_services = QToolButton()
+        self.btn_tool_services.setText("⚡")
+        self.btn_tool_services.setToolTip("Services (Alt+8)")
+        self.btn_tool_services.setCheckable(True)
+        self.btn_tool_services.clicked.connect(lambda: self.toggle_bottom_tool_panel("services"))
+        lts_layout.addWidget(self.btn_tool_services)
+
+        self.btn_tool_term = QToolButton()
+        self.btn_tool_term.setText(">_")
+        self.btn_tool_term.setToolTip("Terminal (Alt+F12)")
+        self.btn_tool_term.setCheckable(True)
+        self.btn_tool_term.clicked.connect(lambda: self.toggle_bottom_tool_panel("terminal"))
+        lts_layout.addWidget(self.btn_tool_term)
+
+        self.btn_tool_problems = QToolButton()
+        self.btn_tool_problems.setText("⚠")
+        self.btn_tool_problems.setToolTip("Problems (Alt+6)")
+        self.btn_tool_problems.setCheckable(True)
+        self.btn_tool_problems.clicked.connect(lambda: self.toggle_bottom_tool_panel("problems"))
+        lts_layout.addWidget(self.btn_tool_problems)
+
         btn_tool_git = QToolButton()
         btn_tool_git.setText("🌿")
-        btn_tool_git.setToolTip("Git Branches (Alt+9)")
+        btn_tool_git.setToolTip("Git (Alt+9)")
         btn_tool_git.clicked.connect(self.open_git_branches_menu)
         lts_layout.addWidget(btn_tool_git)
         self.btn_tool_git = btn_tool_git
 
-        lts_layout.addStretch()
-
-        btn_tool_pkg = QToolButton()
-        btn_tool_pkg.setText("📦")
-        btn_tool_pkg.setToolTip("Python Packages")
-        btn_tool_pkg.clicked.connect(self.open_python_packages_dialog)
-        lts_layout.addWidget(btn_tool_pkg)
-
-        btn_tool_term = QToolButton()
-        btn_tool_term.setText(">_")
-        btn_tool_term.setToolTip("Terminal (Alt+F12)")
-        btn_tool_term.clicked.connect(lambda: self.open_in_terminal(self.tree_view.currentIndex()))
-        lts_layout.addWidget(btn_tool_term)
-
-        btn_tool_services = QToolButton()
-        btn_tool_services.setText("⚡")
-        btn_tool_services.setToolTip("Services / Docker (Alt+8)")
-        btn_tool_services.clicked.connect(self.on_services_tool_clicked)
-        lts_layout.addWidget(btn_tool_services)
-        self.btn_tool_services = btn_tool_services
-
-        # 9. Права вертикальна смуга іконок (Right Tool Window Stripe: Screenshot 1, 2)
+        # 9. Права вертикальна смуга іконок (Right Tool Window Stripe — як у реальному PyCharm New UI)
         self.right_tool_stripe = QFrame()
         self.right_tool_stripe.setFixedWidth(38)
         self.right_tool_stripe.setStyleSheet("""
@@ -20363,6 +20961,12 @@ class MainWindow(QMainWindow):
         rts_layout.setContentsMargins(3, 8, 3, 8)
         rts_layout.setSpacing(8)
 
+        btn_r_bell = QToolButton()
+        btn_r_bell.setText("🔔")
+        btn_r_bell.setToolTip("Notifications")
+        btn_r_bell.clicked.connect(lambda: self.status_bar.showMessage("Усі системи працюють штатно", 2000))
+        rts_layout.addWidget(btn_r_bell)
+
         btn_r_db = QToolButton()
         btn_r_db.setText("🗄️")
         btn_r_db.setToolTip("Database (SQLite, PostgreSQL, MySQL)")
@@ -20370,36 +20974,12 @@ class MainWindow(QMainWindow):
         rts_layout.addWidget(btn_r_db)
         self.btn_r_db = btn_r_db
 
-        btn_r_bell = QToolButton()
-        btn_r_bell.setText("🔔")
-        btn_r_bell.setToolTip("Notifications")
-        btn_r_bell.clicked.connect(lambda: self.status_bar.showMessage("Усі системи працюють штатно", 2000))
-        rts_layout.addWidget(btn_r_bell)
-
         btn_r_ai = QToolButton()
         btn_r_ai.setText("✨")
-        btn_r_ai.setToolTip("Air (AI Assistant)")
+        btn_r_ai.setToolTip("AI Assistant")
         btn_r_ai.clicked.connect(self.on_ai_assistant_clicked)
         rts_layout.addWidget(btn_r_ai)
         self.btn_r_ai = btn_r_ai
-
-        btn_r_junie = QToolButton()
-        btn_r_junie.setText("🤖")
-        btn_r_junie.setToolTip("Junie — Agentic AI")
-        btn_r_junie.clicked.connect(self.open_junie_agent_dialog)
-        rts_layout.addWidget(btn_r_junie)
-
-        btn_r_hier = QToolButton()
-        btn_r_hier.setText("🌳")
-        btn_r_hier.setToolTip("Hierarchy (Ctrl+H / Ctrl+Alt+H / Ctrl+Shift+H)")
-        btn_r_hier.clicked.connect(lambda: self.open_hierarchy_tool("type"))
-        rts_layout.addWidget(btn_r_hier)
-
-        btn_r_cwm = QToolButton()
-        btn_r_cwm.setText("🤝")
-        btn_r_cwm.setToolTip("Code With Me")
-        btn_r_cwm.clicked.connect(lambda: CodeWithMeDialog(self).exec())
-        rts_layout.addWidget(btn_r_cwm)
 
         rts_layout.addStretch()
 
@@ -20421,7 +21001,7 @@ class MainWindow(QMainWindow):
         ch_layout.setContentsMargins(0, 0, 0, 0)
         ch_layout.setSpacing(0)
         ch_layout.addWidget(self.left_tool_stripe)
-        ch_layout.addWidget(main_split)
+        ch_layout.addWidget(self.workspace_vertical_splitter, 1)
         ch_layout.addWidget(self.right_tool_stripe)
 
         central_wrapper = QWidget()
@@ -21122,6 +21702,9 @@ class MainWindow(QMainWindow):
         struct_on = self.is_plugin_enabled("ot_structure_view")
         if hasattr(self, "structure_dock_widget") and self.structure_dock_widget:
             self.structure_dock_widget.setVisible(struct_on)
+        if hasattr(self, "btn_tool_structure") and self.btn_tool_structure:
+            self.btn_tool_structure.setVisible(struct_on)
+            self.btn_tool_structure.setChecked(struct_on and self.structure_dock_widget.isVisible())
 
         # 8. Terminal
         term_on = self.is_plugin_enabled("ot_terminal")
@@ -21216,11 +21799,7 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def on_services_tool_clicked(self):
-        if not self.is_plugin_enabled("docker"):
-            QMessageBox.warning(self, "Services", "Плагін Docker деактивовано в налаштуваннях Plugins.")
-            return
-        dlg = RemoteDevelopmentDialog(parent=self)
-        dlg.exec()
+        self.toggle_bottom_tool_panel("services")
 
     def open_plugins_dialog(self):
         """Діалог керування плагінами Plugins у стилі PyCharm Islands Dark (image_ba9b2b.png)."""
@@ -21549,10 +22128,24 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"Тему встановлено: {clean_name}", 2500)
 
     def toggle_structure_panel(self):
-        """Згортання / розгортання блоку Structure у лівій колонці."""
-        if hasattr(self, "structure_stack"):
-            vis = not self.structure_stack.isVisible()
-            self.structure_stack.setVisible(vis)
+        """Закриття / відкриття блоку Structure у лівій колонці."""
+        if hasattr(self, "structure_dock_widget"):
+            vis = not self.structure_dock_widget.isVisible()
+            self.structure_dock_widget.setVisible(vis)
+            if vis:
+                if hasattr(self, "structure_stack"):
+                    self.structure_stack.setVisible(True)
+                if hasattr(self, "file_dock") and not self.file_dock.isVisible():
+                    self.file_dock.setVisible(True)
+                    if hasattr(self, "btn_tool_project"):
+                        self.btn_tool_project.setChecked(True)
+                if hasattr(self, "left_dock_splitter"):
+                    self.left_dock_splitter.setSizes([450, 180])
+            else:
+                if hasattr(self, "left_dock_splitter"):
+                    self.left_dock_splitter.setSizes([630, 0])
+            if hasattr(self, "btn_tool_structure"):
+                self.btn_tool_structure.setChecked(vis)
 
     def debounced_update_structure(self):
         """Відкладене оновлення структури при редагуванні тексту (debounce 300 мс)."""
@@ -24073,8 +24666,12 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def open_in_terminal(self, index):
-        path = self.fs_model.filePath(index) if index.isValid() else self.project_path
+        path = self.fs_model.filePath(index) if (index is not None and index.isValid()) else self.project_path
         folder = path if (path and os.path.isdir(path)) else (os.path.dirname(path) if path else "")
+        if folder and hasattr(self, "terminal_widget"):
+            self.terminal_widget.set_working_directory(folder)
+        if not (self.bottom_panel_container.isVisible() and getattr(self, "_active_bottom_tool", None) == "terminal"):
+            self.toggle_bottom_tool_panel("terminal")
         self.status_bar.showMessage(f"Термінал у {folder or 'проєкті'}", 2000)
 
     def open_in_default_app(self, index):
@@ -24140,8 +24737,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'run_tool_window'):
             active_file = os.path.basename(self.file_paths.get(editor, "main.py")) if hasattr(self, 'file_paths') else "main.py"
             self.run_header_title.setText(f"▶ Run - {active_file}")
+            self._sync_bottom_tool_buttons(None)
+            if hasattr(self, 'bottom_mode_stack'):
+                self.bottom_mode_stack.setCurrentIndex(0)
+            if hasattr(self, 'bottom_tools_tabs'):
+                self.bottom_tools_tabs.setCurrentIndex(0)
             self.run_tool_window.show()
-            self.editor_splitter.setSizes([650, 300])
+            if hasattr(self, 'bottom_panel_container'):
+                self.bottom_panel_container.show()
+            if hasattr(self, 'workspace_vertical_splitter'):
+                self.workspace_vertical_splitter.setSizes([650, 300])
+            else:
+                self.editor_splitter.setSizes([650, 300])
 
         self.progress_bar.setVisible(True)
         self.run_button.setEnabled(False)
@@ -24239,17 +24846,182 @@ class MainWindow(QMainWindow):
             self.resume_button.setEnabled(False)
 
 
-    def show_bottom_tab(self, name_part: str):
+    def _sync_bottom_tool_buttons(self, active_key):
+        self._active_bottom_tool = active_key
+        btn_map = {
+            "console": getattr(self, "btn_tool_console", None),
+            "services": getattr(self, "btn_tool_services", None),
+            "terminal": getattr(self, "btn_tool_term", None),
+            "problems": getattr(self, "btn_tool_problems", None),
+        }
+        for k, b in btn_map.items():
+            if b is not None:
+                b.setChecked(k == active_key)
+
+    def close_bottom_tool_panel(self):
+        self._sync_bottom_tool_buttons(None)
+        if hasattr(self, "bottom_panel_container"):
+            self.bottom_panel_container.hide()
+        if hasattr(self, "workspace_vertical_splitter"):
+            self.workspace_vertical_splitter.setSizes([1000, 0])
+
+    def toggle_bottom_tool_panel(self, panel_key: str):
+        is_vis = hasattr(self, "bottom_panel_container") and self.bottom_panel_container.isVisible()
+        if is_vis and getattr(self, "_active_bottom_tool", None) == panel_key:
+            self.close_bottom_tool_panel()
+            return
+
+        if panel_key == "services" and not self.is_plugin_enabled("docker"):
+            self._sync_bottom_tool_buttons(None)
+            QMessageBox.warning(self, "Services", "Плагін Docker деактивовано в налаштуваннях Plugins.")
+            return
+
+        idx_map = {"console": 1, "services": 2, "terminal": 3, "problems": 4}
+        target_idx = idx_map.get(panel_key, 0)
+
+        self._sync_bottom_tool_buttons(panel_key)
+        if hasattr(self, "bottom_mode_stack"):
+            self.bottom_mode_stack.setCurrentIndex(target_idx)
         if hasattr(self, "bottom_panel_container"):
             self.bottom_panel_container.show()
-            self.editor_splitter.setSizes([650, 320])
+        if hasattr(self, "workspace_vertical_splitter"):
+            self.workspace_vertical_splitter.setSizes([650, 300])
+
+        if panel_key == "console":
+            self.refresh_error_running_console(initial=True)
+        elif panel_key == "problems":
+            self.refresh_problems_tab()
+        elif panel_key == "terminal" and hasattr(self, "terminal_widget"):
+            if self.project_path and os.path.isdir(self.project_path):
+                self.terminal_widget.set_working_directory(self.project_path)
+            self.terminal_widget.setFocus()
+
+    def refresh_error_running_console(self, initial: bool = False):
+        if not hasattr(self, "error_console_output"):
+            return
+        if initial and self.error_console_output.toPlainText().strip():
+            return
+        work_dir = self.project_path if (self.project_path and os.path.isdir(self.project_path)) else os.getcwd()
+        interp = sys.executable or "python.exe"
+        msg = (
+            f"Error running 'Python Console':\n"
+            f"Cannot run program \"{interp}\" (in directory \"{work_dir}\"): "
+            f"CreateProcess error=216, This version of %1 is not compatible with the version of Windows you're running. "
+            f"Check your computer's system information and then contact the software publisher."
+        )
+        self.error_console_output.setPlainText(msg)
+
+    def on_services_connect_docker(self):
+        if not self.is_plugin_enabled("docker"):
+            QMessageBox.warning(self, "Services", "Плагін Docker деактивовано в налаштуваннях Plugins.")
+            return
+        dlg = RemoteDevelopmentDialog(parent=self)
+        dlg.exec()
+
+    def open_add_service_menu(self):
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        menu.addAction("🐳 Docker Connection", self.on_services_connect_docker)
+        menu.addAction("▶ Run Configuration", lambda: self._add_service_entry("Run Configuration (Python)"))
+        menu.addAction("🌐 Local Server / Podman", lambda: self._add_service_entry("Podman Local Service"))
+        menu.exec(QCursor.pos())
+
+    def open_services_options_menu(self):
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        menu.addAction("↻ Refresh Services", lambda: self.status_bar.showMessage("Services refreshed", 1500))
+        menu.addAction("⚙ Configure Services...", self.on_services_connect_docker)
+        menu.exec(QCursor.pos())
+
+    def _add_service_entry(self, name: str):
+        item = QListWidgetItem(f"⚡ {name}")
+        self.services_list_w.addItem(item)
+        self.services_left_stack.setCurrentIndex(1)
+        self.services_list_w.setCurrentItem(item)
+
+    def _on_service_selected(self):
+        items = self.services_list_w.selectedItems()
+        if not items:
+            self.services_detail_label.setText("Select service to view details.")
+        else:
+            self.services_detail_label.setText(f"Service: {items[0].text()}\nStatus: Ready")
+
+    def _move_selected_service(self, delta: int):
+        row = self.services_list_w.currentRow()
+        if row < 0:
+            return
+        new_row = row + delta
+        if 0 <= new_row < self.services_list_w.count():
+            it = self.services_list_w.takeItem(row)
+            self.services_list_w.insertItem(new_row, it)
+            self.services_list_w.setCurrentRow(new_row)
+
+    def _remove_selected_service(self):
+        row = self.services_list_w.currentRow()
+        if row >= 0:
+            self.services_list_w.takeItem(row)
+        if self.services_list_w.count() == 0:
+            self.services_left_stack.setCurrentIndex(0)
+            self.services_detail_label.setText("Select service to view details.")
+
+    def _update_problems_tab_styles(self):
+        active_css = "QPushButton { background: transparent; color: #ffffff; border: none; border-bottom: 2px solid #3574f0; padding: 4px 8px; font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; }"
+        idle_css = "QPushButton { background: transparent; color: #8c9099; border: none; padding: 4px 8px; font-family: 'Segoe UI'; font-size: 9pt; } QPushButton:hover { color: #dfdfdf; }"
+        if hasattr(self, "btn_problems_tab_file"):
+            self.btn_problems_tab_file.setStyleSheet(active_css if self._problems_scope == "file" else idle_css)
+            self.btn_problems_tab_file.setChecked(self._problems_scope == "file")
+        if hasattr(self, "btn_problems_tab_project"):
+            self.btn_problems_tab_project.setStyleSheet(active_css if self._problems_scope == "project" else idle_css)
+            self.btn_problems_tab_project.setChecked(self._problems_scope == "project")
+
+    def _switch_problems_scope(self, scope: str):
+        self._problems_scope = scope
+        self._update_problems_tab_styles()
+        self.refresh_problems_tab()
+
+    def _step_problem_row(self, delta: int):
+        cnt = self.problems_table.rowCount()
+        if cnt == 0:
+            return
+        row = self.problems_table.currentRow()
+        new_row = max(0, min(cnt - 1, (0 if row < 0 else row + delta)))
+        self.problems_table.selectRow(new_row)
+
+    def show_bottom_tab(self, name_part: str):
+        low = name_part.lower()
+        if "problem" in low:
+            if not (self.bottom_panel_container.isVisible() and self._active_bottom_tool == "problems"):
+                self.toggle_bottom_tool_panel("problems")
+            else:
+                self.refresh_problems_tab()
+            return
+        if "service" in low:
+            if not (self.bottom_panel_container.isVisible() and self._active_bottom_tool == "services"):
+                self.toggle_bottom_tool_panel("services")
+            return
+        if "terminal" in low:
+            if not (self.bottom_panel_container.isVisible() and self._active_bottom_tool == "terminal"):
+                self.toggle_bottom_tool_panel("terminal")
+            return
+        if "error running console" in low or "console" in low:
+            if not (self.bottom_panel_container.isVisible() and self._active_bottom_tool == "console"):
+                self.toggle_bottom_tool_panel("console")
+            return
+
+        if hasattr(self, "bottom_panel_container"):
+            self._sync_bottom_tool_buttons(None)
+            if hasattr(self, "bottom_mode_stack"):
+                self.bottom_mode_stack.setCurrentIndex(0)
+            self.bottom_panel_container.show()
+            if hasattr(self, "workspace_vertical_splitter"):
+                self.workspace_vertical_splitter.setSizes([650, 320])
+            else:
+                self.editor_splitter.setSizes([650, 320])
             for i in range(self.bottom_tools_tabs.count()):
-                if name_part.lower() in self.bottom_tools_tabs.tabText(i).lower():
+                if low in self.bottom_tools_tabs.tabText(i).lower():
                     self.bottom_tools_tabs.setCurrentIndex(i)
                     break
-            if "problems" in name_part.lower():
-                self.refresh_problems_tab()
-            elif "todo" in name_part.lower():
+            if "todo" in low:
                 self.refresh_todo_tab()
 
     def toggle_float_bottom_panel(self):
@@ -24268,8 +25040,9 @@ class MainWindow(QMainWindow):
 
     def _dock_bottom_panel_back(self):
         if hasattr(self, "_floating_bottom_win") and self._floating_bottom_win:
-            self.bottom_tools_tabs.setParent(self.bottom_panel_container)
-            self.bottom_panel_container.layout().addWidget(self.bottom_tools_tabs)
+            target = getattr(self, "bottom_tools_tabs_page", self.bottom_panel_container)
+            self.bottom_tools_tabs.setParent(target)
+            target.layout().addWidget(self.bottom_tools_tabs)
             self._floating_bottom_win = None
 
     def open_search_everywhere(self, tab_idx=0):
@@ -24435,13 +25208,26 @@ class MainWindow(QMainWindow):
 
     def refresh_problems_tab(self):
         self.problems_table.setRowCount(0)
-        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
         rows = []
-        for fp, code in sources.items():
-            try:
-                ast.parse(code)
-            except SyntaxError as e:
-                rows.append((fp, e.lineno or 1, f"SyntaxError: {e.msg}"))
+        if getattr(self, "_problems_scope", "file") == "file":
+            ed = self.current_editor()
+            if ed and hasattr(ed, "toPlainText"):
+                fp = self.file_paths.get(ed, "current_file.py") if hasattr(self, "file_paths") else "current_file.py"
+                try:
+                    ast.parse(ed.toPlainText())
+                except SyntaxError as e:
+                    rows.append((fp, e.lineno or 1, f"SyntaxError: {e.msg}"))
+        else:
+            sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+            for fp, src_code in sources.items():
+                try:
+                    ast.parse(src_code)
+                except SyntaxError as e:
+                    rows.append((fp, e.lineno or 1, f"SyntaxError: {e.msg}"))
+
+        if hasattr(self, "problems_content_stack"):
+            self.problems_content_stack.setCurrentIndex(1 if rows else 0)
+
         self.problems_table.setRowCount(len(rows))
         for i, (fp, ln, msg) in enumerate(rows):
             it0 = QTableWidgetItem(os.path.basename(fp))
@@ -24720,7 +25506,7 @@ class MainWindow(QMainWindow):
         any_vis = self.file_dock.isVisible() or self.bottom_panel_container.isVisible() or self.hierarchy_dock.isVisible()
         self.file_dock.setVisible(not any_vis)
         if any_vis:
-            self.bottom_panel_container.hide()
+            self.close_bottom_tool_panel()
             self.hierarchy_dock.hide()
 
 
@@ -24747,4 +25533,3 @@ if __name__ == "__main__":
     welcome_win.project_selected.connect(start_ide_with_project)
 
     sys.exit(app.exec())
-
