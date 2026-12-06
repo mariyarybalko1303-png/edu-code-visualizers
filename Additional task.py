@@ -25510,6 +25510,1716 @@ class MainWindow(QMainWindow):
             self.hierarchy_dock.hide()
 
 
+
+# ==============================================================================
+# BOOKMARKS EXTENSION (PyCharm Documentation: Bookmarks) — ADDITIVE MODULE
+# Додає повний функціонал закладок (Anonymous, Mnemonic 0-9/A-Z, Lists,
+# Bookmarks Tool Window, Gutter Icons & Tooltips, Editor Tabs, Project Tree,
+# VCS Branch Context Preservation, Advanced Settings & Keymap) без зміни
+# існуючого коду проєкту.
+# ==============================================================================
+import uuid as _bm_uuid
+from PyQt6.QtCore import QEvent as _bm_QEvent
+from PyQt6.QtWidgets import QGridLayout as _bm_QGridLayout, QKeySequenceEdit as _bm_QKeySequenceEdit
+
+BOOKMARKS_STORAGE_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_bookmarks.json")
+
+
+class BookmarkItem:
+    """Модель однієї закладки (рядок коду, файл або папка; анонімна або мнемонічна)."""
+
+    def __init__(self, bm_id=None, kind="line", path="", line_no=1,
+                 mnemonic=None, description="", list_id=None):
+        self.id = bm_id or str(_bm_uuid.uuid4())
+        self.kind = kind  # "line" | "file" | "folder"
+        self.path = os.path.abspath(path) if path else ""
+        self.line_no = int(line_no) if kind == "line" else 0
+        self.mnemonic = str(mnemonic).upper() if mnemonic else None  # '0'-'9', 'A'-'Z' or None
+        self.description = description or ""
+        self.list_id = list_id
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "path": self.path,
+            "line_no": self.line_no,
+            "mnemonic": self.mnemonic,
+            "description": self.description,
+            "list_id": self.list_id,
+        }
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(
+            bm_id=d.get("id"),
+            kind=d.get("kind", "line"),
+            path=d.get("path", ""),
+            line_no=d.get("line_no", 1),
+            mnemonic=d.get("mnemonic"),
+            description=d.get("description", ""),
+            list_id=d.get("list_id"),
+        )
+
+
+class BookmarkList:
+    """Іменований список закладок (за замовчуванням називається як проєкт)."""
+
+    def __init__(self, list_id=None, name="Default", is_default=False, item_ids=None):
+        self.id = list_id or str(_bm_uuid.uuid4())
+        self.name = name
+        self.is_default = bool(is_default)
+        self.item_ids = list(item_ids or [])
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "is_default": self.is_default,
+            "item_ids": list(self.item_ids),
+        }
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(
+            list_id=d.get("id"),
+            name=d.get("name", "Default"),
+            is_default=d.get("is_default", False),
+            item_ids=d.get("item_ids", []),
+        )
+
+
+class BookmarksManager:
+    """Менеджер закладок, списків, налаштувань та контексту VCS-гілок."""
+
+    def __init__(self, main_window):
+        self.main_window = main_window
+        self.lists = {}       # list_id -> BookmarkList
+        self.list_order = []  # [list_id, ...]
+        self.items = {}       # bm_id -> BookmarkItem
+        self.branch_contexts = {}  # f"{project_key}::{branch}" -> serialized state
+        self.current_project_key = ""
+        self.current_branch = ""
+
+        # Налаштування (Bookmarks Tool Window + Advanced Settings)
+        self.ask_before_rewriting_mnemonic = True
+        self.group_line_bookmarks_by_file = False
+        self.show_only_line_bookmarks_in_popup = True
+        self.restore_context_on_branch_switch = True
+
+        # Користувацькі гарячі клавіші (Keymap -> Other | Bookmarks)
+        self.custom_shortcuts = {
+            "next_line_bookmark": "",
+            "prev_line_bookmark": "",
+            "next_line_bookmark_in_editor": "",
+            "prev_line_bookmark_in_editor": "",
+            # Літерні мнемоніки A-Z (за замовчуванням не призначені, як у PyCharm)
+            "letter_mnemonics": {},
+        }
+
+        self._ensure_default_list()
+        self.load()
+
+    def _project_name(self):
+        p = getattr(self.main_window, "project_path", None)
+        if p and os.path.isdir(p):
+            return os.path.basename(os.path.abspath(p)) or "Project"
+        return "Project"
+
+    def _ensure_default_list(self):
+        if not self.list_order or not self.lists:
+            proj_name = self._project_name()
+            bl = BookmarkList(name=proj_name, is_default=True)
+            self.lists[bl.id] = bl
+            self.list_order = [bl.id]
+            return bl
+        has_def = any(l.is_default for l in self.lists.values())
+        if not has_def and self.list_order:
+            first_id = self.list_order[0]
+            self.lists[first_id].is_default = True
+        return self.get_default_list()
+
+    def get_default_list(self):
+        for lid in self.list_order:
+            bl = self.lists.get(lid)
+            if bl and bl.is_default:
+                return bl
+        return self._ensure_default_list()
+
+    def set_default_list(self, list_id):
+        if list_id not in self.lists:
+            return
+        for lid, bl in self.lists.items():
+            bl.is_default = (lid == list_id)
+        if list_id in self.list_order:
+            self.list_order.remove(list_id)
+        self.list_order.insert(0, list_id)
+        self.save()
+        self._notify_ui()
+
+    def create_list(self, name, set_as_default=False):
+        name = (name or "").strip()
+        if not name:
+            return None
+        bl = BookmarkList(name=name, is_default=False)
+        self.lists[bl.id] = bl
+        self.list_order.append(bl.id)
+        if set_as_default:
+            self.set_default_list(bl.id)
+        else:
+            self.save()
+            self._notify_ui()
+        return bl
+
+    def rename_list(self, list_id, new_name):
+        bl = self.lists.get(list_id)
+        if bl and (new_name or "").strip():
+            bl.name = new_name.strip()
+            self.save()
+            self._notify_ui()
+
+    def delete_list(self, list_id):
+        bl = self.lists.get(list_id)
+        if not bl:
+            return
+        for bm_id in list(bl.item_ids):
+            self.items.pop(bm_id, None)
+        del self.lists[list_id]
+        if list_id in self.list_order:
+            self.list_order.remove(list_id)
+        self._ensure_default_list()
+        self.save()
+        self._notify_ui()
+
+    def find_by_line(self, path, line_no):
+        norm = os.path.abspath(path) if path else ""
+        for bm in self.items.values():
+            if bm.kind == "line" and os.path.abspath(bm.path) == norm and bm.line_no == int(line_no):
+                return bm
+        return None
+
+    def find_by_path_item(self, path):
+        norm = os.path.abspath(path) if path else ""
+        for bm in self.items.values():
+            if bm.kind in ("file", "folder") and os.path.abspath(bm.path) == norm:
+                return bm
+        return None
+
+    def find_by_mnemonic(self, mnemonic):
+        if not mnemonic:
+            return None
+        m = str(mnemonic).upper()
+        for bm in self.items.values():
+            if bm.mnemonic == m:
+                return bm
+        return None
+
+    def get_used_mnemonics(self):
+        return {bm.mnemonic: bm for bm in self.items.values() if bm.mnemonic}
+
+    def add_bookmark(self, kind="line", path="", line_no=1, mnemonic=None,
+                     description="", list_id=None, overwrite_mnemonic=True):
+        if not path:
+            return None
+        norm = os.path.abspath(path)
+        target_list = self.lists.get(list_id) if list_id else self.get_default_list()
+        if not target_list:
+            target_list = self._ensure_default_list()
+
+        if mnemonic:
+            m_up = str(mnemonic).upper()
+            existing_m = self.find_by_mnemonic(m_up)
+            if existing_m and overwrite_mnemonic:
+                existing_m.mnemonic = None
+        else:
+            m_up = None
+
+        if not description:
+            if kind == "line":
+                description = self._extract_line_preview(norm, line_no)
+            else:
+                description = os.path.basename(norm) or norm
+
+        bm = BookmarkItem(
+            kind=kind,
+            path=norm,
+            line_no=line_no,
+            mnemonic=m_up,
+            description=description,
+            list_id=target_list.id,
+        )
+        self.items[bm.id] = bm
+        if bm.id not in target_list.item_ids:
+            target_list.item_ids.append(bm.id)
+        self.save()
+        self._notify_ui()
+        return bm
+
+    def _extract_line_preview(self, path, line_no):
+        mw = self.main_window
+        for ed, fp in getattr(mw, "file_paths", {}).items():
+            if fp and os.path.abspath(fp) == os.path.abspath(path):
+                blk = ed.document().findBlockByNumber(int(line_no) - 1)
+                if blk.isValid():
+                    txt = blk.text().strip()
+                    return txt[:80] if txt else f"Line {line_no}"
+        try:
+            if os.path.isfile(path):
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = f.read().splitlines()
+                if 1 <= int(line_no) <= len(lines):
+                    txt = lines[int(line_no) - 1].strip()
+                    return txt[:80] if txt else f"Line {line_no}"
+        except Exception:
+            pass
+        return f"Line {line_no}"
+
+    def remove_bookmark(self, bm_id):
+        bm = self.items.pop(bm_id, None)
+        if not bm:
+            return
+        bl = self.lists.get(bm.list_id)
+        if bl and bm_id in bl.item_ids:
+            bl.item_ids.remove(bm_id)
+        self.save()
+        self._notify_ui()
+
+    def rename_bookmark(self, bm_id, new_desc):
+        bm = self.items.get(bm_id)
+        if bm:
+            bm.description = (new_desc or "").strip()
+            self.save()
+            self._notify_ui()
+
+    def set_mnemonic(self, bm_id, mnemonic):
+        bm = self.items.get(bm_id)
+        if not bm:
+            return
+        if mnemonic:
+            m_up = str(mnemonic).upper()
+            old = self.find_by_mnemonic(m_up)
+            if old and old.id != bm_id:
+                old.mnemonic = None
+            bm.mnemonic = m_up
+        else:
+            bm.mnemonic = None
+        self.save()
+        self._notify_ui()
+
+    def move_bookmark_to_list(self, bm_id, target_list_id):
+        bm = self.items.get(bm_id)
+        target_list = self.lists.get(target_list_id)
+        if not bm or not target_list:
+            return
+        old_list = self.lists.get(bm.list_id)
+        if old_list and bm_id in old_list.item_ids:
+            old_list.item_ids.remove(bm_id)
+        bm.list_id = target_list.id
+        if bm_id not in target_list.item_ids:
+            target_list.item_ids.append(bm_id)
+        self.save()
+        self._notify_ui()
+
+    def move_bookmark_order(self, bm_id, direction):
+        bm = self.items.get(bm_id)
+        if not bm:
+            return
+        bl = self.lists.get(bm.list_id)
+        if not bl or bm_id not in bl.item_ids:
+            return
+        idx = bl.item_ids.index(bm_id)
+        new_idx = idx + direction
+        if 0 <= new_idx < len(bl.item_ids):
+            bl.item_ids[idx], bl.item_ids[new_idx] = bl.item_ids[new_idx], bl.item_ids[idx]
+            self.save()
+            self._notify_ui()
+
+    def ordered_items(self, only_lines=False):
+        res = []
+        for lid in self.list_order:
+            bl = self.lists.get(lid)
+            if not bl:
+                continue
+            for bm_id in bl.item_ids:
+                bm = self.items.get(bm_id)
+                if not bm:
+                    continue
+                if only_lines and bm.kind != "line":
+                    continue
+                res.append(bm)
+        return res
+
+    def sync_legacy_dict(self):
+        legacy = {}
+        for bm in self.items.values():
+            if bm.kind == "line":
+                legacy.setdefault(bm.path, set()).add(bm.line_no)
+        self.main_window.project_bookmarks = legacy
+
+    def _notify_ui(self):
+        self.sync_legacy_dict()
+        mw = self.main_window
+        for ed in getattr(mw, "file_paths", {}).keys():
+            if hasattr(ed, "line_number_area"):
+                ed.line_number_area.update()
+        tw = getattr(mw, "bookmarks_tool_window", None)
+        if tw:
+            tw.refresh()
+
+    # --- VCS Branch Context Preservation ---
+    def _export_active_state(self):
+        return {
+            "list_order": list(self.list_order),
+            "lists": {lid: bl.to_dict() for lid, bl in self.lists.items()},
+            "items": {bid: bm.to_dict() for bid, bm in self.items.items()},
+        }
+
+    def _import_active_state(self, state):
+        self.lists = {}
+        self.list_order = []
+        self.items = {}
+        if state:
+            for lid, ld in state.get("lists", {}).items():
+                self.lists[lid] = BookmarkList.from_dict(ld)
+            for lid in state.get("list_order", []):
+                if lid in self.lists:
+                    self.list_order.append(lid)
+            for bid, bd in state.get("items", {}).items():
+                self.items[bid] = BookmarkItem.from_dict(bd)
+        self._ensure_default_list()
+        self._notify_ui()
+
+    def on_branch_changed(self, project_path, new_branch):
+        proj_key = os.path.abspath(project_path) if project_path else ""
+        new_branch = (new_branch or "").strip()
+        if not proj_key or not new_branch:
+            return
+        if not self.current_branch:
+            self.current_project_key = proj_key
+            self.current_branch = new_branch
+            return
+        if proj_key == self.current_project_key and new_branch == self.current_branch:
+            return
+
+        if self.restore_context_on_branch_switch:
+            old_key = f"{self.current_project_key}::{self.current_branch}"
+            self.branch_contexts[old_key] = self._export_active_state()
+            new_key = f"{proj_key}::{new_branch}"
+            if new_key in self.branch_contexts:
+                self._import_active_state(self.branch_contexts[new_key])
+            else:
+                self._import_active_state(None)
+        self.current_project_key = proj_key
+        self.current_branch = new_branch
+        self.save()
+
+    def save(self):
+        data = {
+            "active": self._export_active_state(),
+            "branch_contexts": self.branch_contexts,
+            "current_project_key": self.current_project_key,
+            "current_branch": self.current_branch,
+            "settings": {
+                "ask_before_rewriting_mnemonic": self.ask_before_rewriting_mnemonic,
+                "group_line_bookmarks_by_file": self.group_line_bookmarks_by_file,
+                "show_only_line_bookmarks_in_popup": self.show_only_line_bookmarks_in_popup,
+                "restore_context_on_branch_switch": self.restore_context_on_branch_switch,
+            },
+            "custom_shortcuts": self.custom_shortcuts,
+        }
+        try:
+            with open(BOOKMARKS_STORAGE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def load(self):
+        if not os.path.exists(BOOKMARKS_STORAGE_FILE):
+            return
+        try:
+            with open(BOOKMARKS_STORAGE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            st = data.get("settings", {})
+            self.ask_before_rewriting_mnemonic = bool(st.get("ask_before_rewriting_mnemonic", True))
+            self.group_line_bookmarks_by_file = bool(st.get("group_line_bookmarks_by_file", False))
+            self.show_only_line_bookmarks_in_popup = bool(st.get("show_only_line_bookmarks_in_popup", True))
+            self.restore_context_on_branch_switch = bool(st.get("restore_context_on_branch_switch", True))
+            if isinstance(data.get("branch_contexts"), dict):
+                self.branch_contexts = data["branch_contexts"]
+            self.current_project_key = data.get("current_project_key", "")
+            self.current_branch = data.get("current_branch", "")
+            if isinstance(data.get("custom_shortcuts"), dict):
+                self.custom_shortcuts.update(data["custom_shortcuts"])
+            if isinstance(data.get("active"), dict):
+                self._import_active_state(data["active"])
+        except Exception:
+            pass
+
+
+class MnemonicPickerDialog(QDialog):
+    """Попап вибору мнемонічного ідентифікатора (0-9, A-Z) та опису (Ctrl+F11)."""
+
+    def __init__(self, manager: BookmarksManager, current_mnemonic=None,
+                 initial_description="", parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.selected_mnemonic = current_mnemonic.upper() if current_mnemonic else None
+        self.setWindowTitle("Bookmark Mnemonic")
+        self.setModal(True)
+        self.resize(440, 320)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #4e5157; font-family: 'Segoe UI'; }
+            QLineEdit { background-color: #1e1f22; color: #ffffff; border: 1px solid #3574f0; border-radius: 4px; padding: 6px; }
+            QPushButton { background-color: #393b40; color: #dfe1e5; border: 1px solid #4e5157; border-radius: 4px; padding: 4px; font-weight: bold; }
+            QPushButton:hover { background-color: #4e5157; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+        hdr = QLabel("<b>Оберіть мнемоніку (0-9 або A-Z)</b> — натисніть клавішу або клікніть:")
+        hdr.setStyleSheet("color: #ffffff; font-size: 9.5pt;")
+        layout.addWidget(hdr)
+
+        used = self.manager.get_used_mnemonics()
+        grid = _bm_QGridLayout()
+        grid.setSpacing(4)
+        self.char_buttons = {}
+
+        chars = list("0123456789") + list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        for idx, ch in enumerate(chars):
+            r, c = divmod(idx, 9)
+            btn = QPushButton(ch)
+            btn.setFixedSize(40, 30)
+            is_used = ch in used and ch != self.selected_mnemonic
+            is_sel = (ch == self.selected_mnemonic)
+            if is_sel:
+                btn.setStyleSheet("background-color: #3574f0; color: #ffffff; border: 1px solid #56a8f5; border-radius: 4px; font-weight: bold;")
+            elif is_used:
+                bm = used[ch]
+                btn.setToolTip(f"Зайнято: {os.path.basename(bm.path)} ({bm.description})")
+                btn.setStyleSheet("background-color: #3a2f22; color: #ECC94B; border: 1px solid #8a6d3b; border-radius: 4px; font-weight: bold;")
+            btn.clicked.connect(lambda _c=False, k=ch: self._on_char_clicked(k))
+            self.char_buttons[ch] = btn
+            grid.addWidget(btn, r, c)
+
+        layout.addLayout(grid)
+
+        self.desc_edit = QLineEdit(initial_description or "")
+        self.desc_edit.setPlaceholderText("Опис закладки (необов'язково)...")
+        self.desc_edit.returnPressed.connect(self._confirm)
+        layout.addWidget(self.desc_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_ok = QPushButton("OK (Enter)")
+        btn_ok.setStyleSheet("background-color: #3574f0; color: #ffffff; padding: 5px 16px;")
+        btn_ok.clicked.connect(self._confirm)
+        btn_cancel = QPushButton("Cancel")
+        btn_cancel.setStyleSheet("padding: 5px 14px;")
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_ok)
+        btn_row.addWidget(btn_cancel)
+        layout.addLayout(btn_row)
+
+    def _on_char_clicked(self, ch):
+        if self.selected_mnemonic == ch:
+            self._confirm()
+            return
+        self.selected_mnemonic = ch
+        self._refresh_button_styles()
+
+    def _refresh_button_styles(self):
+        used = self.manager.get_used_mnemonics()
+        for ch, btn in self.char_buttons.items():
+            if ch == self.selected_mnemonic:
+                btn.setStyleSheet("background-color: #3574f0; color: #ffffff; border: 1px solid #56a8f5; border-radius: 4px; font-weight: bold;")
+            elif ch in used:
+                btn.setStyleSheet("background-color: #3a2f22; color: #ECC94B; border: 1px solid #8a6d3b; border-radius: 4px; font-weight: bold;")
+            else:
+                btn.setStyleSheet("")
+
+    def keyPressEvent(self, event):
+        if not self.desc_edit.hasFocus():
+            txt = (event.text() or "").upper()
+            if txt in self.char_buttons:
+                self._on_char_clicked(txt)
+                return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._confirm()
+            return
+        super().keyPressEvent(event)
+
+    def _confirm(self):
+        if not self.selected_mnemonic:
+            QMessageBox.information(self, "Mnemonic Bookmark", "Оберіть цифру (0-9) або літеру (A-Z).")
+            return
+        used = self.manager.get_used_mnemonics()
+        if self.selected_mnemonic in used and self.manager.ask_before_rewriting_mnemonic:
+            existing = used[self.selected_mnemonic]
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Overwrite Mnemonic?")
+            msg.setText(
+                f"Мнемоніка '{self.selected_mnemonic}' вже використовується для:\n"
+                f"{os.path.basename(existing.path)} — {existing.description}\n\n"
+                f"Перезаписати її?"
+            )
+            cb = QCheckBox("Don't ask again")
+            msg.setCheckBox(cb)
+            msg.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if msg.exec() != QMessageBox.StandardButton.Yes:
+                return
+            if cb.isChecked():
+                self.manager.ask_before_rewriting_mnemonic = False
+                self.manager.save()
+        self.accept()
+
+
+class BookmarksPopupDialog(QDialog):
+    """Розширений попап закладок (Shift+F11): швидкий перехід по цифрі/літері, редагування, фільтрація."""
+
+    def __init__(self, manager: BookmarksManager, main_window, parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.main_window = main_window
+        self.setWindowTitle("Bookmarks")
+        self.resize(620, 400)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QListWidget { background-color: #232529; border: 1px solid #393b40; border-radius: 6px; padding: 4px; }
+            QListWidget::item { padding: 6px 10px; border-bottom: 1px solid #282a2e; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 10px; }
+            QPushButton:hover { background-color: #393b40; }
+        """)
+
+        layout = QVBoxLayout(self)
+        top_row = QHBoxLayout()
+        hdr = QLabel("<b>🔖 Bookmarks (Shift+F11)</b> — натисніть 0-9 / A-Z для миттєвого переходу")
+        hdr.setStyleSheet("color: #ffffff; font-size: 10pt;")
+        top_row.addWidget(hdr)
+        top_row.addStretch()
+        btn_tw = QPushButton("Open Tool Window")
+        btn_tw.clicked.connect(lambda: (self.accept(), self.main_window.open_bookmarks_tool_window()))
+        top_row.addWidget(btn_tw)
+        layout.addLayout(top_row)
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self._jump_item)
+        self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list_widget.customContextMenuRequested.connect(self._show_context_menu)
+        layout.addWidget(self.list_widget, 1)
+
+        btn_box = QHBoxLayout()
+        btn_jump = QPushButton("Jump")
+        btn_jump.setStyleSheet("background-color: #3574f0; color: #ffffff; font-weight: bold;")
+        btn_jump.clicked.connect(self._jump_selected)
+        btn_box.addWidget(btn_jump)
+
+        btn_ren = QPushButton("Rename...")
+        btn_ren.clicked.connect(self._rename_selected)
+        btn_box.addWidget(btn_ren)
+
+        btn_mn = QPushButton("Mnemonic...")
+        btn_mn.clicked.connect(self._mnemonic_selected)
+        btn_box.addWidget(btn_mn)
+
+        btn_del = QPushButton("Delete")
+        btn_del.setStyleSheet("color: #e06c75;")
+        btn_del.clicked.connect(self._delete_selected)
+        btn_box.addWidget(btn_del)
+        btn_box.addStretch()
+
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.accept)
+        btn_box.addWidget(btn_close)
+        layout.addLayout(btn_box)
+
+        self.populate_list()
+
+    def populate_list(self):
+        self.list_widget.clear()
+        only_lines = self.manager.show_only_line_bookmarks_in_popup
+        items = self.manager.ordered_items(only_lines=only_lines)
+        if not items:
+            it = QListWidgetItem("Немає закладок. Натисніть F11 (анонімна) або Ctrl+F11 (мнемонічна).")
+            it.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list_widget.addItem(it)
+            return
+
+        for bm in items:
+            badge = f"[{bm.mnemonic}]" if bm.mnemonic else "🔖"
+            fname = os.path.basename(bm.path) or bm.path
+            loc = f"{fname}:{bm.line_no}" if bm.kind == "line" else f"{fname} ({bm.kind})"
+            bl = self.manager.lists.get(bm.list_id)
+            lname = bl.name if bl else ""
+            text = f"{badge}  {loc}   —   {bm.description}   [{lname}]"
+            it = QListWidgetItem(text)
+            it.setData(Qt.ItemDataRole.UserRole, bm.id)
+            self.list_widget.addItem(it)
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
+
+    def keyPressEvent(self, event):
+        txt = (event.text() or "").upper()
+        if len(txt) == 1 and (txt.isdigit() or ("A" <= txt <= "Z")):
+            bm = self.manager.find_by_mnemonic(txt)
+            if bm:
+                self.accept()
+                self.main_window.navigate_to_bookmark(bm)
+                return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._jump_selected()
+            return
+        super().keyPressEvent(event)
+
+    def _selected_bm(self):
+        curr = self.list_widget.currentItem()
+        if not curr:
+            return None
+        bid = curr.data(Qt.ItemDataRole.UserRole)
+        return self.manager.items.get(bid) if bid else None
+
+    def _jump_item(self, item):
+        bid = item.data(Qt.ItemDataRole.UserRole)
+        bm = self.manager.items.get(bid) if bid else None
+        if bm:
+            self.accept()
+            self.main_window.navigate_to_bookmark(bm)
+
+    def _jump_selected(self):
+        bm = self._selected_bm()
+        if bm:
+            self.accept()
+            self.main_window.navigate_to_bookmark(bm)
+
+    def _rename_selected(self):
+        bm = self._selected_bm()
+        if bm:
+            self.main_window.rename_bookmark_dialog(bm.id)
+            self.populate_list()
+
+    def _mnemonic_selected(self):
+        bm = self._selected_bm()
+        if bm:
+            self.main_window.assign_or_change_mnemonic_dialog(bm.id)
+            self.populate_list()
+
+    def _delete_selected(self):
+        bm = self._selected_bm()
+        if bm:
+            self.manager.remove_bookmark(bm.id)
+            self.populate_list()
+
+    def _show_context_menu(self, pos):
+        bm = self._selected_bm()
+        if not bm:
+            return
+        m = QMenu(self)
+        m.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        m.addAction("Jump to Bookmark", self._jump_selected)
+        m.addAction("Rename Bookmark...", self._rename_selected)
+        if bm.mnemonic:
+            m.addAction("Change Mnemonic...", self._mnemonic_selected)
+            m.addAction("Remove Mnemonic", lambda: (self.manager.set_mnemonic(bm.id, None), self.populate_list()))
+        else:
+            m.addAction("Assign Mnemonic...", self._mnemonic_selected)
+        m.addSeparator()
+        m.addAction("Delete Bookmark", self._delete_selected)
+        m.exec(self.list_widget.viewport().mapToGlobal(pos))
+
+
+class BookmarksToolWindow(QWidget):
+    """Панель інструментів Bookmarks (View | Tool Windows | Bookmarks) зі списками та Breakpoints."""
+
+    def __init__(self, manager: BookmarksManager, main_window, parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.main_window = main_window
+        self.setStyleSheet("""
+            QWidget { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9pt; }
+            QTreeWidget { background-color: #1e1f22; border: none; outline: none; }
+            QTreeWidget::item { padding: 4px 6px; }
+            QTreeWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QToolButton { background-color: transparent; color: #bcbec4; border: none; border-radius: 4px; padding: 3px 6px; }
+            QToolButton:hover { background-color: #2b2d30; color: #ffffff; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # Тулбар
+        tb = QFrame()
+        tb.setStyleSheet("background-color: #26282e; border-bottom: 1px solid #393b40;")
+        tb_l = QHBoxLayout(tb)
+        tb_l.setContentsMargins(6, 3, 6, 3)
+        tb_l.setSpacing(4)
+
+        lbl = QLabel("<b>Bookmarks</b>")
+        tb_l.addWidget(lbl)
+        tb_l.addStretch()
+
+        btn_new_list = QToolButton()
+        btn_new_list.setText("+ List")
+        btn_new_list.setToolTip("Create Bookmark List")
+        btn_new_list.clicked.connect(self._create_list_dialog)
+        tb_l.addWidget(btn_new_list)
+
+        btn_expand = QToolButton()
+        btn_expand.setText("⊞")
+        btn_expand.setToolTip("Expand All")
+        btn_expand.clicked.connect(lambda: self.tree.expandAll())
+        tb_l.addWidget(btn_expand)
+
+        btn_collapse = QToolButton()
+        btn_collapse.setText("⊟")
+        btn_collapse.setToolTip("Collapse All")
+        btn_collapse.clicked.connect(lambda: self.tree.collapseAll())
+        tb_l.addWidget(btn_collapse)
+
+        btn_opts = QToolButton()
+        btn_opts.setText("⚙")
+        btn_opts.setToolTip("Bookmarks Options")
+        btn_opts.clicked.connect(lambda: self._show_options_menu(btn_opts))
+        tb_l.addWidget(btn_opts)
+
+        layout.addWidget(tb)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_context_menu)
+        layout.addWidget(self.tree, 1)
+
+        # F4 навігація з дерева закладок у редактор
+        act_f4 = QAction(self.tree)
+        act_f4.setShortcut(QKeySequence("F4"))
+        act_f4.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        act_f4.triggered.connect(lambda: self._on_item_double_clicked(self.tree.currentItem(), 0))
+        self.tree.addAction(act_f4)
+
+        self.refresh()
+
+    def refresh(self):
+        self.tree.clear()
+        for lid in self.manager.list_order:
+            bl = self.manager.lists.get(lid)
+            if not bl:
+                continue
+            tag = " [Default]" if bl.is_default else ""
+            list_item = QTreeWidgetItem([f"📁 {bl.name}{tag} ({len(bl.item_ids)})"])
+            list_item.setData(0, Qt.ItemDataRole.UserRole, ("list", bl.id))
+            self.tree.addTopLevelItem(list_item)
+
+            if self.manager.group_line_bookmarks_by_file:
+                file_groups = {}
+                other_bms = []
+                for bid in bl.item_ids:
+                    bm = self.manager.items.get(bid)
+                    if not bm:
+                        continue
+                    if bm.kind == "line":
+                        file_groups.setdefault(bm.path, []).append(bm)
+                    else:
+                        other_bms.append(bm)
+                for fp, bms in file_groups.items():
+                    fg = QTreeWidgetItem([f"📄 {os.path.basename(fp)} ({len(bms)})"])
+                    fg.setData(0, Qt.ItemDataRole.UserRole, ("file_group", fp))
+                    list_item.addChild(fg)
+                    for bm in bms:
+                        fg.addChild(self._make_bm_node(bm))
+                for bm in other_bms:
+                    list_item.addChild(self._make_bm_node(bm))
+            else:
+                for bid in bl.item_ids:
+                    bm = self.manager.items.get(bid)
+                    if bm:
+                        list_item.addChild(self._make_bm_node(bm))
+            list_item.setExpanded(True)
+
+        # Автоматичний список Breakpoints (як у PyCharm Bookmarks Tool Window)
+        bp_root = QTreeWidgetItem(["🔴 Breakpoints"])
+        bp_root.setData(0, Qt.ItemDataRole.UserRole, ("breakpoints_list", None))
+        bp_count = 0
+        for ed, fp in getattr(self.main_window, "file_paths", {}).items():
+            bps = sorted(getattr(ed, "breakpoint_lines", set()))
+            for b0 in bps:
+                bp_count += 1
+                line_no = b0 + 1
+                it = QTreeWidgetItem([f"🔴 {os.path.basename(fp or 'Untitled')}:{line_no}"])
+                it.setData(0, Qt.ItemDataRole.UserRole, ("breakpoint", (fp, line_no)))
+                bp_root.addChild(it)
+        bp_root.setText(0, f"🔴 Breakpoints ({bp_count})")
+        self.tree.addTopLevelItem(bp_root)
+
+    def _make_bm_node(self, bm: BookmarkItem):
+        badge = f"[{bm.mnemonic}]" if bm.mnemonic else "🔖"
+        fname = os.path.basename(bm.path) or bm.path
+        if bm.kind == "line":
+            label = f"{badge} {fname}:{bm.line_no} — {bm.description}"
+        else:
+            label = f"{badge} {fname} ({bm.kind}) — {bm.description}"
+        node = QTreeWidgetItem([label])
+        node.setToolTip(0, f"{bm.path}\n{bm.description}")
+        node.setData(0, Qt.ItemDataRole.UserRole, ("bookmark", bm.id))
+        return node
+
+    def _on_item_double_clicked(self, item, _col):
+        if not item:
+            return
+        data = item.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        kind, val = data
+        if kind == "bookmark":
+            bm = self.manager.items.get(val)
+            if bm:
+                self.main_window.navigate_to_bookmark(bm)
+        elif kind == "breakpoint":
+            fp, line_no = val
+            if fp:
+                self.main_window.navigate_to_file_line(fp, line_no)
+
+    def _create_list_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Create Bookmark List")
+        dlg.setStyleSheet("QDialog { background-color: #2b2d30; color: #dfe1e5; } QLineEdit { background-color: #1e1f22; color: #fff; border: 1px solid #3574f0; padding: 4px; }")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel("List name:"))
+        name_ed = QLineEdit()
+        lay.addWidget(name_ed)
+        cb_def = QCheckBox("Use as default list")
+        lay.addWidget(cb_def)
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("Create")
+        b_ok.clicked.connect(dlg.accept)
+        b_ca = QPushButton("Cancel")
+        b_ca.clicked.connect(dlg.reject)
+        btns.addWidget(b_ok)
+        btns.addWidget(b_ca)
+        lay.addLayout(btns)
+        if dlg.exec() == QDialog.DialogCode.Accepted and name_ed.text().strip():
+            self.manager.create_list(name_ed.text().strip(), set_as_default=cb_def.isChecked())
+
+    def _show_options_menu(self, anchor_btn):
+        m = QMenu(self)
+        m.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        a_grp = m.addAction("Group Line Bookmarks by File")
+        a_grp.setCheckable(True)
+        a_grp.setChecked(self.manager.group_line_bookmarks_by_file)
+        a_grp.triggered.connect(lambda chk: (
+            setattr(self.manager, "group_line_bookmarks_by_file", chk),
+            self.manager.save(),
+            self.refresh()
+        ))
+
+        a_ask = m.addAction("Ask Before Rewriting Mnemonic")
+        a_ask.setCheckable(True)
+        a_ask.setChecked(self.manager.ask_before_rewriting_mnemonic)
+        a_ask.triggered.connect(lambda chk: (
+            setattr(self.manager, "ask_before_rewriting_mnemonic", chk),
+            self.manager.save()
+        ))
+
+        a_line = m.addAction("Show Only Line Bookmarks in Popup")
+        a_line.setCheckable(True)
+        a_line.setChecked(self.manager.show_only_line_bookmarks_in_popup)
+        a_line.triggered.connect(lambda chk: (
+            setattr(self.manager, "show_only_line_bookmarks_in_popup", chk),
+            self.manager.save()
+        ))
+
+        a_vcs = m.addAction("Restore Bookmark Context on Branch Switching")
+        a_vcs.setCheckable(True)
+        a_vcs.setChecked(self.manager.restore_context_on_branch_switch)
+        a_vcs.triggered.connect(lambda chk: (
+            setattr(self.manager, "restore_context_on_branch_switch", chk),
+            self.manager.save()
+        ))
+
+        m.addSeparator()
+        m.addAction("Bookmark Shortcuts (Keymap)...", self.main_window.open_bookmarks_settings_dialog)
+        m.exec(anchor_btn.mapToGlobal(QPoint(0, anchor_btn.height())))
+
+    def _on_context_menu(self, pos):
+        it = self.tree.itemAt(pos)
+        if not it:
+            return
+        data = it.data(0, Qt.ItemDataRole.UserRole)
+        if not data:
+            return
+        kind, val = data
+        m = QMenu(self)
+        m.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+
+        if kind == "list":
+            bl = self.manager.lists.get(val)
+            if not bl:
+                return
+            if not bl.is_default:
+                m.addAction("Mark List as Default", lambda: self.manager.set_default_list(bl.id))
+            m.addAction("Rename List...", lambda: self._rename_list_dialog(bl.id, bl.name))
+            m.addAction("Delete Bookmark List", lambda: self._delete_list_confirm(bl.id, bl.name))
+        elif kind == "bookmark":
+            bm = self.manager.items.get(val)
+            if not bm:
+                return
+            m.addAction("Jump to Bookmark\tF4", lambda: self.main_window.navigate_to_bookmark(bm))
+            m.addAction("Rename Bookmark...", lambda: self.main_window.rename_bookmark_dialog(bm.id))
+            if bm.mnemonic:
+                m.addAction("Change Mnemonic...\tCtrl+F11", lambda: self.main_window.assign_or_change_mnemonic_dialog(bm.id))
+                m.addAction("Remove Mnemonic", lambda: self.manager.set_mnemonic(bm.id, None))
+            else:
+                m.addAction("Assign Mnemonic...\tCtrl+F11", lambda: self.main_window.assign_or_change_mnemonic_dialog(bm.id))
+            m.addSeparator()
+            m.addAction("Move Up", lambda: self.manager.move_bookmark_order(bm.id, -1))
+            m.addAction("Move Down", lambda: self.manager.move_bookmark_order(bm.id, 1))
+            move_menu = m.addMenu("Move to Another List")
+            for lid in self.manager.list_order:
+                if lid != bm.list_id:
+                    lbl = self.manager.lists[lid].name
+                    move_menu.addAction(lbl, lambda _c=False, b=bm.id, t=lid: self.manager.move_bookmark_to_list(b, t))
+            m.addSeparator()
+            m.addAction("Delete Bookmark", lambda: self.manager.remove_bookmark(bm.id))
+        else:
+            return
+        m.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _rename_list_dialog(self, lid, old_name):
+        txt, ok = QInputDialog.getText(self, "Rename Bookmark List", "List name:", text=old_name)
+        if ok and txt.strip():
+            self.manager.rename_list(lid, txt.strip())
+
+    def _delete_list_confirm(self, lid, name):
+        if QMessageBox.question(self, "Delete Bookmark List", f"Видалити список '{name}' та всі закладки в ньому?") == QMessageBox.StandardButton.Yes:
+            self.manager.delete_list(lid)
+
+
+class BookmarksAdvancedSettingsDialog(QDialog):
+    """Діалог Advanced Settings & Keymap для Bookmarks (Ctrl+Alt+S -> Bookmarks)."""
+
+    def __init__(self, manager: BookmarksManager, main_window, parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.main_window = main_window
+        self.setWindowTitle("Bookmarks — Advanced Settings & Keymap")
+        self.resize(520, 440)
+        self.setStyleSheet("""
+            QDialog { background-color: #2b2d30; color: #dfe1e5; font-family: 'Segoe UI'; }
+            QGroupBox { border: 1px solid #393b40; border-radius: 6px; margin-top: 10px; padding-top: 10px; font-weight: bold; }
+            QPushButton { background-color: #393b40; color: #dfe1e5; border: 1px solid #4e5157; border-radius: 4px; padding: 5px 12px; }
+        """)
+        lay = QVBoxLayout(self)
+
+        grp_adv = QGroupBox("Advanced Settings")
+        adv_l = QVBoxLayout(grp_adv)
+        self.cb_only_lines = QCheckBox("Show only line bookmarks in popup (Shift+F11)")
+        self.cb_only_lines.setChecked(self.manager.show_only_line_bookmarks_in_popup)
+        self.cb_vcs = QCheckBox("Restore bookmark context on branch switching")
+        self.cb_vcs.setChecked(self.manager.restore_context_on_branch_switch)
+        self.cb_ask = QCheckBox("Ask before rewriting mnemonic")
+        self.cb_ask.setChecked(self.manager.ask_before_rewriting_mnemonic)
+        adv_l.addWidget(self.cb_only_lines)
+        adv_l.addWidget(self.cb_vcs)
+        adv_l.addWidget(self.cb_ask)
+        lay.addWidget(grp_adv)
+
+        grp_km = QGroupBox("Keymap | Other | Bookmarks")
+        km_form = QFormLayout(grp_km)
+        self.ks_next = _bm_QKeySequenceEdit(QKeySequence(self.manager.custom_shortcuts.get("next_line_bookmark", "")))
+        self.ks_prev = _bm_QKeySequenceEdit(QKeySequence(self.manager.custom_shortcuts.get("prev_line_bookmark", "")))
+        self.ks_next_ed = _bm_QKeySequenceEdit(QKeySequence(self.manager.custom_shortcuts.get("next_line_bookmark_in_editor", "")))
+        self.ks_prev_ed = _bm_QKeySequenceEdit(QKeySequence(self.manager.custom_shortcuts.get("prev_line_bookmark_in_editor", "")))
+        km_form.addRow("Next Line Bookmark:", self.ks_next)
+        km_form.addRow("Previous Line Bookmark:", self.ks_prev)
+        km_form.addRow("Next Line Bookmark in Editor:", self.ks_next_ed)
+        km_form.addRow("Previous Line Bookmark in Editor:", self.ks_prev_ed)
+
+        # Налаштування гарячої клавіші для літерної мнемоніки A-Z
+        letter_row = QHBoxLayout()
+        self.letter_combo = QComboBox()
+        self.letter_combo.addItems(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        self.letter_ks = _bm_QKeySequenceEdit()
+        self._load_letter_ks(self.letter_combo.currentText())
+        self.letter_combo.currentTextChanged.connect(self._load_letter_ks)
+        btn_set_letter = QPushButton("Assign")
+        btn_set_letter.clicked.connect(self._save_letter_ks)
+        letter_row.addWidget(self.letter_combo)
+        letter_row.addWidget(self.letter_ks, 1)
+        letter_row.addWidget(btn_set_letter)
+        km_form.addRow("Go to Letter Mnemonic:", letter_row)
+        lay.addWidget(grp_km)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("OK")
+        b_ok.setStyleSheet("background-color: #3574f0; color: #fff; font-weight: bold;")
+        b_ok.clicked.connect(self._apply_and_close)
+        b_ca = QPushButton("Cancel")
+        b_ca.clicked.connect(self.reject)
+        btns.addWidget(b_ok)
+        btns.addWidget(b_ca)
+        lay.addLayout(btns)
+
+    def _load_letter_ks(self, ch):
+        seq = self.manager.custom_shortcuts.get("letter_mnemonics", {}).get(ch, "")
+        self.letter_ks.setKeySequence(QKeySequence(seq))
+
+    def _save_letter_ks(self):
+        ch = self.letter_combo.currentText()
+        seq = self.letter_ks.keySequence().toString()
+        lm = self.manager.custom_shortcuts.setdefault("letter_mnemonics", {})
+        if seq:
+            lm[ch] = seq
+        else:
+            lm.pop(ch, None)
+
+    def _apply_and_close(self):
+        self._save_letter_ks()
+        self.manager.show_only_line_bookmarks_in_popup = self.cb_only_lines.isChecked()
+        self.manager.restore_context_on_branch_switch = self.cb_vcs.isChecked()
+        self.manager.ask_before_rewriting_mnemonic = self.cb_ask.isChecked()
+        self.manager.custom_shortcuts["next_line_bookmark"] = self.ks_next.keySequence().toString()
+        self.manager.custom_shortcuts["prev_line_bookmark"] = self.ks_prev.keySequence().toString()
+        self.manager.custom_shortcuts["next_line_bookmark_in_editor"] = self.ks_next_ed.keySequence().toString()
+        self.manager.custom_shortcuts["prev_line_bookmark_in_editor"] = self.ks_prev_ed.keySequence().toString()
+        self.manager.save()
+        self.main_window._refresh_custom_bookmark_shortcuts()
+        self.accept()
+
+
+def _install_bookmarks_extension():
+    """Підключає розширений функціонал Bookmarks до існуючих класів без зміни їх коду."""
+    if getattr(_install_bookmarks_extension, "_installed", False):
+        return
+    _install_bookmarks_extension._installed = True
+
+    # 1. Розширюємо LineNumberArea: Alt+Click для перейменування + Tooltip опису закладки
+    _orig_lna_mouse_press = LineNumberArea.mousePressEvent
+    _orig_lna_event = LineNumberArea.event
+
+    def _lna_mouse_press(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and (event.modifiers() & Qt.KeyboardModifier.AltModifier):
+            ed = self.code_editor
+            mw = getattr(ed, "main_window", None)
+            if mw and hasattr(mw, "bookmarks_manager"):
+                fp = mw.file_paths.get(ed)
+                if fp:
+                    cursor = ed.cursorForPosition(QPoint(int(ed.contentOffset().x() + 10), int(event.pos().y())))
+                    line_no = cursor.blockNumber() + 1
+                    bm = mw.bookmarks_manager.find_by_line(fp, line_no)
+                    if bm:
+                        mw.rename_bookmark_dialog(bm.id)
+                        return
+        _orig_lna_mouse_press(self, event)
+
+    def _lna_event(self, event):
+        if event.type() == _bm_QEvent.Type.ToolTip:
+            ed = self.code_editor
+            mw = getattr(ed, "main_window", None)
+            if mw and hasattr(mw, "bookmarks_manager"):
+                fp = mw.file_paths.get(ed)
+                if fp:
+                    pos = event.pos()
+                    cursor = ed.cursorForPosition(QPoint(int(ed.contentOffset().x() + 10), int(pos.y())))
+                    line_no = cursor.blockNumber() + 1
+                    bm = mw.bookmarks_manager.find_by_line(fp, line_no)
+                    if bm:
+                        prefix = f"[{bm.mnemonic}] " if bm.mnemonic else "🔖 "
+                        QToolTip.showText(event.globalPos(), f"{prefix}{bm.description}", self)
+                        return True
+        return _orig_lna_event(self, event)
+
+    LineNumberArea.mousePressEvent = _lna_mouse_press
+    LineNumberArea.event = _lna_event
+
+    # 2. Розширюємо CodeEditor: малювання іконок закладок у gutter + контекстне меню gutter
+    _orig_paint = CodeEditor.lineNumberAreaPaintEvent
+    _orig_rclick = CodeEditor.handle_line_number_right_click
+
+    def _bm_lineNumberAreaPaintEvent(self, event):
+        _orig_paint(self, event)
+        mw = getattr(self, "main_window", None)
+        if not mw or not hasattr(mw, "bookmarks_manager"):
+            return
+        fp = mw.file_paths.get(self)
+        if not fp:
+            return
+        norm_fp = os.path.abspath(fp)
+        line_bms = {
+            bm.line_no: bm
+            for bm in mw.bookmarks_manager.items.values()
+            if bm.kind == "line" and os.path.abspath(bm.path) == norm_fp
+        }
+        if not line_bms:
+            return
+
+        painter = QPainter(self.line_number_area)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = self.blockBoundingGeometry(block).translated(self.contentOffset()).y()
+        bottom = top + self.blockBoundingRect(block).height()
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                bm = line_bms.get(block_number + 1)
+                if bm:
+                    bh = int(self.blockBoundingRect(block).height())
+                    by = int(top + (bh - 12) / 2)
+                    if bm.mnemonic:
+                        # Мнемонічна закладка: літера або цифра у рамці
+                        painter.setBrush(QBrush(QColor("#263347")))
+                        painter.setPen(QPen(QColor("#56a8f5"), 1.2))
+                        painter.drawRoundedRect(3, by, 13, 12, 2, 2)
+                        painter.setPen(QColor("#ffffff"))
+                        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+                        painter.drawText(3, by, 13, 12, Qt.AlignmentFlag.AlignCenter, bm.mnemonic)
+                    else:
+                        # Анонімна закладка: синьо-золота іконка прапорця
+                        painter.setBrush(QBrush(QColor("#e5a93c")))
+                        painter.setPen(QPen(QColor("#b88224"), 1))
+                        poly = QPolygonF([
+                            QPointF(5, by + 1),
+                            QPointF(13, by + 1),
+                            QPointF(13, by + 12),
+                            QPointF(9, by + 9),
+                            QPointF(5, by + 12),
+                        ])
+                        painter.drawPolygon(poly)
+            block = block.next()
+            top = bottom
+            bottom = top + self.blockBoundingRect(block).height()
+            block_number += 1
+
+    def _bm_handle_line_number_right_click(self, pos_y, global_pos):
+        cursor = self.cursorForPosition(QPoint(int(self.contentOffset().x() + 10), int(pos_y)))
+        line_0 = cursor.blockNumber()
+        line_no = line_0 + 1
+        mw = getattr(self, "main_window", None)
+        if not mw or not hasattr(mw, "bookmarks_manager"):
+            _orig_rclick(self, pos_y, global_pos)
+            return
+
+        fp = mw.file_paths.get(self)
+        m = QMenu(self)
+        m.setStyleSheet("QMenu { background-color: #2b2d30; color: #dfdfdf; border: 1px solid #393b40; } QMenu::item:selected { background-color: #2e436e; }")
+        m.addAction("🔴 Toggle Breakpoint", lambda: self.handle_line_number_click(pos_y))
+        m.addAction("❓ Add Conditional Breakpoint...", lambda: self._set_conditional_bp(line_0))
+        m.addAction("◆ Add Logpoint...", lambda: self._set_logpoint(line_0))
+        if line_0 in self.breakpoint_lines or line_0 in self.logpoints:
+            m.addAction("✕ Clear Line Breakpoint/Logpoint", lambda: self._clear_bp_at(line_0))
+
+        if fp:
+            m.addSeparator()
+            bm = mw.bookmarks_manager.find_by_line(fp, line_no)
+            if not bm:
+                m.addAction("🔖 Add Bookmark\tF11", lambda: mw.add_line_bookmark(fp, line_no))
+                m.addAction("🔢 Add Mnemonic Bookmark...\tCtrl+F11", lambda: mw.add_mnemonic_line_bookmark(fp, line_no))
+            else:
+                m.addAction("✏️ Rename Bookmark...", lambda: mw.rename_bookmark_dialog(bm.id))
+                if bm.mnemonic:
+                    m.addAction("🔢 Change Mnemonic...\tCtrl+F11", lambda: mw.assign_or_change_mnemonic_dialog(bm.id))
+                    m.addAction("🔓 Remove Mnemonic", lambda: mw.bookmarks_manager.set_mnemonic(bm.id, None))
+                else:
+                    m.addAction("🔢 Assign Mnemonic...\tCtrl+F11", lambda: mw.assign_or_change_mnemonic_dialog(bm.id))
+                mv_menu = m.addMenu("Move to Another List")
+                for lid in mw.bookmarks_manager.list_order:
+                    if lid != bm.list_id:
+                        lbl = mw.bookmarks_manager.lists[lid].name
+                        mv_menu.addAction(lbl, lambda _c=False, b=bm.id, t=lid: mw.bookmarks_manager.move_bookmark_to_list(b, t))
+                m.addAction("🗑 Delete Bookmark", lambda: mw.bookmarks_manager.remove_bookmark(bm.id))
+        m.exec(global_pos)
+
+    CodeEditor.lineNumberAreaPaintEvent = _bm_lineNumberAreaPaintEvent
+    CodeEditor.handle_line_number_right_click = _bm_handle_line_number_right_click
+
+    # 3. Розширюємо MainWindow без зміни існуючих рядків
+    _orig_mw_init = MainWindow.__init__
+    _orig_build_edit = MainWindow.build_edit_submenu
+    _orig_build_view = MainWindow.build_view_submenu
+    _orig_build_nav = MainWindow.build_navigate_submenu
+    _orig_setup_shortcuts = MainWindow.setup_global_shortcuts
+    _orig_tree_menu = MainWindow.show_tree_context_menu
+    _orig_refresh_git = MainWindow.refresh_git_branch_status
+    _orig_settings_dlg = MainWindow.open_settings_dialog
+
+    def _mw_init(self, *args, **kwargs):
+        _orig_mw_init(self, *args, **kwargs)
+        self.bookmarks_manager = BookmarksManager(self)
+        self._bm_custom_shortcut_actions = []
+        self.bookmarks_manager.sync_legacy_dict()
+        self._setup_bookmarks_ui_hooks()
+        self._refresh_custom_bookmark_shortcuts()
+        self._fit_window_to_screen()
+
+    def _setup_bookmarks_ui_hooks(self):
+        # 1) Dock для Bookmarks Tool Window
+        self.bookmarks_tool_window = BookmarksToolWindow(self.bookmarks_manager, self, parent=self)
+        self.bookmarks_tool_window.setMinimumWidth(0)
+        self.bookmarks_dock = QDockWidget("Bookmarks", self)
+        self.bookmarks_dock.setMinimumWidth(0)
+        self.bookmarks_dock.setWidget(self.bookmarks_tool_window)
+        self.bookmarks_dock.setVisible(False)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.bookmarks_dock)
+
+    def _fit_window_to_screen(self):
+        from PyQt6.QtWidgets import QSizePolicy
+        for attr in ("top_header_bar", "status_bar", "nav_bar", "bookmarks_dock"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.setMinimumWidth(0)
+                sp = w.sizePolicy()
+                sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                w.setSizePolicy(sp)
+        self.setMinimumSize(640, 420)
+        screen = QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            w = min(self.width(), avail.width())
+            h = min(self.height(), avail.height())
+            self.resize(w, h)
+
+        # 2) Кнопка на лівій панелі інструментів (left_tool_stripe)
+        if hasattr(self, "left_tool_stripe") and self.left_tool_stripe.layout():
+            self.btn_tool_bookmarks = QToolButton()
+            self.btn_tool_bookmarks.setText("🔖")
+            self.btn_tool_bookmarks.setToolTip("Bookmarks Tool Window")
+            self.btn_tool_bookmarks.setCheckable(True)
+            self.btn_tool_bookmarks.clicked.connect(self.toggle_bookmarks_tool_window)
+            self.left_tool_stripe.layout().insertWidget(3, self.btn_tool_bookmarks)
+            self.bookmarks_dock.visibilityChanged.connect(
+                lambda vis: self.btn_tool_bookmarks.setChecked(vis) if hasattr(self, "btn_tool_bookmarks") else None
+            )
+
+        # 3) Контекстне меню на вкладках редактора + кнопка "Bookmark Open Tabs"
+        if hasattr(self, "tab_widget") and self.tab_widget:
+            tb = self.tab_widget.tabBar()
+            tb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            tb.customContextMenuRequested.connect(self._show_tab_bar_context_menu)
+
+            btn_tab_more = QToolButton(self.tab_widget)
+            btn_tab_more.setText("⋮")
+            btn_tab_more.setToolTip("Tab Actions (Bookmark Open Tabs)")
+            btn_tab_more.setStyleSheet("QToolButton { background: transparent; color: #a0a6b2; border: none; padding: 2px 6px; font-weight: bold; } QToolButton:hover { color: #fff; background: #2b2d30; border-radius: 3px; }")
+            btn_tab_more.clicked.connect(lambda: self._show_tab_actions_menu(btn_tab_more))
+            self.tab_widget.setCornerWidget(btn_tab_more, Qt.Corner.TopRightCorner)
+
+    def _show_tab_actions_menu(self, anchor):
+        m = self.create_styled_menu()
+        m.addAction("🔖 Bookmark Open Tabs...", self.bookmark_all_open_tabs_dialog)
+        m.addAction("Show Bookmarks...\tShift+F11", self.open_bookmarks_dialog)
+        m.exec(anchor.mapToGlobal(QPoint(0, anchor.height())))
+
+    def _show_tab_bar_context_menu(self, pos):
+        tb = self.tab_widget.tabBar()
+        idx = tb.tabAt(pos)
+        if idx < 0:
+            return
+        w = self.tab_widget.widget(idx)
+        fp = self.file_paths.get(w)
+        if not fp:
+            return
+        m = self.create_styled_menu()
+        bm_sub = m.addMenu("Bookmarks")
+        existing = self.bookmarks_manager.find_by_path_item(fp)
+        if not existing:
+            bm_sub.addAction("Add Bookmark\tF11", lambda: self.add_file_or_folder_bookmark(fp))
+            bm_sub.addAction("Add Mnemonic Bookmark...\tCtrl+F11", lambda: self.add_mnemonic_file_or_folder_bookmark(fp))
+        else:
+            bm_sub.addAction("Rename Bookmark...", lambda: self.rename_bookmark_dialog(existing.id))
+            bm_sub.addAction("Delete Bookmark", lambda: self.bookmarks_manager.remove_bookmark(existing.id))
+        bm_sub.addSeparator()
+        bm_sub.addAction("Bookmark Open Tabs...", self.bookmark_all_open_tabs_dialog)
+        m.addSeparator()
+        m.addAction("Close Tab\tCtrl+W", lambda: self.close_tab(idx))
+        m.exec(tb.mapToGlobal(pos))
+
+    def _bm_build_edit_submenu(self, edit_menu):
+        _orig_build_edit(self, edit_menu)
+        edit_menu.addSeparator()
+        bm_sub = edit_menu.addMenu("Bookmarks")
+        bm_sub.addAction("Toggle Bookmark\tF11", self.toggle_current_bookmark)
+        bm_sub.addAction("Toggle Mnemonic Bookmark...\tCtrl+F11", self.toggle_mnemonic_current_bookmark)
+        bm_sub.addAction("Show Line Bookmarks...\tShift+F11", self.open_bookmarks_dialog)
+
+    def _bm_build_view_submenu(self, view_menu):
+        _orig_build_view(self, view_menu)
+        for act in view_menu.actions():
+            if act.menu() and act.text() == "Tool Windows":
+                act.menu().addAction("Bookmarks", self.open_bookmarks_tool_window)
+                break
+
+    def _bm_build_nav_submenu(self, nav_menu):
+        _orig_build_nav(self, nav_menu)
+        nav_menu.addAction("Toggle Mnemonic Bookmark...\tCtrl+F11", self.toggle_mnemonic_current_bookmark)
+        nav_menu.addAction("Next Bookmark Occurrence\tCtrl+Alt+Down", lambda: self.navigate_bookmark_occurrence(1))
+        nav_menu.addAction("Previous Bookmark Occurrence\tCtrl+Alt+Up", lambda: self.navigate_bookmark_occurrence(-1))
+        nav_menu.addAction("Next Line Bookmark", lambda: self.navigate_line_bookmark(1, in_editor=False))
+        nav_menu.addAction("Previous Line Bookmark", lambda: self.navigate_line_bookmark(-1, in_editor=False))
+        nav_menu.addAction("Next Line Bookmark in Editor", lambda: self.navigate_line_bookmark(1, in_editor=True))
+        nav_menu.addAction("Previous Line Bookmark in Editor", lambda: self.navigate_line_bookmark(-1, in_editor=True))
+
+    def _bm_setup_shortcuts(self):
+        _orig_setup_shortcuts(self)
+        bindings = [
+            ("Ctrl+F11", self.toggle_mnemonic_current_bookmark),
+            ("Ctrl+Alt+Down", lambda: self.navigate_bookmark_occurrence(1)),
+            ("Ctrl+Alt+Up", lambda: self.navigate_bookmark_occurrence(-1)),
+        ]
+        for d in range(10):
+            bindings.append((f"Ctrl+{d}", lambda _c=False, k=str(d): self.jump_to_mnemonic_bookmark(k)))
+        for seq, cb in bindings:
+            a = QAction(self)
+            a.setShortcut(QKeySequence(seq))
+            a.triggered.connect(cb)
+            self.addAction(a)
+
+    def _refresh_custom_bookmark_shortcuts(self):
+        for a in getattr(self, "_bm_custom_shortcut_actions", []):
+            self.removeAction(a)
+        self._bm_custom_shortcut_actions = []
+        cs = self.bookmarks_manager.custom_shortcuts
+        mapping = [
+            (cs.get("next_line_bookmark", ""), lambda: self.navigate_line_bookmark(1, in_editor=False)),
+            (cs.get("prev_line_bookmark", ""), lambda: self.navigate_line_bookmark(-1, in_editor=False)),
+            (cs.get("next_line_bookmark_in_editor", ""), lambda: self.navigate_line_bookmark(1, in_editor=True)),
+            (cs.get("prev_line_bookmark_in_editor", ""), lambda: self.navigate_line_bookmark(-1, in_editor=True)),
+        ]
+        for ch, seq in cs.get("letter_mnemonics", {}).items():
+            mapping.append((seq, lambda _c=False, k=ch: self.jump_to_mnemonic_bookmark(k)))
+        for seq, cb in mapping:
+            if seq:
+                a = QAction(self)
+                a.setShortcut(QKeySequence(seq))
+                a.triggered.connect(cb)
+                self.addAction(a)
+                self._bm_custom_shortcut_actions.append(a)
+
+    # --- Основні методи керування закладками на MainWindow ---
+    def _check_bookmarks_plugin(self):
+        if not self.is_plugin_enabled("ot_bookmarks"):
+            QMessageBox.warning(self, "Bookmarks", "Плагін Bookmarks вимкнено в налаштуваннях Plugins.")
+            return False
+        return True
+
+    def add_line_bookmark(self, path, line_no):
+        if not self._check_bookmarks_plugin():
+            return
+        bm = self.bookmarks_manager.add_bookmark(kind="line", path=path, line_no=line_no)
+        if bm:
+            self.status_bar.showMessage(f"🔖 Закладку додано: {os.path.basename(path)}:{line_no}", 2500)
+
+    def add_mnemonic_line_bookmark(self, path, line_no):
+        if not self._check_bookmarks_plugin():
+            return
+        desc = self.bookmarks_manager._extract_line_preview(path, line_no)
+        dlg = MnemonicPickerDialog(self.bookmarks_manager, initial_description=desc, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.bookmarks_manager.add_bookmark(
+                kind="line", path=path, line_no=line_no,
+                mnemonic=dlg.selected_mnemonic, description=dlg.desc_edit.text().strip()
+            )
+            self.status_bar.showMessage(f"🔖 Мнемонічну закладку [{dlg.selected_mnemonic}] додано", 2500)
+
+    def toggle_current_bookmark(self):
+        if not self._check_bookmarks_plugin():
+            return
+        ed = self.current_editor()
+        if not ed:
+            return
+        fp = self.file_paths.get(ed)
+        if not fp:
+            return
+        line_no = ed.textCursor().blockNumber() + 1
+        existing = self.bookmarks_manager.find_by_line(fp, line_no)
+        if existing:
+            self.bookmarks_manager.remove_bookmark(existing.id)
+            self.status_bar.showMessage(f"🔖 Закладку знято з рядка {line_no}", 2000)
+        else:
+            self.add_line_bookmark(fp, line_no)
+
+    def toggle_mnemonic_current_bookmark(self):
+        if not self._check_bookmarks_plugin():
+            return
+        ed = self.current_editor()
+        if not ed:
+            return
+        fp = self.file_paths.get(ed)
+        if not fp:
+            return
+        line_no = ed.textCursor().blockNumber() + 1
+        existing = self.bookmarks_manager.find_by_line(fp, line_no)
+        if existing:
+            self.assign_or_change_mnemonic_dialog(existing.id)
+        else:
+            self.add_mnemonic_line_bookmark(fp, line_no)
+
+    def add_file_or_folder_bookmark(self, path, list_id=None):
+        if not self._check_bookmarks_plugin() or not path:
+            return
+        kind = "folder" if os.path.isdir(path) else "file"
+        self.bookmarks_manager.add_bookmark(kind=kind, path=path, list_id=list_id)
+        self.status_bar.showMessage(f"🔖 Закладку додано для {os.path.basename(path)}", 2500)
+
+    def add_mnemonic_file_or_folder_bookmark(self, path):
+        if not self._check_bookmarks_plugin() or not path:
+            return
+        kind = "folder" if os.path.isdir(path) else "file"
+        dlg = MnemonicPickerDialog(self.bookmarks_manager, initial_description=os.path.basename(path), parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.bookmarks_manager.add_bookmark(
+                kind=kind, path=path, mnemonic=dlg.selected_mnemonic, description=dlg.desc_edit.text().strip()
+            )
+
+    def bookmark_all_open_tabs_dialog(self):
+        if not self._check_bookmarks_plugin():
+            return
+        open_paths = []
+        for i in range(self.tab_widget.count()):
+            w = self.tab_widget.widget(i)
+            fp = self.file_paths.get(w)
+            if fp:
+                open_paths.append(fp)
+        if not open_paths:
+            QMessageBox.information(self, "Bookmark Open Tabs", "Немає відкритих файлів для додавання в закладки.")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Bookmark Open Tabs")
+        dlg.setStyleSheet("QDialog { background-color: #2b2d30; color: #dfe1e5; } QLineEdit { background-color: #1e1f22; color: #fff; border: 1px solid #3574f0; padding: 4px; }")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(f"Створити список для {len(open_paths)} відкритих вкладок:"))
+        name_ed = QLineEdit("Open Tabs")
+        lay.addWidget(name_ed)
+        cb_def = QCheckBox("Use as default list")
+        lay.addWidget(cb_def)
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("Create")
+        b_ok.clicked.connect(dlg.accept)
+        b_ca = QPushButton("Cancel")
+        b_ca.clicked.connect(dlg.reject)
+        btns.addWidget(b_ok)
+        btns.addWidget(b_ca)
+        lay.addLayout(btns)
+        if dlg.exec() == QDialog.DialogCode.Accepted and name_ed.text().strip():
+            bl = self.bookmarks_manager.create_list(name_ed.text().strip(), set_as_default=cb_def.isChecked())
+            if bl:
+                for fp in open_paths:
+                    self.bookmarks_manager.add_bookmark(kind="file", path=fp, list_id=bl.id)
+                self.status_bar.showMessage(f"🔖 Додано {len(open_paths)} вкладок до списку '{bl.name}'", 3000)
+
+    def open_bookmarks_dialog(self):
+        if not self._check_bookmarks_plugin():
+            return
+        dlg = BookmarksPopupDialog(self.bookmarks_manager, self, parent=self)
+        dlg.exec()
+
+    def open_bookmarks_tool_window(self):
+        if not self._check_bookmarks_plugin():
+            return
+        if hasattr(self, "bookmarks_dock"):
+            self.bookmarks_dock.show()
+            self.bookmarks_dock.raise_()
+            self.bookmarks_tool_window.refresh()
+
+    def toggle_bookmarks_tool_window(self):
+        if hasattr(self, "bookmarks_dock"):
+            if self.bookmarks_dock.isVisible():
+                self.bookmarks_dock.hide()
+            else:
+                self.open_bookmarks_tool_window()
+
+    def rename_bookmark_dialog(self, bm_id):
+        bm = self.bookmarks_manager.items.get(bm_id)
+        if not bm:
+            return
+        txt, ok = QInputDialog.getText(self, "Rename Bookmark", "Description:", text=bm.description)
+        if ok:
+            self.bookmarks_manager.rename_bookmark(bm_id, txt)
+
+    def assign_or_change_mnemonic_dialog(self, bm_id):
+        bm = self.bookmarks_manager.items.get(bm_id)
+        if not bm:
+            return
+        dlg = MnemonicPickerDialog(
+            self.bookmarks_manager,
+            current_mnemonic=bm.mnemonic,
+            initial_description=bm.description,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.bookmarks_manager.set_mnemonic(bm_id, dlg.selected_mnemonic)
+            if dlg.desc_edit.text().strip() != bm.description:
+                self.bookmarks_manager.rename_bookmark(bm_id, dlg.desc_edit.text().strip())
+
+    def navigate_to_bookmark(self, bm: BookmarkItem):
+        if not bm or not bm.path:
+            return
+        if bm.kind == "folder":
+            if os.path.exists(bm.path) and hasattr(self, "fs_model") and hasattr(self, "tree_view"):
+                idx = self.fs_model.index(bm.path)
+                if idx.isValid():
+                    self.tree_view.setCurrentIndex(idx)
+                    self.tree_view.scrollTo(idx)
+                    self.tree_view.expand(idx)
+            return
+        if bm.kind == "file":
+            self.open_or_switch_to_py_file(bm.path)
+            return
+        self.navigate_to_file_line(bm.path, bm.line_no)
+
+    def jump_to_mnemonic_bookmark(self, mnemonic):
+        if not self._check_bookmarks_plugin():
+            return
+        bm = self.bookmarks_manager.find_by_mnemonic(mnemonic)
+        if bm:
+            self.navigate_to_bookmark(bm)
+        else:
+            self.status_bar.showMessage(f"🔖 Закладки з мнемонікою '{mnemonic}' не знайдено", 2000)
+
+    def navigate_bookmark_occurrence(self, step=1):
+        items = self.bookmarks_manager.ordered_items(only_lines=False)
+        if not items:
+            return
+        idx = getattr(self, "_bm_nav_cursor", -1)
+        idx = (idx + step) % len(items)
+        self._bm_nav_cursor = idx
+        self.navigate_to_bookmark(items[idx])
+
+    def navigate_line_bookmark(self, step=1, in_editor=False):
+        if in_editor:
+            ed = self.current_editor()
+            fp = self.file_paths.get(ed) if ed else None
+            if not fp:
+                return
+            norm = os.path.abspath(fp)
+            items = [bm for bm in self.bookmarks_manager.ordered_items(only_lines=True) if os.path.abspath(bm.path) == norm]
+        else:
+            items = self.bookmarks_manager.ordered_items(only_lines=True)
+        if not items:
+            return
+        idx = getattr(self, "_bm_line_nav_cursor", -1)
+        idx = (idx + step) % len(items)
+        self._bm_line_nav_cursor = idx
+        self.navigate_to_bookmark(items[idx])
+
+    def open_bookmarks_settings_dialog(self):
+        dlg = BookmarksAdvancedSettingsDialog(self.bookmarks_manager, self, parent=self)
+        dlg.exec()
+
+    # --- Контекстне меню Project Tool Window (множинний вибір + Lists) ---
+    def _bm_show_tree_context_menu(self, point):
+        # Використовуємо стандартне меню, але додаємо розширений підменю Bookmarks
+        selected_indexes = self.tree_view.selectionModel().selectedIndexes() if self.tree_view.selectionModel() else []
+        selected_paths = []
+        for idx in selected_indexes:
+            if idx.column() == 0:
+                p = self.fs_model.filePath(idx)
+                if p and p not in selected_paths:
+                    selected_paths.append(p)
+        if not selected_paths:
+            idx = self.tree_view.indexAt(point)
+            p = self.fs_model.filePath(idx) if idx.isValid() else self.project_path
+            if p:
+                selected_paths = [p]
+
+        # Тимчасово підміняємо QMenu.exec, щоб збагатити меню перед показом
+        orig_exec = QMenu.exec
+        mw = self
+
+        def _hooked_exec(menu_self, *a, **kw):
+            for act in menu_self.actions():
+                if act.menu() and act.text() == "Bookmarks":
+                    bm_m = act.menu()
+                    bm_m.clear()
+                    if len(selected_paths) > 1:
+                        bm_m.addAction(
+                            f"Add Bookmarks ({len(selected_paths)})\tF11",
+                            lambda: [mw.add_file_or_folder_bookmark(sp) for sp in selected_paths]
+                        )
+                    elif len(selected_paths) == 1:
+                        sp = selected_paths[0]
+                        existing = mw.bookmarks_manager.find_by_path_item(sp)
+                        if not existing:
+                            bm_m.addAction("Add Bookmark\tF11", lambda: mw.add_file_or_folder_bookmark(sp))
+                            bm_m.addAction("Add Mnemonic Bookmark...\tCtrl+F11", lambda: mw.add_mnemonic_file_or_folder_bookmark(sp))
+                        else:
+                            bm_m.addAction("Rename Bookmark...", lambda: mw.rename_bookmark_dialog(existing.id))
+                            if existing.mnemonic:
+                                bm_m.addAction("Change Mnemonic...\tCtrl+F11", lambda: mw.assign_or_change_mnemonic_dialog(existing.id))
+                                bm_m.addAction("Remove Mnemonic", lambda: mw.bookmarks_manager.set_mnemonic(existing.id, None))
+                            else:
+                                bm_m.addAction("Assign Mnemonic...\tCtrl+F11", lambda: mw.assign_or_change_mnemonic_dialog(existing.id))
+                            other_m = bm_m.addMenu("Add Bookmark to Another List")
+                            for lid in mw.bookmarks_manager.list_order:
+                                lbl = mw.bookmarks_manager.lists[lid].name
+                                other_m.addAction(lbl, lambda _c=False, p=sp, t=lid: mw.add_file_or_folder_bookmark(p, list_id=t))
+                            bm_m.addAction("Delete Bookmark", lambda: mw.bookmarks_manager.remove_bookmark(existing.id))
+                    bm_m.addSeparator()
+                    bm_m.addAction("Show Bookmarks...\tShift+F11", mw.open_bookmarks_dialog)
+                    bm_m.addAction("Bookmarks Tool Window", mw.open_bookmarks_tool_window)
+                    break
+            return orig_exec(menu_self, *a, **kw)
+
+        QMenu.exec = _hooked_exec
+        try:
+            _orig_tree_menu(self, point)
+        finally:
+            QMenu.exec = orig_exec
+
+    # --- Синхронізація контексту закладок при перемиканні Git-гілок ---
+    def _bm_refresh_git_branch_status(self):
+        _orig_refresh_git(self)
+        if getattr(self, "project_path", None) and hasattr(self, "bookmarks_manager"):
+            branch_txt = ""
+            if hasattr(self, "git_branch_btn") and self.git_branch_btn:
+                branch_txt = self.git_branch_btn.text().replace("🌿", "").replace("▾", "").strip()
+            if branch_txt:
+                self.bookmarks_manager.on_branch_changed(self.project_path, branch_txt)
+
+    def _bm_open_settings_dialog(self):
+        _orig_settings_dlg(self)
+
+    MainWindow.__init__ = _mw_init
+    MainWindow._fit_window_to_screen = _fit_window_to_screen
+    MainWindow._setup_bookmarks_ui_hooks = _setup_bookmarks_ui_hooks
+    MainWindow._show_tab_actions_menu = _show_tab_actions_menu
+    MainWindow._show_tab_bar_context_menu = _show_tab_bar_context_menu
+    MainWindow.build_edit_submenu = _bm_build_edit_submenu
+    MainWindow.build_view_submenu = _bm_build_view_submenu
+    MainWindow.build_navigate_submenu = _bm_build_nav_submenu
+    MainWindow.setup_global_shortcuts = _bm_setup_shortcuts
+    MainWindow._refresh_custom_bookmark_shortcuts = _refresh_custom_bookmark_shortcuts
+    MainWindow._check_bookmarks_plugin = _check_bookmarks_plugin
+    MainWindow.add_line_bookmark = add_line_bookmark
+    MainWindow.add_mnemonic_line_bookmark = add_mnemonic_line_bookmark
+    MainWindow.toggle_current_bookmark = toggle_current_bookmark
+    MainWindow.toggle_mnemonic_current_bookmark = toggle_mnemonic_current_bookmark
+    MainWindow.add_file_or_folder_bookmark = add_file_or_folder_bookmark
+    MainWindow.add_mnemonic_file_or_folder_bookmark = add_mnemonic_file_or_folder_bookmark
+    MainWindow.bookmark_all_open_tabs_dialog = bookmark_all_open_tabs_dialog
+    MainWindow.open_bookmarks_dialog = open_bookmarks_dialog
+    MainWindow.open_bookmarks_tool_window = open_bookmarks_tool_window
+    MainWindow.toggle_bookmarks_tool_window = toggle_bookmarks_tool_window
+    MainWindow.rename_bookmark_dialog = rename_bookmark_dialog
+    MainWindow.assign_or_change_mnemonic_dialog = assign_or_change_mnemonic_dialog
+    MainWindow.navigate_to_bookmark = navigate_to_bookmark
+    MainWindow.jump_to_mnemonic_bookmark = jump_to_mnemonic_bookmark
+    MainWindow.navigate_bookmark_occurrence = navigate_bookmark_occurrence
+    MainWindow.navigate_line_bookmark = navigate_line_bookmark
+    MainWindow.open_bookmarks_settings_dialog = open_bookmarks_settings_dialog
+    MainWindow.show_tree_context_menu = _bm_show_tree_context_menu
+    MainWindow.refresh_git_branch_status = _bm_refresh_git_branch_status
+
+
+_install_bookmarks_extension()
+
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
