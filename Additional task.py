@@ -27530,4 +27530,4 @@ if __name__ == "__main__":
     welcome_win.project_selected.connect(start_ide_with_project)
 
     sys.exit(app.exec())
-       
+
