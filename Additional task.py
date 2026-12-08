@@ -26757,6 +26757,16 @@ def _install_bookmarks_extension():
         self._refresh_custom_bookmark_shortcuts()
         self._fit_window_to_screen()
 
+    def _setup_bookmarks_ui_hooks(self):
+        # 1) Dock для Bookmarks Tool Window
+        self.bookmarks_tool_window = BookmarksToolWindow(self.bookmarks_manager, self, parent=self)
+        self.bookmarks_tool_window.setMinimumWidth(0)
+        self.bookmarks_dock = QDockWidget("Bookmarks", self)
+        self.bookmarks_dock.setMinimumWidth(0)
+        self.bookmarks_dock.setWidget(self.bookmarks_tool_window)
+        self.bookmarks_dock.setVisible(False)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.bookmarks_dock)
+
     def _fit_window_to_screen(self):
         from PyQt6.QtWidgets import QSizePolicy
         for attr in ("top_header_bar", "status_bar", "nav_bar", "bookmarks_dock"):
@@ -26773,16 +26783,6 @@ def _install_bookmarks_extension():
             w = min(self.width(), avail.width())
             h = min(self.height(), avail.height())
             self.resize(w, h)
-
-    def _setup_bookmarks_ui_hooks(self):
-        # 1) Dock для Bookmarks Tool Window
-        self.bookmarks_tool_window = BookmarksToolWindow(self.bookmarks_manager, self, parent=self)
-        self.bookmarks_tool_window.setMinimumWidth(0)
-        self.bookmarks_dock = QDockWidget("Bookmarks", self)
-        self.bookmarks_dock.setMinimumWidth(0)
-        self.bookmarks_dock.setWidget(self.bookmarks_tool_window)
-        self.bookmarks_dock.setVisible(False)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.bookmarks_dock)
 
         # 2) Кнопка на лівій панелі інструментів (left_tool_stripe)
         if hasattr(self, "left_tool_stripe") and self.left_tool_stripe.layout():
@@ -27222,290 +27222,2464 @@ _install_bookmarks_extension()
 
 
 # ==============================================================================
-# РОЗШИРЕННЯ: Вільне розтягування, відкріплення та масштабування вікна візуалізації
+# IDE ENHANCEMENTS: RESIZABLE VISUALIZER, HIERARCHY TOOLBAR, NAVIGATION & STRUCTURE
+# (Додано поверх існуючого коду без зміни попередніх рядків)
 # ==============================================================================
-def _install_visualization_free_resize():
-    if getattr(_install_visualization_free_resize, "_installed", False):
-        return
-    _install_visualization_free_resize._installed = True
+import difflib as _enh_difflib
+import re as _enh_re
+from PyQt6.QtCore import QEvent as _enh_QEvent
+from PyQt6.QtWidgets import QSizePolicy as _enh_QSizePolicy
 
-    from PyQt6.QtWidgets import QSizePolicy
 
-    _orig_anim_init = AdaptiveAnimationWidget.__init__
-    _orig_diag_init = CodeDiagramDialog.__init__
-    _orig_mw_init_vis = MainWindow.__init__
-    _orig_switch_proj = MainWindow.switch_to_project_mode
+def _enh_camel_match(pattern: str, text: str) -> bool:
+    """Пошук за підрядком або CamelHumps / snake_case ініціалами."""
+    if not pattern:
+        return True
+    p = pattern.strip()
+    t = text or ""
+    if p.lower() in t.lower():
+        return True
+    # Збіг за великими літерами або початками слів після '_'
+    initials = "".join(
+        ch for i, ch in enumerate(t)
+        if ch.isupper() or i == 0 or (i > 0 and t[i - 1] == "_")
+    ).lower()
+    p_low = p.lower()
+    idx = 0
+    for ch in p_low:
+        pos = initials.find(ch, idx)
+        if pos == -1:
+            return False
+        idx = pos + 1
+    return True
 
-    class _FloatingVisWindow(QWidget):
-        """Окреме вікно візуалізації, яке можна вільно розтягувати до будь-якого розміру."""
-        def __init__(self, vis_widget, on_close_cb):
-            super().__init__(None, Qt.WindowType.Window)
-            self.setWindowTitle("📊 Візуалізація коду — Python Studio")
-            self.setMinimumSize(220, 160)
-            self.setMaximumSize(16777215, 16777215)
-            self.setStyleSheet("background-color: #1e1f22;")
-            self._vis_widget = vis_widget
-            self._on_close_cb = on_close_cb
-            lay = QVBoxLayout(self)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(0)
-            self.resize(900, 650)
 
-        def closeEvent(self, event):
-            if self._on_close_cb:
-                self._on_close_cb()
-            super().closeEvent(event)
+class FileStructurePopup(QDialog):
+    """Швидкий попап структури поточного файлу (Ctrl+F12) з CamelHumps та фільтрами."""
 
-    def _vis_anim_init(self, parent=None):
-        _orig_anim_init(self, parent)
-        self.setMinimumSize(0, 0)
-        self.setMaximumSize(16777215, 16777215)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-
-        self.view.setMinimumSize(0, 0)
-        self.view.setMaximumSize(16777215, 16777215)
-        self.view.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
-
-        # Ctrl + Коліщатко миші для плавного зуму сцени
-        orig_wheel = self.view.wheelEvent
-
-        def _vis_wheel(ev):
-            if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                factor = 1.15 if ev.angleDelta().y() > 0 else 1.0 / 1.15
-                self.view.scale(factor, factor)
-                ev.accept()
-                return
-            orig_wheel(ev)
-
-        self.view.wheelEvent = _vis_wheel
-
-        # Компактна панель керування розміром, масштабом та відкріпленням
-        bar = QFrame(self)
-        bar.setFixedHeight(28)
-        bar.setStyleSheet(
-            "QFrame { background-color: #232529; border-bottom: 1px solid #393b40; }"
-            "QLabel { color: #dfe1e5; font-size: 9pt; font-weight: bold; border: none; }"
-            "QToolButton { background: transparent; color: #a0a6b2; border: 1px solid transparent; "
-            "border-radius: 3px; padding: 1px 6px; font-size: 8.5pt; }"
-            "QToolButton:hover { background-color: #2b2d30; color: #ffffff; border-color: #4b4e54; }"
-            "QToolButton:checked { background-color: #2e436e; color: #ffffff; border-color: #3574f0; }"
-        )
-        bl = QHBoxLayout(bar)
-        bl.setContentsMargins(6, 2, 6, 2)
-        bl.setSpacing(4)
-
-        lbl = QLabel("📊 Візуалізація")
-        bl.addWidget(lbl)
-        bl.addStretch()
-
-        btn_zout = QToolButton()
-        btn_zout.setText("🔍-")
-        btn_zout.setToolTip("Зменшити масштаб (Ctrl + Коліщатко вниз)")
-        btn_zout.clicked.connect(lambda: self.view.scale(1.0 / 1.15, 1.0 / 1.15))
-        bl.addWidget(btn_zout)
-
-        btn_zin = QToolButton()
-        btn_zin.setText("🔍+")
-        btn_zin.setToolTip("Збільшити масштаб (Ctrl + Коліщатко вгору)")
-        btn_zin.clicked.connect(lambda: self.view.scale(1.15, 1.15))
-        bl.addWidget(btn_zin)
-
-        btn_fit = QToolButton()
-        btn_fit.setText("⊡ Fit")
-        btn_fit.setToolTip("Вписати схему у поточний розмір вікна")
-        btn_fit.clicked.connect(self._vis_fit_scene)
-        bl.addWidget(btn_fit)
-
-        self._vis_max_btn = QToolButton()
-        self._vis_max_btn.setText("⛶")
-        self._vis_max_btn.setToolTip("Розгорнути вікно візуалізації на всю ширину / Відновити")
-        self._vis_max_btn.setCheckable(True)
-        self._vis_max_btn.clicked.connect(self._vis_toggle_maximize_docked)
-        bl.addWidget(self._vis_max_btn)
-
-        self._vis_detach_btn = QToolButton()
-        self._vis_detach_btn.setText("⤢ Відкріпити")
-        self._vis_detach_btn.setToolTip("Відкрити візуалізатор у окремому вільно розтягуваному вікні")
-        self._vis_detach_btn.setCheckable(True)
-        self._vis_detach_btn.clicked.connect(self._vis_toggle_detach)
-        bl.addWidget(self._vis_detach_btn)
-
-        lay = self.layout()
-        if lay is not None:
-            lay.insertWidget(0, bar)
-
-        self._vis_floating_win = None
-        self._vis_host_splitter = None
-        self._vis_saved_sizes = None
-
-    def _vis_fit_scene(self):
-        rect = self.scene.itemsBoundingRect()
-        if not rect.isNull():
-            rect.adjust(-20, -20, 20, 20)
-            self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
-        else:
-            self.view.resetTransform()
-
-    def _vis_toggle_maximize_docked(self):
-        sp = getattr(self, "_vis_host_splitter", None)
-        if not sp or self._vis_floating_win is not None:
-            self._vis_max_btn.setChecked(False)
-            return
-        idx = sp.indexOf(self)
-        if idx < 0:
-            return
-        sizes = sp.sizes()
-        if self._vis_max_btn.isChecked():
-            self._vis_saved_sizes = list(sizes)
-            total = max(sum(sizes), 800)
-            new_sizes = [0] * sp.count()
-            new_sizes[idx] = total
-            sp.setSizes(new_sizes)
-        else:
-            if self._vis_saved_sizes and len(self._vis_saved_sizes) == sp.count():
-                sp.setSizes(self._vis_saved_sizes)
-            else:
-                sp.setSizes([260, 520, 0, 420][:sp.count()])
-
-    def _vis_toggle_detach(self):
-        if self._vis_floating_win is None:
-            sp = getattr(self, "_vis_host_splitter", None)
-            if sp:
-                self._vis_saved_sizes = sp.sizes()
-            self._vis_max_btn.setChecked(False)
-            self._vis_floating_win = _FloatingVisWindow(self, self._vis_reattach)
-            self.setParent(self._vis_floating_win)
-            self._vis_floating_win.layout().addWidget(self)
-            self.show()
-            self._vis_floating_win.show()
-            self._vis_detach_btn.setText("⤡ Закріпити")
-            self._vis_detach_btn.setChecked(True)
-        else:
-            self._vis_reattach()
-
-    def _vis_reattach(self):
-        fw = getattr(self, "_vis_floating_win", None)
-        self._vis_floating_win = None
-        sp = getattr(self, "_vis_host_splitter", None)
-        if sp is not None:
-            self.setParent(sp)
-            if sp.indexOf(self) < 0:
-                sp.addWidget(self)
-            if self._vis_saved_sizes and len(self._vis_saved_sizes) == sp.count():
-                sp.setSizes(self._vis_saved_sizes)
-            self.show()
-        if fw is not None:
-            fw._on_close_cb = None
-            fw.close()
-        self._vis_detach_btn.setText("⤢ Відкріпити")
-        self._vis_detach_btn.setChecked(False)
-
-    AdaptiveAnimationWidget.__init__ = _vis_anim_init
-    AdaptiveAnimationWidget._vis_fit_scene = _vis_fit_scene
-    AdaptiveAnimationWidget._vis_toggle_maximize_docked = _vis_toggle_maximize_docked
-    AdaptiveAnimationWidget._vis_toggle_detach = _vis_toggle_detach
-    AdaptiveAnimationWidget._vis_reattach = _vis_reattach
-
-    # Вільне розтягування для CodeDiagramDialog
-    def _vis_diag_init(self, filepath: str, code: str, parent=None):
-        _orig_diag_init(self, filepath, code, parent)
-        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
+    def __init__(self, main_window, filepath: str, code: str, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.filepath = filepath or ""
+        self.code = code or ""
+        self.setWindowTitle(f"File Structure — {os.path.basename(self.filepath) or 'Buffer'}")
+        self.resize(560, 460)
         self.setSizeGripEnabled(True)
-        self.setMinimumSize(320, 220)
-        self.setMaximumSize(16777215, 16777215)
-        if hasattr(self, "view") and self.view:
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QLineEdit { background-color: #2b2d30; color: #ffffff; border: 1px solid #3574f0; border-radius: 4px; padding: 6px 8px; }
+            QTreeWidget { background-color: #232529; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; }
+            QTreeWidget::item { padding: 4px 6px; }
+            QTreeWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QCheckBox { color: #cfd3dc; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 12px; }
+            QPushButton:hover { background-color: #35373c; }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Пошук символу (підтримується CamelHumps, напр. 'mW' для mainWindow)...")
+        self.search_edit.textChanged.connect(self._populate)
+        layout.addWidget(self.search_edit)
+
+        opts_row = QHBoxLayout()
+        self.chk_inherited = QCheckBox("Inherited members")
+        self.chk_alpha = QCheckBox("Sort alphabetically")
+        self.chk_narrow = QCheckBox("Narrow down on typing")
+        self.chk_narrow.setChecked(True)
+        for chk in (self.chk_inherited, self.chk_alpha, self.chk_narrow):
+            chk.stateChanged.connect(self._populate)
+            opts_row.addWidget(chk)
+        opts_row.addStretch()
+        layout.addLayout(opts_row)
+
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Symbol", "Kind", "Line"])
+        self.tree.setColumnWidth(0, 320)
+        self.tree.setColumnWidth(1, 110)
+        self.tree.itemDoubleClicked.connect(self._jump_selected)
+        layout.addWidget(self.tree, 1)
+
+        btn_row = QHBoxLayout()
+        btn_run_sym = QPushButton("▶ Run / Test Symbol (Ctrl+Shift+F10)")
+        btn_run_sym.clicked.connect(self._run_selected_symbol)
+        btn_go = QPushButton("Jump to Line")
+        btn_go.clicked.connect(self._jump_selected)
+        btn_close = QPushButton("Close")
+        btn_close.clicked.connect(self.reject)
+        btn_row.addWidget(btn_run_sym)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_go)
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+
+        self._all_entries = self._parse_structure()
+        self._populate()
+        self.search_edit.setFocus()
+
+    def _parse_structure(self):
+        entries = []
+        try:
+            tree = ast.parse(self.code)
+        except SyntaxError as e:
+            return [{"name": f"SyntaxError: {e.msg}", "kind": "Error", "line": e.lineno or 1, "children": []}]
+
+        class_map = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases = [ast.unparse(b) if hasattr(ast, "unparse") else getattr(b, "id", "") for b in node.bases]
+                children = []
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        args = [a.arg for a in item.args.args]
+                        children.append({
+                            "name": f"{item.name}({', '.join(args)})",
+                            "raw_name": item.name,
+                            "kind": "Method",
+                            "line": item.lineno,
+                            "inherited": False,
+                        })
+                    elif isinstance(item, ast.Assign):
+                        for t in item.targets:
+                            if isinstance(t, ast.Name):
+                                children.append({
+                                    "name": t.id,
+                                    "raw_name": t.id,
+                                    "kind": "Field",
+                                    "line": item.lineno,
+                                    "inherited": False,
+                                })
+                ent = {
+                    "name": f"class {node.name}" + (f"({', '.join(bases)})" if bases else ""),
+                    "raw_name": node.name,
+                    "kind": "Class",
+                    "line": node.lineno,
+                    "bases": bases,
+                    "children": children,
+                }
+                class_map[node.name] = ent
+                entries.append(ent)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = [a.arg for a in node.args.args]
+                entries.append({
+                    "name": f"{node.name}({', '.join(args)})",
+                    "raw_name": node.name,
+                    "kind": "Function",
+                    "line": node.lineno,
+                    "children": [],
+                })
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        entries.append({
+                            "name": t.id,
+                            "raw_name": t.id,
+                            "kind": "Variable",
+                            "line": node.lineno,
+                            "children": [],
+                        })
+
+        # Додаємо успадковані методи з інших класів цього ж файлу
+        for ent in entries:
+            if ent["kind"] == "Class":
+                own = {c["raw_name"] for c in ent["children"]}
+                for b in ent.get("bases", []):
+                    parent_ent = class_map.get(b)
+                    if parent_ent:
+                        for pc in parent_ent["children"]:
+                            if pc["raw_name"] not in own:
+                                ent["children"].append({
+                                    "name": f"{pc['name']}  ← {b}",
+                                    "raw_name": pc["raw_name"],
+                                    "kind": "Inherited",
+                                    "line": pc["line"],
+                                    "inherited": True,
+                                })
+        return entries
+
+    def _populate(self):
+        self.tree.clear()
+        q = self.search_edit.text().strip()
+        show_inh = self.chk_inherited.isChecked()
+        sort_alpha = self.chk_alpha.isChecked()
+        narrow = self.chk_narrow.isChecked()
+
+        items_list = list(self._all_entries)
+        if sort_alpha:
+            items_list.sort(key=lambda x: x["name"].lower())
+
+        first_match = None
+        for ent in items_list:
+            kids = [c for c in ent.get("children", []) if show_inh or not c.get("inherited")]
+            if sort_alpha:
+                kids.sort(key=lambda x: x["name"].lower())
+
+            parent_matches = _enh_camel_match(q, ent["name"])
+            matching_kids = [c for c in kids if _enh_camel_match(q, c["name"])]
+
+            if narrow and q and not parent_matches and not matching_kids:
+                continue
+
+            top_it = QTreeWidgetItem(self.tree, [ent["name"], ent["kind"], str(ent["line"])])
+            top_it.setData(0, Qt.ItemDataRole.UserRole, (ent["line"], ent.get("raw_name", "")))
+            if parent_matches and first_match is None:
+                first_match = top_it
+
+            kids_to_show = matching_kids if (narrow and q and not parent_matches) else kids
+            for c in kids_to_show:
+                c_it = QTreeWidgetItem(top_it, [c["name"], c["kind"], str(c["line"])])
+                c_it.setData(0, Qt.ItemDataRole.UserRole, (c["line"], c.get("raw_name", "")))
+                if c.get("inherited"):
+                    c_it.setForeground(0, QBrush(QColor("#8c9099")))
+                if _enh_camel_match(q, c["name"]) and first_match is None:
+                    first_match = c_it
+            top_it.setExpanded(True)
+
+        if first_match is not None:
+            self.tree.setCurrentItem(first_match)
+
+    def _jump_selected(self, *_args):
+        curr = self.tree.currentItem()
+        if not curr:
+            return
+        data = curr.data(0, Qt.ItemDataRole.UserRole)
+        if data:
+            line = data[0]
+            if hasattr(self.main_window, "navigate_to_file_line") and self.filepath:
+                self.main_window.navigate_to_file_line(self.filepath, line)
+            else:
+                ed = self.main_window.current_editor()
+                if ed:
+                    blk = ed.document().findBlockByNumber(max(0, line - 1))
+                    if blk.isValid():
+                        cur = ed.textCursor()
+                        cur.setPosition(blk.position())
+                        ed.setTextCursor(cur)
+                        ed.centerCursor()
+            self.accept()
+
+    def _run_selected_symbol(self):
+        curr = self.tree.currentItem()
+        if not curr:
+            return
+        data = curr.data(0, Qt.ItemDataRole.UserRole)
+        sym = data[1] if data else ""
+        self.accept()
+        if sym and hasattr(self.main_window, "run_code"):
+            self.main_window.status_bar.showMessage(f"▶ Запуск контексту символу '{sym}'...", 2500)
+            self.main_window.run_code()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._jump_selected()
+            return
+        if event.modifiers() == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier) and event.key() == Qt.Key.Key_F10:
+            self._run_selected_symbol()
+            return
+        super().keyPressEvent(event)
+
+
+class RecentLocationsDialog(QDialog):
+    """Вікно Recent Locations (Ctrl+Shift+E) з фрагментами коду та фільтром змінених."""
+
+    def __init__(self, main_window, locations: list, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.locations = locations
+        self.setWindowTitle("Recent Locations (Ctrl+Shift+E)")
+        self.resize(680, 480)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QListWidget { background-color: #232529; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; font-family: 'Consolas', monospace; }
+            QListWidget::item { padding: 6px 8px; border-bottom: 1px solid #2b2d30; }
+            QListWidget::item:selected { background-color: #2e436e; color: #ffffff; }
+            QCheckBox { color: #cfd3dc; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 12px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("<b>🕘 Недавні фрагменти коду</b>"))
+        top.addStretch()
+        self.chk_edited = QCheckBox("Show edited only")
+        self.chk_edited.stateChanged.connect(self._populate)
+        top.addWidget(self.chk_edited)
+        layout.addLayout(top)
+
+        self.list_w = QListWidget()
+        self.list_w.itemDoubleClicked.connect(self._jump)
+        layout.addWidget(self.list_w, 1)
+
+        btns = QHBoxLayout()
+        b_del = QPushButton("Remove Entry")
+        b_del.clicked.connect(self._remove_selected)
+        b_go = QPushButton("Open Location")
+        b_go.clicked.connect(self._jump)
+        b_cls = QPushButton("Close")
+        b_cls.clicked.connect(self.reject)
+        btns.addWidget(b_del)
+        btns.addStretch()
+        btns.addWidget(b_go)
+        btns.addWidget(b_cls)
+        layout.addLayout(btns)
+        self._populate()
+
+    def _populate(self):
+        self.list_w.clear()
+        only_ed = self.chk_edited.isChecked()
+        for idx, loc in enumerate(reversed(self.locations)):
+            if only_ed and not loc.get("edited"):
+                continue
+            tag = "✏️ [edited]" if loc.get("edited") else "👁"
+            fname = os.path.basename(loc.get("path", "")) or "Untitled"
+            snippet = (loc.get("snippet") or "").strip().replace("\n", " ⏎ ")[:110]
+            it = QListWidgetItem(f"{tag} {fname}:{loc.get('line', 1)}  —  {snippet}")
+            it.setData(Qt.ItemDataRole.UserRole, loc)
+            self.list_w.addItem(it)
+
+    def _jump(self, *_args):
+        curr = self.list_w.currentItem()
+        if not curr:
+            return
+        loc = curr.data(Qt.ItemDataRole.UserRole)
+        if loc and os.path.exists(loc.get("path", "")):
+            self.main_window.navigate_to_file_line(loc["path"], loc.get("line", 1))
+            self.accept()
+
+    def _remove_selected(self):
+        curr = self.list_w.currentItem()
+        if not curr:
+            return
+        loc = curr.data(Qt.ItemDataRole.UserRole)
+        if loc in self.locations:
+            self.locations.remove(loc)
+        self._populate()
+
+
+class RecentChangesDialog(QDialog):
+    """Вікно Recent Changes (Alt+Shift+C) із списком збережених змін та diff-переглядом."""
+
+    def __init__(self, main_window, changes: list, parent=None):
+        super().__init__(parent)
+        self.main_window = main_window
+        self.changes = changes
+        self.setWindowTitle("Recent Changes (Alt+Shift+C)")
+        self.resize(740, 500)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet("""
+            QDialog { background-color: #1e1f22; color: #dfe1e5; font-family: 'Segoe UI'; font-size: 9.5pt; }
+            QListWidget, QPlainTextEdit { background-color: #232529; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; font-family: 'Consolas', monospace; }
+            QPushButton { background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 4px; padding: 5px 12px; }
+        """)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addWidget(QLabel("<b>📝 Останні зміни в проєкті</b>"))
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        self.list_w = QListWidget()
+        self.diff_view = QPlainTextEdit()
+        self.diff_view.setReadOnly(True)
+        split.addWidget(self.list_w)
+        split.addWidget(self.diff_view)
+        split.setSizes([260, 460])
+        layout.addWidget(split, 1)
+
+        for ch in reversed(self.changes):
+            fname = os.path.basename(ch.get("path", "")) or "File"
+            it = QListWidgetItem(f"{ch.get('time', '')}  •  {fname}")
+            it.setData(Qt.ItemDataRole.UserRole, ch)
+            self.list_w.addItem(it)
+
+        self.list_w.currentItemChanged.connect(self._on_sel)
+        if self.list_w.count() > 0:
+            self.list_w.setCurrentRow(0)
+
+        btns = QHBoxLayout()
+        b_open = QPushButton("Open File")
+        b_open.clicked.connect(self._open_sel)
+        b_cls = QPushButton("Close")
+        b_cls.clicked.connect(self.reject)
+        btns.addStretch()
+        btns.addWidget(b_open)
+        btns.addWidget(b_cls)
+        layout.addLayout(btns)
+
+    def _on_sel(self, curr, _prev=None):
+        if not curr:
+            self.diff_view.setPlainText("")
+            return
+        ch = curr.data(Qt.ItemDataRole.UserRole) or {}
+        self.diff_view.setPlainText(ch.get("diff") or "(Зміни збережено)")
+
+    def _open_sel(self):
+        curr = self.list_w.currentItem()
+        if not curr:
+            return
+        ch = curr.data(Qt.ItemDataRole.UserRole) or {}
+        fp = ch.get("path", "")
+        if fp and os.path.exists(fp):
+            self.main_window.navigate_to_file_line(fp, 1)
+            self.accept()
+
+
+def _install_ide_enhancements():
+    # --- A. Вільний зум/розтягування для AdaptiveAnimationWidget та CodeDiagramDialog ---
+    if hasattr(AdaptiveAnimationWidget, "__init__"):
+        _orig_anim_init = AdaptiveAnimationWidget.__init__
+
+        def _enh_anim_init(self, parent=None):
+            _orig_anim_init(self, parent)
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.view.setMinimumSize(0, 0)
+            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
             self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-            orig_dw = self.view.wheelEvent
+            self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+            self._detached_window = None
+            self._host_splitter = None
+            self._host_index = -1
 
-            def _dw(ev):
-                if ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                    f = 1.15 if ev.angleDelta().y() > 0 else 1.0 / 1.15
-                    self.view.scale(f, f)
-                    ev.accept()
-                    return
-                orig_dw(ev)
+            # Панель керування масштабом і відкріпленням візуалізатора
+            bar = QFrame()
+            bar.setFixedHeight(28)
+            bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #393b40;")
+            bl = QHBoxLayout(bar)
+            bl.setContentsMargins(6, 2, 6, 2)
+            bl.setSpacing(4)
+            lbl = QLabel("🎨 Візуалізатор")
+            lbl.setStyleSheet("color: #cfd3dc; font-size: 8.5pt; font-weight: bold;")
+            bl.addWidget(lbl)
+            bl.addStretch()
 
-            self.view.wheelEvent = _dw
-
-    CodeDiagramDialog.__init__ = _vis_diag_init
-
-    # Налаштування головного спліттера для вільного розтягування вікна візуалізації на будь-яку ширину
-    def _vis_configure_splitters(self):
-        anim = getattr(self, "animation_widget", None)
-        if not anim:
-            return
-        sp = anim.parentWidget()
-        if isinstance(sp, QSplitter):
-            anim._vis_host_splitter = sp
-            sp.setChildrenCollapsible(True)
-            sp.setOpaqueResize(True)
-            sp.setHandleWidth(6)
-            sp.setStyleSheet(
-                "QSplitter::handle { background-color: #282a2e; } "
-                "QSplitter::handle:hover { background-color: #3574f0; }"
+            btn_css = (
+                "QToolButton { background: transparent; color: #cfd3dc; border: 1px solid transparent; "
+                "border-radius: 3px; padding: 1px 6px; font-size: 8.5pt; } "
+                "QToolButton:hover { background-color: #35373c; border-color: #4b4e54; }"
             )
-            for i in range(sp.count()):
-                w = sp.widget(i)
-                if w is not None:
-                    w.setMinimumWidth(0)
-                    w.setMinimumSize(0, 0)
-                    pol = w.sizePolicy()
-                    pol.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
-                    w.setSizePolicy(pol)
-            # Знімаємо приховані min-width з внутрішніх сторінок стеку, які блокують розтягування спліттера
-            for attr in ("home_center_widget", "editor_splitter", "tab_widget", "file_dock", "hierarchy_dock"):
-                sub = getattr(self, attr, None)
-                if sub is not None:
-                    sub.setMinimumWidth(0)
-                    sub.setMinimumSize(0, 0)
-                    pol = sub.sizePolicy()
-                    pol.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
-                    sub.setSizePolicy(pol)
-            idx_anim = sp.indexOf(anim)
-            if idx_anim >= 0:
-                sp.setStretchFactor(idx_anim, 2)
+            b_out = QToolButton()
+            b_out.setText("🔍-")
+            b_out.setToolTip("Зменшити (Ctrl+Коліщатко)")
+            b_out.setStyleSheet(btn_css)
+            b_out.clicked.connect(lambda: self.view.scale(0.85, 0.85))
+            bl.addWidget(b_out)
 
-        vsp = getattr(self, "workspace_vertical_splitter", None)
-        if isinstance(vsp, QSplitter):
-            vsp.setChildrenCollapsible(True)
-            vsp.setOpaqueResize(True)
-            vsp.setHandleWidth(6)
+            b_in = QToolButton()
+            b_in.setText("🔍+")
+            b_in.setToolTip("Збільшити (Ctrl+Коліщатко)")
+            b_in.setStyleSheet(btn_css)
+            b_in.clicked.connect(lambda: self.view.scale(1.18, 1.18))
+            bl.addWidget(b_in)
 
-    def _vis_mw_init(self, *args, **kwargs):
-        _orig_mw_init_vis(self, *args, **kwargs)
-        self._vis_configure_splitters()
-
-    def _vis_switch_to_project_mode(self):
-        _orig_switch_proj(self)
-        anim = getattr(self, "animation_widget", None)
-        sp = getattr(anim, "_vis_host_splitter", None) if anim else None
-        if sp and sp.indexOf(anim) >= 0:
-            sizes = sp.sizes()
-            idx = sp.indexOf(anim)
-            if idx < len(sizes) and sizes[idx] < 180:
-                total = max(sum(sizes), 1200)
-                vis_w = max(320, int(total * 0.30))
-                rem = max(0, total - vis_w)
-                f_w = min(sizes[0], int(rem * 0.28)) if len(sizes) > 0 else 250
-                c_w = max(200, rem - f_w)
-                new_sizes = [0] * len(sizes)
-                if len(new_sizes) > 0:
-                    new_sizes[0] = f_w
-                if len(new_sizes) > 1:
-                    new_sizes[1] = c_w
-                new_sizes[idx] = vis_w
-                sp.setSizes(new_sizes)
-
-    MainWindow._vis_configure_splitters = _vis_configure_splitters
-    MainWindow.__init__ = _vis_mw_init
-    MainWindow.switch_to_project_mode = _vis_switch_to_project_mode
+            b_fit = QToolButton()
+            b_fit.setText("⊡ Fit")
+            b_fit.setToolTip("Вписати у вікно та скинути масштаб")
+            b_fit.setStyleSheet(btn_css)
+            b_fit.clicked.connect(self._enh_fit_view)
+            bl.addWidget(b_fit)
 
 
-_install_visualization_free_resize()
+            if self.layout():
+                self.layout().insertWidget(0, bar)
+
+            # Ctrl + Wheel зум на полотні візуалізатора
+            self.view.viewport().installEventFilter(self)
+
+        def _enh_event_filter(self, obj, event):
+            if hasattr(self, "view") and obj is self.view.viewport() and event.type() == _enh_QEvent.Type.Wheel:
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    factor = 1.15 if event.angleDelta().y() > 0 else 0.87
+                    self.view.scale(factor, factor)
+                    return True
+            return QWidget.eventFilter(self, obj, event)
+
+        def _enh_fit_view(self):
+            self.view.resetTransform()
+            rect = self.scene.itemsBoundingRect()
+            if not rect.isEmpty():
+                self.view.fitInView(rect.adjusted(-20, -20, 20, 20), Qt.AspectRatioMode.KeepAspectRatio)
+
+        AdaptiveAnimationWidget.__init__ = _enh_anim_init
+        AdaptiveAnimationWidget.eventFilter = _enh_event_filter
+        AdaptiveAnimationWidget._enh_fit_view = _enh_fit_view
+
+    if hasattr(CodeDiagramDialog, "__init__"):
+        _orig_cd_init = CodeDiagramDialog.__init__
+
+        def _enh_cd_init(self, filepath: str, code: str, parent=None):
+            _orig_cd_init(self, filepath, code, parent)
+            self.setWindowFlags(
+                self.windowFlags()
+                | Qt.WindowType.WindowMinimizeButtonHint
+                | Qt.WindowType.WindowMaximizeButtonHint
+            )
+            self.setSizeGripEnabled(True)
+            self.setMinimumSize(420, 300)
+            if hasattr(self, "view") and self.view:
+                self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+
+        CodeDiagramDialog.__init__ = _enh_cd_init
+
+    # --- B. Доповнення HierarchyToolWidget: Pin Tab, Sort A-Z, Scope, Export, Close ---
+    _orig_htw_init = HierarchyToolWidget.__init__
+    _orig_htw_refresh = HierarchyToolWidget.refresh_current
+
+    def _enh_htw_init(self, main_window, parent=None):
+        _orig_htw_init(self, main_window, parent)
+        self.pinned_tabs = []  # [{"title": str, "mode": str, "symbol": str, "scope": str}]
+        self.sort_alpha = False
+        self.scope_filter = "All"
+
+        btn_style = (
+            "QToolButton { background: transparent; color: #a0a6b2; border: 1px solid transparent; "
+            "border-radius: 3px; padding: 2px 5px; font-size: 9pt; } "
+            "QToolButton:hover { background-color: #2b2d30; color: #ffffff; } "
+            "QToolButton:checked { background-color: #2e436e; color: #ffffff; border: 1px solid #3574f0; }"
+        )
+
+        extra_bar = QFrame()
+        extra_bar.setFixedHeight(28)
+        extra_bar.setStyleSheet("background-color: #1f2125; border-bottom: 1px solid #282a2e;")
+        el = QHBoxLayout(extra_bar)
+        el.setContentsMargins(6, 2, 6, 2)
+        el.setSpacing(4)
+
+        self.btn_pin_tab = QToolButton()
+        self.btn_pin_tab.setText("📌")
+        self.btn_pin_tab.setToolTip("Pin Tab (зберегти поточну ієрархію)")
+        self.btn_pin_tab.setStyleSheet(btn_style)
+        self.btn_pin_tab.clicked.connect(self._pin_current_tab)
+        el.addWidget(self.btn_pin_tab)
+
+        self.pinned_combo = QComboBox()
+        self.pinned_combo.setMinimumWidth(90)
+        self.pinned_combo.setStyleSheet("background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 3px; padding: 1px 4px; font-size: 8.5pt;")
+        self.pinned_combo.addItem("Active")
+        self.pinned_combo.currentIndexChanged.connect(self._on_pinned_selected)
+        el.addWidget(self.pinned_combo, 1)
+
+        self.btn_sort_alpha = QToolButton()
+        self.btn_sort_alpha.setText("A↓Z")
+        self.btn_sort_alpha.setToolTip("Sort Alphabetically")
+        self.btn_sort_alpha.setCheckable(True)
+        self.btn_sort_alpha.setStyleSheet(btn_style)
+        self.btn_sort_alpha.clicked.connect(self._toggle_sort_alpha)
+        el.addWidget(self.btn_sort_alpha)
+
+        self.scope_combo = QComboBox()
+        self.scope_combo.setStyleSheet("background-color: #2b2d30; color: #dfe1e5; border: 1px solid #393b40; border-radius: 3px; padding: 1px 4px; font-size: 8.5pt;")
+        self.scope_combo.addItems(["All", "Project", "Test", "This class"])
+        self.scope_combo.setToolTip("Scope Filter")
+        self.scope_combo.currentTextChanged.connect(self._on_scope_changed)
+        el.addWidget(self.scope_combo)
+
+        btn_export = QToolButton()
+        btn_export.setText("💾")
+        btn_export.setToolTip("Export Hierarchy to Text File")
+        btn_export.setStyleSheet(btn_style)
+        btn_export.clicked.connect(self._export_to_text)
+        el.addWidget(btn_export)
+
+        btn_close = QToolButton()
+        btn_close.setText("✕")
+        btn_close.setToolTip("Close Hierarchy Tool Window")
+        btn_close.setStyleSheet(btn_style)
+        btn_close.clicked.connect(self._close_panel)
+        el.addWidget(btn_close)
+
+        if self.layout():
+            self.layout().insertWidget(1, extra_bar)
+
+    def _htw_pin_current(self):
+        if not self.current_symbol:
+            return
+        label = f"{self.current_mode}:{self.current_symbol}"
+        self.pinned_tabs.append({
+            "title": label,
+            "mode": self.current_mode,
+            "symbol": self.current_symbol,
+            "scope": self.scope_filter,
+        })
+        self.pinned_combo.addItem(f"📌 {label}")
+        self.pinned_combo.setCurrentIndex(self.pinned_combo.count() - 1)
+
+    def _htw_on_pinned(self, idx: int):
+        if idx <= 0 or idx - 1 >= len(self.pinned_tabs):
+            return
+        entry = self.pinned_tabs[idx - 1]
+        self.scope_filter = entry["scope"]
+        self.show_hierarchy(entry["mode"], entry["symbol"])
+
+    def _htw_toggle_sort(self):
+        self.sort_alpha = self.btn_sort_alpha.isChecked()
+        self.refresh_current()
+
+    def _htw_on_scope(self, text: str):
+        self.scope_filter = text or "All"
+        self.refresh_current()
+
+    def _htw_export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export Hierarchy", "hierarchy.txt", "Text Files (*.txt)")
+        if not path:
+            return
+        lines = []
+
+        def _walk(item, depth=0):
+            lines.append(("  " * depth) + item.text(0))
+            for i in range(item.childCount()):
+                _walk(item.child(i), depth + 1)
+
+        for i in range(self.tree.topLevelItemCount()):
+            _walk(self.tree.topLevelItem(i), 0)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+
+    def _htw_close(self):
+        if hasattr(self.main_window, "hierarchy_dock") and self.main_window.hierarchy_dock:
+            self.main_window.hierarchy_dock.hide()
+
+    def _enh_htw_refresh(self):
+        _orig_htw_refresh(self)
+        # Фільтрація Scope та сортування A-Z поверх побудованого дерева
+        scope = getattr(self, "scope_filter", "All")
+        if scope != "All" and self.tree.topLevelItemCount() > 0:
+            def _filter_node(item):
+                for idx in range(item.childCount() - 1, -1, -1):
+                    _filter_node(item.child(idx))
+                txt = item.text(0).lower()
+                if scope == "Test" and "test" not in txt and item.childCount() == 0 and item.parent() is not None:
+                    item.parent().removeChild(item)
+                elif scope == "This class" and self.current_symbol and self.current_symbol.lower() not in txt and item.childCount() == 0 and item.parent() is not None:
+                    item.parent().removeChild(item)
+
+            for i in range(self.tree.topLevelItemCount()):
+                _filter_node(self.tree.topLevelItem(i))
+
+        if getattr(self, "sort_alpha", False):
+            self.tree.sortItems(0, Qt.SortOrder.AscendingOrder)
+
+    HierarchyToolWidget.__init__ = _enh_htw_init
+    HierarchyToolWidget._pin_current_tab = _htw_pin_current
+    HierarchyToolWidget._on_pinned_selected = _htw_on_pinned
+    HierarchyToolWidget._toggle_sort_alpha = _htw_toggle_sort
+    HierarchyToolWidget._on_scope_changed = _htw_on_scope
+    HierarchyToolWidget._export_to_text = _htw_export
+    HierarchyToolWidget._close_panel = _htw_close
+    HierarchyToolWidget.refresh_current = _enh_htw_refresh
+
+    # --- C. Розширення MainWindow: гнучкий спліттер візуалізації + швидка навігація ---
+    _orig_mw_init_2 = MainWindow.__init__
+    _orig_mw_nav_2 = MainWindow.build_navigate_submenu
+    _orig_mw_view_2 = MainWindow.build_view_submenu
+    _orig_mw_sc_2 = MainWindow.setup_global_shortcuts
+    _orig_mw_save_2 = MainWindow.save_file
+
+    def _enh_mw_init(self, *args, **kwargs):
+        _orig_mw_init_2(self, *args, **kwargs)
+        self._recent_locations = []
+        self._recent_changes = []
+        self._last_saved_snapshots = {}
+
+        # Робимо центральний спліттер і візуалізатор повністю вільно розтягуваними
+        if hasattr(self, "file_dock") and self.file_dock:
+            self.file_dock.setMinimumWidth(0)
+        if hasattr(self, "hierarchy_dock") and self.hierarchy_dock:
+            self.hierarchy_dock.setMinimumWidth(0)
+        if hasattr(self, "animation_widget") and self.animation_widget:
+            self.animation_widget.setMinimumWidth(0)
+            p_split = self.animation_widget.parentWidget()
+            if isinstance(p_split, QSplitter):
+                p_split.setChildrenCollapsible(True)
+                p_split.setHandleWidth(6)
+                p_split.setStyleSheet(
+                    "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
+                    "QSplitter::handle:hover { background-color: #3574f0; }"
+                )
+                idx_anim = p_split.indexOf(self.animation_widget)
+                if idx_anim >= 0:
+                    p_split.setStretchFactor(idx_anim, 2)
+
+        # Трекінг відвіданих та редагованих локацій
+        if hasattr(self, "tab_widget") and self.tab_widget:
+            self.tab_widget.currentChanged.connect(self._record_current_location)
+
+    def _enh_record_location(self, edited: bool = False):
+        ed = self.current_editor() if hasattr(self, "current_editor") else None
+        if not ed:
+            return
+        fp = self.file_paths.get(ed, "")
+        if not fp:
+            return
+        line = ed.textCursor().blockNumber() + 1
+        blk = ed.document().findBlockByNumber(max(0, line - 1))
+        snippet = blk.text() if blk.isValid() else ""
+        if not hasattr(self, "_recent_locations"):
+            self._recent_locations = []
+        if self._recent_locations:
+            last = self._recent_locations[-1]
+            if last.get("path") == fp and abs(last.get("line", 0) - line) <= 3:
+                if edited:
+                    last["edited"] = True
+                last["line"] = line
+                last["snippet"] = snippet
+                return
+        self._recent_locations.append({"path": fp, "line": line, "snippet": snippet, "edited": bool(edited)})
+        if len(self._recent_locations) > 60:
+            self._recent_locations.pop(0)
+
+    def _enh_save_file(self):
+        ed = self.current_editor() if hasattr(self, "current_editor") else None
+        fp = self.file_paths.get(ed, "") if ed else ""
+        old_txt = ""
+        if fp:
+            old_txt = self._last_saved_snapshots.get(fp, "")
+            if not old_txt and os.path.exists(fp):
+                try:
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                        old_txt = f.read()
+                except Exception:
+                    old_txt = ""
+        _orig_mw_save_2(self)
+        if ed:
+            fp_after = self.file_paths.get(ed, fp)
+            new_txt = ed.toPlainText()
+            if fp_after and old_txt != new_txt:
+                diff_lines = list(_enh_difflib.unified_diff(
+                    old_txt.splitlines(), new_txt.splitlines(),
+                    fromfile="before", tofile="after", lineterm=""
+                ))
+                if not hasattr(self, "_recent_changes"):
+                    self._recent_changes = []
+                self._recent_changes.append({
+                    "path": fp_after,
+                    "time": time.strftime("%H:%M:%S"),
+                    "diff": "\n".join(diff_lines[:200]),
+                })
+                if len(self._recent_changes) > 40:
+                    self._recent_changes.pop(0)
+            if fp_after:
+                self._last_saved_snapshots[fp_after] = new_txt
+            self._record_current_location(edited=True)
+
+    def _enh_open_file_structure(self):
+        ed = self.current_editor()
+        if not ed:
+            QMessageBox.information(self, "File Structure", "Немає відкритого файлу в редакторі.")
+            return
+        fp = self.file_paths.get(ed, "")
+        dlg = FileStructurePopup(self, fp, ed.toPlainText(), parent=self)
+        dlg.exec()
+
+    def _enh_open_select_in(self):
+        ed = self.current_editor()
+        fp = self.file_paths.get(ed, "") if ed else ""
+        if not fp or not os.path.exists(fp):
+            QMessageBox.information(self, "Select In", "Файл ще не збережено на диску.")
+            return
+        opts = ["1. Project View (Дерево проєкту)", "2. File Explorer / Finder", "3. Terminal (папка файлу)"]
+        choice, ok = QInputDialog.getItem(self, "Select In... (Alt+F1)", "Оберіть панель:", opts, 0, False)
+        if not ok or not choice:
+            return
+        if choice.startswith("1."):
+            if hasattr(self, "file_dock") and not self.file_dock.isVisible():
+                self.toggle_project_panel()
+            if hasattr(self, "fs_model") and hasattr(self, "tree_view"):
+                idx = self.fs_model.index(fp)
+                if idx.isValid():
+                    self.tree_view.setCurrentIndex(idx)
+                    self.tree_view.scrollTo(idx)
+        elif choice.startswith("2."):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(fp)))
+        elif choice.startswith("3."):
+            if hasattr(self, "toggle_bottom_tool_panel"):
+                self.toggle_bottom_tool_panel("terminal")
+                if hasattr(self, "terminal_widget") and self.terminal_widget:
+                    self.terminal_widget.set_working_directory(os.path.dirname(fp))
+
+    def _enh_open_file_path(self):
+        ed = self.current_editor()
+        fp = self.file_paths.get(ed, "") if ed else (self.project_path or "")
+        if not fp:
+            return
+        parts = []
+        cur = os.path.abspath(fp)
+        while cur and len(parts) < 12:
+            parts.append(cur)
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                break
+            cur = nxt
+        sel, ok = QInputDialog.getItem(self, "File Path (Ctrl+Alt+F12)", "Перейти до каталогу:", parts, 0, False)
+        if ok and sel:
+            folder = sel if os.path.isdir(sel) else os.path.dirname(sel)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _enh_open_recent_locations(self):
+        self._record_current_location(edited=False)
+        dlg = RecentLocationsDialog(self, getattr(self, "_recent_locations", []), parent=self)
+        dlg.exec()
+
+    def _enh_open_recent_changes(self):
+        dlg = RecentChangesDialog(self, getattr(self, "_recent_changes", []), parent=self)
+        dlg.exec()
+
+    def _enh_build_nav_submenu(self, nav_menu):
+        _orig_mw_nav_2(self, nav_menu)
+        nav_menu.addSeparator()
+        nav_menu.addAction("File Structure...\tCtrl+F12", self.open_file_structure_popup)
+        nav_menu.addAction("Select In...\tAlt+F1", self.open_select_in_popup)
+        nav_menu.addAction("File Path...\tCtrl+Alt+F12", self.open_file_path_popup)
+        nav_menu.addAction("Recent Locations...\tCtrl+Shift+E", self.open_recent_locations_popup)
+
+    def _enh_build_view_submenu(self, view_menu):
+        _orig_mw_view_2(self, view_menu)
+        view_menu.addAction("Recent Changes...\tAlt+Shift+C", self.open_recent_changes_popup)
+
+    def _enh_setup_shortcuts(self):
+        _orig_mw_sc_2(self)
+        for seq, cb in [
+            ("Ctrl+F12", self.open_file_structure_popup),
+            ("Alt+F1", self.open_select_in_popup),
+            ("Ctrl+Alt+F12", self.open_file_path_popup),
+            ("Ctrl+Shift+E", self.open_recent_locations_popup),
+            ("Alt+Shift+C", self.open_recent_changes_popup),
+        ]:
+            a = QAction(self)
+            a.setShortcut(QKeySequence(seq))
+            a.triggered.connect(cb)
+            self.addAction(a)
+
+    MainWindow.__init__ = _enh_mw_init
+    MainWindow.save_file = _enh_save_file
+    MainWindow._record_current_location = _enh_record_location
+    MainWindow.open_file_structure_popup = _enh_open_file_structure
+    MainWindow.open_select_in_popup = _enh_open_select_in
+    MainWindow.open_file_path_popup = _enh_open_file_path
+    MainWindow.open_recent_locations_popup = _enh_open_recent_locations
+    MainWindow.open_recent_changes_popup = _enh_open_recent_changes
+    MainWindow.build_navigate_submenu = _enh_build_nav_submenu
+    MainWindow.build_view_submenu = _enh_build_view_submenu
+    MainWindow.setup_global_shortcuts = _enh_setup_shortcuts
+
+
+_install_ide_enhancements()
+
+
+
+# ==============================================================================
+# 16. FULL LINE CODE COMPLETION (Python, JS/TS, CSS) + AUTO-IMPORT + SETTINGS
+# ==============================================================================
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QCheckBox,
+    QComboBox, QFormLayout, QGroupBox, QFrame, QToolButton, QMenu,
+    QInputDialog, QMessageBox, QSizePolicy as _fl_QSizePolicy
+)
+from PyQt6.QtGui import (
+    QAction, QColor, QFont, QPainter, QPen, QBrush, QTextCursor, QKeySequence
+)
+from PyQt6.QtCore import Qt, QTimer, QPoint, QPointF, QRectF, QEvent
+
+
+class FullLineCompletionEngine:
+    """Локальний контекстний рушій Full Line Code Completion для Python, JS/TS та CSS."""
+
+    STD_AUTO_IMPORTS = {
+        "math.": "import math",
+        "os.": "import os",
+        "sys.": "import sys",
+        "json.": "import json",
+        "re.": "import re",
+        "time.": "import time",
+        "random.": "import random",
+        "datetime.": "import datetime",
+        "Path(": "from pathlib import Path",
+        "Counter(": "from collections import Counter",
+        "defaultdict(": "from collections import defaultdict",
+        "dataclass": "from dataclasses import dataclass",
+        "Any": "from typing import Any",
+    }
+
+    @staticmethod
+    def detect_language(filepath: str) -> str:
+        ext = os.path.splitext((filepath or "").lower())[1]
+        if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+            return "js"
+        if ext in (".css", ".scss", ".less"):
+            return "css"
+        return "python"
+
+    @staticmethod
+    def _extract_python_context(code: str, cursor_line: int) -> dict:
+        ctx = {
+            "vars": [],
+            "lists": [],
+            "dicts": [],
+            "funcs": [],
+            "classes": [],
+            "imports": set(),
+            "in_func": None,
+            "func_args": [],
+        }
+        for line in code.splitlines():
+            s = line.strip()
+            if s.startswith("import "):
+                for part in s[7:].split(","):
+                    ctx["imports"].add(part.strip().split(" as ")[0].split(".")[0])
+            elif s.startswith("from ") and " import " in s:
+                mod = s[5:].split(" import ")[0].strip()
+                ctx["imports"].add(mod)
+                names = s.split(" import ", 1)[1]
+                for part in names.split(","):
+                    ctx["imports"].add(part.strip().split(" as ")[0])
+
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            # Fallback regex extraction for incomplete code
+            for m in re.finditer(r"^\s*([a-zA-Z_]\w*)\s*=\s*(\[|\{|.*)", code, re.M):
+                vname, rhs = m.group(1), m.group(2).strip()
+                if vname not in ctx["vars"]:
+                    ctx["vars"].append(vname)
+                if rhs.startswith("[") and vname not in ctx["lists"]:
+                    ctx["lists"].append(vname)
+                elif rhs.startswith("{") and vname not in ctx["dicts"]:
+                    ctx["dicts"].append(vname)
+            for m in re.finditer(r"^\s*def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)", code, re.M):
+                ctx["funcs"].append((m.group(1), [a.strip().split(":")[0].split("=")[0].strip() for a in m.group(2).split(",") if a.strip()]))
+            for m in re.finditer(r"^\s*class\s+([a-zA-Z_]\w*)", code, re.M):
+                ctx["classes"].append(m.group(1))
+            return ctx
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        if tgt.id not in ctx["vars"]:
+                            ctx["vars"].append(tgt.id)
+                        if isinstance(node.value, (ast.List, ast.ListComp)) and tgt.id not in ctx["lists"]:
+                            ctx["lists"].append(tgt.id)
+                        elif isinstance(node.value, (ast.Dict, ast.DictComp)) and tgt.id not in ctx["dicts"]:
+                            ctx["dicts"].append(tgt.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = [a.arg for a in node.args.args if a.arg != "self"]
+                ctx["funcs"].append((node.name, args))
+                start = getattr(node, "lineno", 0)
+                end = getattr(node, "end_lineno", start + 50)
+                if start <= cursor_line <= end:
+                    ctx["in_func"] = node.name
+                    ctx["func_args"] = args
+            elif isinstance(node, ast.ClassDef):
+                ctx["classes"].append(node.name)
+        return ctx
+
+    @classmethod
+    def suggest(
+        cls,
+        code: str,
+        line_prefix: str,
+        line_suffix: str,
+        filepath: str = "",
+        cursor_line: int = 1,
+        multiline: bool = True,
+        suppressed: set = None,
+    ) -> tuple:
+        """Повертає (suggestion_text, auto_import_line_or_None)."""
+        if line_suffix.strip():
+            return "", None
+
+        lang = cls.detect_language(filepath)
+        suppressed = suppressed or set()
+
+        if lang == "js":
+            sugg = cls._suggest_js(line_prefix, multiline)
+            if sugg and (line_prefix + sugg) not in suppressed:
+                return sugg, None
+            return "", None
+
+        if lang == "css":
+            sugg = cls._suggest_css(line_prefix)
+            if sugg and (line_prefix + sugg) not in suppressed:
+                return sugg, None
+            return "", None
+
+        ctx = cls._extract_python_context(code, cursor_line)
+        sugg, auto_imp = cls._suggest_python(line_prefix, ctx, multiline)
+        if not sugg:
+            return "", None
+        if (line_prefix + sugg) in suppressed:
+            return "", None
+        if auto_imp:
+            mod_key = auto_imp.replace("import ", "").split(" ")[-1]
+            if mod_key in ctx["imports"] or auto_imp in code:
+                auto_imp = None
+        return sugg, auto_imp
+
+    @staticmethod
+    def _suggest_js(line_prefix: str, multiline: bool) -> str:
+        s = line_prefix.lstrip()
+        indent = line_prefix[: len(line_prefix) - len(s)]
+        if s == "const ":
+            return "result = await fetchData();"
+        if s == "let ":
+            return "count = 0;"
+        if re.match(r"^console\.l\w*$", s):
+            tail = "console.log(result);"
+            return tail[len(s):]
+        if s.startswith("console.log("):
+            return '"Result:", result);'
+        if s.startswith("function ") and "(" not in s:
+            return "handleClick(event) {\n" + indent + "    return event;\n" + indent + "}" if multiline else "handleClick(event) {"
+        if s.startswith("if (") and not s.endswith(")"):
+            return "item !== null) {"
+        if s.startswith("for ("):
+            return "let i = 0; i < items.length; i++) {"
+        if s.startswith("async function"):
+            return " fetchData(url) {\n" + indent + "    const res = await fetch(url);\n" + indent + "    return await res.json();\n" + indent + "}" if multiline else " fetchData(url) {"
+        return ""
+
+    @staticmethod
+    def _suggest_css(line_prefix: str) -> str:
+        s = line_prefix.lstrip()
+        rules = {
+            "display:": " flex;",
+            "justify-content:": " center;",
+            "align-items:": " center;",
+            "flex-direction:": " column;",
+            "background-color:": " #1e1f22;",
+            "color:": " #dfdfdf;",
+            "border-radius:": " 6px;",
+            "padding:": " 8px 12px;",
+            "margin:": " 0 auto;",
+            "font-family:": " 'Segoe UI', sans-serif;",
+        }
+        for k, v in rules.items():
+            if s.endswith(k):
+                return v
+        if s == "dis":
+            return "play: flex;"
+        if s == "pos":
+            return "ition: relative;"
+        return ""
+
+    @classmethod
+    def _suggest_python(cls, line_prefix: str, ctx: dict, multiline: bool) -> tuple:
+        if not line_prefix:
+            return "", None
+        stripped = line_prefix.lstrip()
+        indent = line_prefix[: len(line_prefix) - len(stripped)]
+        first_var = ctx["vars"][0] if ctx["vars"] else (ctx["func_args"][0] if ctx["func_args"] else "x")
+        iterable = ctx["lists"][0] if ctx["lists"] else (ctx["dicts"][0] if ctx["dicts"] else "range(10)")
+
+        # 1. Порожній відступ після двокрапки (новий рядок всередині блоку)
+        if not stripped:
+            return "", None
+
+        # 2. Ввід чисел / input
+        if re.search(r"\bb\s*=\s*int\($", line_prefix):
+            return 'input("Enter another number: "))', None
+        if re.search(r"\bint\($", line_prefix):
+            return 'input("Enter a number: "))', None
+        if re.search(r"\bb\s*=\s*int$", line_prefix):
+            return '(input("Enter another number: "))', None
+        if re.search(r"\bint$", line_prefix):
+            return '(input("Enter a number: "))', None
+
+        # 3. Цикли for / while
+        m_for_var = re.match(r"^for\s+([a-zA-Z_]\w*)\s*$", stripped)
+        if m_for_var:
+            sp = "" if line_prefix.endswith(" ") else " "
+            var = m_for_var.group(1)
+            if multiline:
+                return f"{sp}in {iterable}:\n{indent}    print({var})", None
+            return f"{sp}in {iterable}:", None
+
+        m_for_in = re.match(r"^for\s+([a-zA-Z_]\w*)\s+in\s*$", stripped)
+        if m_for_in:
+            sp = "" if line_prefix.endswith(" ") else " "
+            var = m_for_in.group(1)
+            if multiline:
+                return f"{sp}{iterable}:\n{indent}    print({var})", None
+            return f"{sp}{iterable}:", None
+
+        if stripped in ("for", "for "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            if multiline:
+                return f"{sp}item in {iterable}:\n{indent}    print(item)", None
+            return f"{sp}item in {iterable}:", None
+
+        if stripped in ("while", "while "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}{first_var} > 0:", None
+
+        # 4. Умови if / elif / else / try / with
+        if stripped == "if __name__":
+            return ' == "__main__":\n' + indent + "    main()" if multiline else ' == "__main__":', None
+        if stripped in ("if", "if "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}{first_var} is not None:", None
+        if stripped in ("elif", "elif "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}{first_var} == 0:", None
+        if stripped == "try":
+            return f":\n{indent}    pass\n{indent}except Exception as e:\n{indent}    print(e)" if multiline else ":", None
+        if stripped in ("except", "except "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}Exception as e:", None
+        if stripped in ("with", "with "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f'{sp}open("data.txt", "r", encoding="utf-8") as f:', None
+        if stripped.startswith("with open(") and not stripped.endswith(":"):
+            if stripped.endswith("with open("):
+                return '"data.txt", "r", encoding="utf-8") as f:', None
+            return ") as f:", None
+
+        # 5. Оголошення функцій та класів
+        if stripped in ("def", "def "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}process_data(items: list) -> list:", None
+        if re.match(r"^def\s+[a-zA-Z_]\w*\($", stripped):
+            return f"{first_var}):" if ctx["vars"] else "):", None
+        if re.match(r"^def\s+[a-zA-Z_]\w*\([^)]*$", stripped):
+            return "):", None
+        if stripped in ("class", "class "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            if multiline:
+                return f"{sp}Solution:\n{indent}    def __init__(self):", None
+            return f"{sp}Solution:", None
+
+        # 6. return / print / import
+        if stripped in ("return", "return "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}{first_var}", None
+        if stripped == "print":
+            return f'({first_var})', None
+        if stripped == "print(":
+            return f'f"{first_var} = {{{first_var}}}")', None
+        if stripped in ("import", "import "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}os", None
+        if stripped in ("from", "from "):
+            sp = "" if line_prefix.endswith(" ") else " "
+            return f"{sp}pathlib import Path", None
+
+        # 7. Звернення до модулів з Auto-Import
+        module_calls = {
+            "math.": ("sqrt(x)", "import math"),
+            "os.": ("path.exists(path)", "import os"),
+            "sys.": ("exit(0)", "import sys"),
+            "json.": ("dumps(data, ensure_ascii=False, indent=2)", "import json"),
+            "re.": ('findall(r"\\w+", text)', "import re"),
+            "time.": ("sleep(0.5)", "import time"),
+            "random.": ("randint(1, 100)", "import random"),
+            "datetime.": ("datetime.now()", "import datetime"),
+            "Path(": ('"data.txt")', "from pathlib import Path"),
+            "Counter(": (f"{iterable})", "from collections import Counter"),
+        }
+        for prefix_tok, (tail, imp) in module_calls.items():
+            if stripped.endswith(prefix_tok):
+                return tail, imp
+
+        # 8. Присвоєння змінної (var = )
+        m_assign = re.match(r"^([a-zA-Z_]\w*)\s*=\s*$", stripped)
+        if m_assign:
+            vname = m_assign.group(1).lower()
+            sp = "" if line_prefix.endswith(" ") else " "
+            if any(k in vname for k in ("list", "items", "arr", "nums", "res", "result")):
+                return f"{sp}[]", None
+            if any(k in vname for k in ("dict", "map", "cfg", "config", "data")):
+                return f"{sp}{{}}", None
+            if any(k in vname for k in ("count", "total", "idx", "sum", "n")):
+                return f"{sp}0", None
+            if any(k in vname for k in ("name", "text", "msg", "title", "path")):
+                return f'{sp}""', None
+            if any(k in vname for k in ("flag", "is_", "has_", "ok")):
+                return f"{sp}True", None
+            return f"{sp}None", None
+
+        # 9. Часткові префікси (коли користувач почав друкувати слово)
+        partial_map = {
+            "pr": f"int({first_var})",
+            "pri": f"nt({first_var})",
+            "prin": f"t({first_var})",
+            "ret": f"urn {first_var}",
+            "retu": f"rn {first_var}",
+            "retun": f" {first_var}",
+            "imp": "ort math",
+            "impo": "rt math",
+            "ran": "ge(10)",
+            "rang": "e(10)",
+            "len": f"({iterable})",
+            "sor": f"ted({iterable})",
+            "enu": f"merate({iterable})",
+        }
+        if stripped in partial_map:
+            return partial_map[stripped], None
+
+        return "", None
+
+
+class FullLineHoverBar(QFrame):
+    """Міні-панель при наведенні на Full Line пропозицію (зміна клавіші + перехід у налаштування)."""
+
+    def __init__(self, editor):
+        super().__init__(editor.viewport())
+        self.editor = editor
+        self.setObjectName("fullLineHoverBar")
+        self.setStyleSheet("""
+            QFrame#fullLineHoverBar {
+                background-color: #2b2d30;
+                border: 1px solid #4e5157;
+                border-radius: 5px;
+            }
+            QToolButton {
+                background: transparent;
+                color: #cfd3dc;
+                border: none;
+                padding: 2px 6px;
+                font-family: 'Segoe UI';
+                font-size: 8.5pt;
+            }
+            QToolButton:hover {
+                background-color: #35373c;
+                color: #ffffff;
+                border-radius: 3px;
+            }
+        """)
+        hl = QHBoxLayout(self)
+        hl.setContentsMargins(4, 2, 4, 2)
+        hl.setSpacing(2)
+
+        self.btn_key = QToolButton(self)
+        self.btn_key.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.key_menu = QMenu(self.btn_key)
+        for key_label in ("Tab", "Right", "Enter", "Custom..."):
+            act = self.key_menu.addAction(key_label)
+            act.triggered.connect(lambda _c=False, k=key_label: self._on_pick_key(k))
+        self.btn_key.setMenu(self.key_menu)
+        hl.addWidget(self.btn_key)
+
+        self.btn_cfg = QToolButton(self)
+        self.btn_cfg.setText("⚙")
+        self.btn_cfg.setToolTip("Full Line Completion Settings")
+        self.btn_cfg.clicked.connect(lambda: self.editor._open_fl_settings())
+        hl.addWidget(self.btn_cfg)
+
+        self.hide()
+
+    def _on_pick_key(self, label: str):
+        mw = getattr(self.editor, "main_window", None)
+        if not mw:
+            return
+        cfg = self.editor._get_fl_config()
+        if label == "Custom...":
+            cur = cfg.get("accept_key", "Tab")
+            txt, ok = QInputDialog.getText(self.editor, "Accept Shortcut", "Клавіша (Tab, Right, Enter, Ctrl+Space):", text=cur)
+            if ok and txt.strip():
+                cfg["accept_key"] = txt.strip()
+        else:
+            cfg["accept_key"] = label
+        self.editor.viewport().update()
+        self.sync_label()
+
+    def sync_label(self):
+        cfg = self.editor._get_fl_config()
+        k = cfg.get("accept_key", "Tab")
+        self.btn_key.setText(f"Accept: {k} ▾")
+        self.adjustSize()
+
+
+def _install_full_line_extension():
+    if getattr(_install_full_line_extension, "_installed", False):
+        return
+    _install_full_line_extension._installed = True
+
+    DEFAULT_FL_CONFIG = {
+        "enabled": True,
+        "mode": "Local",
+        "lang_python": True,
+        "lang_js": True,
+        "lang_css": True,
+        "multiline": True,
+        "sync_popup": True,
+        "auto_on_typing": True,
+        "model_updates": "Automatic",
+        "accept_key": "Tab",
+    }
+
+    def _mw_get_fl_config(self) -> dict:
+        if not hasattr(self, "_full_line_config") or not isinstance(self._full_line_config, dict):
+            self._full_line_config = dict(DEFAULT_FL_CONFIG)
+        return self._full_line_config
+
+    MainWindow.get_full_line_config = _mw_get_fl_config
+
+    def _ce_get_fl_config(self) -> dict:
+        mw = getattr(self, "main_window", None)
+        if mw and hasattr(mw, "get_full_line_config"):
+            return mw.get_full_line_config()
+        if not hasattr(self, "_local_fl_cfg"):
+            self._local_fl_cfg = dict(DEFAULT_FL_CONFIG)
+        return self._local_fl_cfg
+
+    def _ce_current_filepath(self) -> str:
+        mw = getattr(self, "main_window", None)
+        if mw and hasattr(mw, "file_paths"):
+            return mw.file_paths.get(self, "")
+        return ""
+
+    def _ce_apply_auto_import(self, imp_line: str):
+        if not imp_line:
+            return
+        text = self.toPlainText()
+        if imp_line in text:
+            return
+        cur = self.textCursor()
+        pos = cur.position()
+        lines = text.splitlines(keepends=True)
+        insert_idx = 0
+        for i, ln in enumerate(lines):
+            s = ln.strip()
+            if s.startswith("import ") or s.startswith("from ") or s.startswith("#") or not s:
+                insert_idx = i + 1
+            else:
+                break
+        offset = sum(len(lines[j]) for j in range(insert_idx))
+        ins_cur = QTextCursor(self.document())
+        ins_cur.setPosition(offset)
+        ins_cur.insertText(imp_line + "\n")
+        cur.setPosition(pos + len(imp_line) + 1)
+        self.setTextCursor(cur)
+
+    def _ce_update_ghost_fl(self, force: bool = False):
+        cfg = self._ce_get_fl_config()
+        mw = getattr(self, "main_window", None)
+        if mw and hasattr(mw, "is_plugin_enabled") and not mw.is_plugin_enabled("ai_full_line"):
+            self.ghost_text = ""
+            self.ghost_active = False
+            self._fl_auto_import = None
+            self.viewport().update()
+            return
+        if not cfg.get("enabled", True):
+            self.ghost_text = ""
+            self.ghost_active = False
+            self._fl_auto_import = None
+            self.viewport().update()
+            return
+        if not force and not cfg.get("auto_on_typing", True):
+            return
+
+        fp = _ce_current_filepath(self)
+        lang = FullLineCompletionEngine.detect_language(fp)
+        if lang == "python" and not cfg.get("lang_python", True):
+            return
+        if lang == "js" and not cfg.get("lang_js", True):
+            return
+        if lang == "css" and not cfg.get("lang_css", True):
+            return
+
+        cur = self.textCursor()
+        blk = cur.block()
+        col = cur.positionInBlock()
+        block_text = blk.text()
+        line_prefix = block_text[:col]
+        line_suffix = block_text[col:]
+        suppressed = getattr(self, "_fl_suppressed", set())
+
+        sugg, auto_imp = FullLineCompletionEngine.suggest(
+            self.toPlainText(),
+            line_prefix,
+            line_suffix,
+            filepath=fp,
+            cursor_line=blk.blockNumber() + 1,
+            multiline=cfg.get("multiline", True),
+            suppressed=suppressed,
+        )
+
+        # Fallback до першого елемента completer_popup, якщо рушій не повернув рядок
+        if not sugg and hasattr(self, "completer_popup") and self.completer_popup and self.completer_popup.isVisible():
+            comp = self.completer_popup.get_current_completion()
+            pref = self.text_under_cursor()
+            if comp and pref and comp.lower().startswith(pref.lower()) and len(comp) > len(pref):
+                sugg = comp[len(pref):]
+
+        self._fl_auto_import = auto_imp
+        if sugg:
+            self.ghost_text = sugg
+            self.ghost_active = True
+            self._fl_last_accepted = None
+            if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+                self._fl_hover_bar.sync_label()
+        else:
+            self.ghost_text = ""
+            self.ghost_active = False
+            if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+                self._fl_hover_bar.hide()
+
+        self.viewport().update()
+
+    def _ce_insert_inline_proposal(self) -> bool:
+        if not (getattr(self, "ghost_active", False) and getattr(self, "ghost_text", "")):
+            return False
+        sugg = self.ghost_text
+        auto_imp = getattr(self, "_fl_auto_import", None)
+        cur = self.textCursor()
+        start_pos = cur.position()
+        cur.insertText(sugg)
+        self.setTextCursor(cur)
+        if auto_imp:
+            _ce_apply_auto_import(self, auto_imp)
+        self._fl_last_accepted = (start_pos, sugg)
+        self.ghost_text = ""
+        self.ghost_active = False
+        self._fl_auto_import = None
+        if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+            self._fl_hover_bar.hide()
+        if hasattr(self, "completer_popup") and self.completer_popup:
+            self.completer_popup.hide()
+        self.viewport().update()
+        return True
+
+    def _ce_insert_inline_proposal_word(self) -> bool:
+        if not (getattr(self, "ghost_active", False) and getattr(self, "ghost_text", "")):
+            return False
+        m = re.match(r"(\s*\S+|\s+)", self.ghost_text)
+        part = m.group(1) if m else self.ghost_text
+        rest = self.ghost_text[len(part):]
+        cur = self.textCursor()
+        cur.insertText(part)
+        self.setTextCursor(cur)
+        self.ghost_text = rest
+        self.ghost_active = bool(rest)
+        if not rest and getattr(self, "_fl_auto_import", None):
+            _ce_apply_auto_import(self, self._fl_auto_import)
+            self._fl_auto_import = None
+        self.viewport().update()
+        return True
+
+    def _ce_insert_inline_proposal_line(self) -> bool:
+        if not (getattr(self, "ghost_active", False) and getattr(self, "ghost_text", "")):
+            return False
+        if "\n" in self.ghost_text:
+            first_line, rest = self.ghost_text.split("\n", 1)
+            part = first_line + "\n"
+        else:
+            part, rest = self.ghost_text, ""
+        cur = self.textCursor()
+        cur.insertText(part)
+        self.setTextCursor(cur)
+        self.ghost_text = rest
+        self.ghost_active = bool(rest)
+        if not rest and getattr(self, "_fl_auto_import", None):
+            _ce_apply_auto_import(self, self._fl_auto_import)
+            self._fl_auto_import = None
+        self.viewport().update()
+        return True
+
+    def _ce_open_fl_settings(self):
+        mw = getattr(self, "main_window", None)
+        if mw and hasattr(mw, "open_settings_dialog"):
+            mw.open_settings_dialog()
+
+    _orig_ce_init_fl = CodeEditor.__init__
+    _orig_ce_event_fl = CodeEditor.event
+    _orig_ce_key_fl = CodeEditor.keyPressEvent
+    _orig_ce_paint_fl = CodeEditor.paintEvent
+    _orig_ce_mouse_move_fl = getattr(CodeEditor, "mouseMoveEvent", None)
+    _orig_ce_upd_comp_fl = CodeEditor.update_completions
+
+    def _ce_init_fl(self):
+        _orig_ce_init_fl(self)
+        self._fl_suppressed = set()
+        self._fl_auto_import = None
+        self._fl_last_accepted = None
+        self._fl_hover_bar = FullLineHoverBar(self)
+        self._fl_timer = QTimer(self)
+        self._fl_timer.setSingleShot(True)
+        self._fl_timer.setInterval(30)
+        self._fl_timer.timeout.connect(lambda: _ce_update_ghost_fl(self, force=False))
+        self.textChanged.connect(lambda: self._fl_timer.start())
+
+    def _ce_matches_accept_key(self, event) -> bool:
+        cfg = _ce_get_fl_config(self)
+        acc = cfg.get("accept_key", "Tab")
+        k = event.key()
+        mods = event.modifiers()
+        if acc == "Tab":
+            return k == Qt.Key.Key_Tab and mods == Qt.KeyboardModifier.NoModifier
+        if acc == "Right":
+            return k == Qt.Key.Key_Right and mods == Qt.KeyboardModifier.NoModifier
+        if acc == "Enter":
+            return k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods == Qt.KeyboardModifier.NoModifier
+        return k == Qt.Key.Key_Tab and mods == Qt.KeyboardModifier.NoModifier
+
+    def _ce_event_fl(self, event):
+        if event.type() == QEvent.Type.KeyPress:
+            k = event.key()
+            mods = event.modifiers()
+            # Alt+Shift+\ -> ручний виклик Full Line
+            if (mods & Qt.KeyboardModifier.AltModifier) and (mods & Qt.KeyboardModifier.ShiftModifier) and k == Qt.Key.Key_Backslash:
+                _ce_update_ghost_fl(self, force=True)
+                return True
+            # Якщо активна Full Line підказка — перехоплюємо Tab / Right / Ctrl+Right / End / Esc ДО фокусної навігації Qt
+            if getattr(self, "ghost_active", False) and getattr(self, "ghost_text", ""):
+                if _ce_matches_accept_key(self, event):
+                    if _ce_insert_inline_proposal(self):
+                        return True
+                if k == Qt.Key.Key_Right and (mods & Qt.KeyboardModifier.ControlModifier):
+                    if _ce_insert_inline_proposal_word(self):
+                        return True
+                if k == Qt.Key.Key_End and mods == Qt.KeyboardModifier.NoModifier:
+                    if _ce_insert_inline_proposal_line(self):
+                        return True
+                if k == Qt.Key.Key_Escape:
+                    cur = self.textCursor()
+                    pref = cur.block().text()[:cur.positionInBlock()]
+                    self._fl_suppressed.add(pref + self.ghost_text)
+                    self.ghost_text = ""
+                    self.ghost_active = False
+                    if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+                        self._fl_hover_bar.hide()
+                    self.viewport().update()
+                    if hasattr(self, "completer_popup") and self.completer_popup:
+                        self.completer_popup.hide()
+                    return True
+        return _orig_ce_event_fl(self, event)
+
+    def _ce_key_press_fl(self, event):
+        if event.key() == Qt.Key.Key_Backspace and getattr(self, "_fl_last_accepted", None):
+            cur = self.textCursor()
+            blk_pref = cur.block().text()[:cur.positionInBlock()]
+            self._fl_suppressed.add(blk_pref)
+            self._fl_last_accepted = None
+        _orig_ce_key_fl(self, event)
+        if hasattr(self, "_fl_timer"):
+            self._fl_timer.start()
+
+    def _ce_upd_comp_fl(self, force=False):
+        _orig_ce_upd_comp_fl(self, force=force)
+        cfg = _ce_get_fl_config(self)
+        if cfg.get("sync_popup", True) and hasattr(self, "completer_popup") and self.completer_popup and self.completer_popup.isVisible():
+            if getattr(self, "ghost_active", False) and getattr(self, "ghost_text", ""):
+                cur = self.textCursor()
+                pref = cur.block().text()[:cur.positionInBlock()]
+                full_item = (pref + self.ghost_text).splitlines()[0]
+                if full_item and self.completer_popup.model.rowCount() > 0:
+                    first_txt = self.completer_popup.model.index(0, 0).data(Qt.ItemDataRole.DisplayRole)
+                    if first_txt != full_item:
+                        it_data = CompletionItemData(full_item, "f", "✨ Full Line")
+                        from PyQt6.QtGui import QStandardItem as _fl_QStandardItem
+                        row_it = _fl_QStandardItem(full_item)
+                        row_it.setData(it_data, Qt.ItemDataRole.UserRole)
+                        self.completer_popup.model.insertRow(0, row_it)
+
+    def _ce_paint_fl(self, event):
+        saved_ghost = getattr(self, "ghost_text", "")
+        saved_active = getattr(self, "ghost_active", False)
+        is_multiline = bool(saved_active and saved_ghost and "\n" in saved_ghost)
+        if is_multiline:
+            self.ghost_active = False
+        _orig_ce_paint_fl(self, event)
+        if is_multiline:
+            self.ghost_active = saved_active
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            f = self.font()
+            f.setItalic(True)
+            p.setFont(f)
+            p.setPen(QColor(150, 155, 165, 185))
+            fm = self.fontMetrics()
+            cr = self.cursorRect(self.textCursor())
+            lines = saved_ghost.split("\n")
+            x0 = cr.right() + 4
+            y0 = cr.top() + fm.ascent()
+            p.drawText(QPointF(x0, y0), lines[0])
+            line_h = fm.lineSpacing()
+            base_x = int(self.contentOffset().x() + 4)
+            for idx, ln in enumerate(lines[1:], 1):
+                p.drawText(QPointF(base_x, y0 + idx * line_h), ln)
+            p.end()
+
+        if saved_active and saved_ghost:
+            cr = self.cursorRect(self.textCursor())
+            first_ln = saved_ghost.split("\n")[0]
+            w = self.fontMetrics().horizontalAdvance(first_ln)
+            self._fl_ghost_rect = QRectF(cr.right() + 4, cr.top(), max(80, w + 180), cr.height() + 4)
+        else:
+            self._fl_ghost_rect = QRectF()
+
+    def _ce_mouse_move_fl(self, event):
+        if _orig_ce_mouse_move_fl:
+            _orig_ce_mouse_move_fl(self, event)
+        if getattr(self, "ghost_active", False) and hasattr(self, "_fl_ghost_rect") and not self._fl_ghost_rect.isEmpty():
+            pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+            if self._fl_ghost_rect.adjusted(-10, -10, 40, 16).contains(pos):
+                if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+                    self._fl_hover_bar.sync_label()
+                    bx = int(min(self.viewport().width() - self._fl_hover_bar.width() - 8, max(4, self._fl_ghost_rect.left())))
+                    by = int(max(4, self._fl_ghost_rect.top() - self._fl_hover_bar.height() - 4))
+                    self._fl_hover_bar.move(bx, by)
+                    self._fl_hover_bar.show()
+                return
+        if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
+            self._fl_hover_bar.hide()
+
+    CodeEditor.__init__ = _ce_init_fl
+    CodeEditor.event = _ce_event_fl
+    CodeEditor.keyPressEvent = _ce_key_press_fl
+    CodeEditor.update_completions = _ce_upd_comp_fl
+    CodeEditor.paintEvent = _ce_paint_fl
+    CodeEditor.mouseMoveEvent = _ce_mouse_move_fl
+    CodeEditor._get_fl_config = _ce_get_fl_config
+    CodeEditor._ce_get_fl_config = _ce_get_fl_config
+    CodeEditor._ce_current_filepath = _ce_current_filepath
+    CodeEditor._ce_apply_auto_import = _ce_apply_auto_import
+    CodeEditor._ce_update_ghost_fl = _ce_update_ghost_fl
+    CodeEditor.update_inline_ghost_suggestion = lambda self: _ce_update_ghost_fl(self, force=False)
+    CodeEditor.insert_inline_proposal = _ce_insert_inline_proposal
+    CodeEditor._ce_insert_inline_proposal = _ce_insert_inline_proposal
+    CodeEditor.insert_inline_proposal_word = _ce_insert_inline_proposal_word
+    CodeEditor.insert_inline_proposal_line = _ce_insert_inline_proposal_line
+    CodeEditor._open_fl_settings = _ce_open_fl_settings
+    CodeEditor._request_inline_completion = lambda self: _ce_update_ghost_fl(self, force=True)
+
+    # Додаємо сторінку налаштувань Editor | General | Code Completion | Inline у PyCharmSettingsDialog
+    _orig_sd_init = PyCharmSettingsDialog.__init__
+    _orig_sd_apply = PyCharmSettingsDialog._apply
+
+    def _sd_init_fl(self, main_window, parent=None):
+        _orig_sd_init(self, main_window, parent)
+        cfg = main_window.get_full_line_config() if hasattr(main_window, "get_full_line_config") else dict(DEFAULT_FL_CONFIG)
+
+        self.cat_list.addItem("Editor | Code Completion | Inline")
+        p_fl = QWidget()
+        fl_l = QVBoxLayout(p_fl)
+        self.chk_fl_enable = QCheckBox("Enable inline completion using language models")
+        self.chk_fl_enable.setChecked(cfg.get("enabled", True))
+        fl_l.addWidget(self.chk_fl_enable)
+
+        self.chk_fl_auto = QCheckBox("Enable automatic completion on typing (Alt+Shift+\\ when off)")
+        self.chk_fl_auto.setChecked(cfg.get("auto_on_typing", True))
+        fl_l.addWidget(self.chk_fl_auto)
+
+        self.chk_fl_multi = QCheckBox("Enable multi-line suggestions")
+        self.chk_fl_multi.setChecked(cfg.get("multiline", True))
+        fl_l.addWidget(self.chk_fl_multi)
+
+        self.chk_fl_sync = QCheckBox("Synchronize inline and popup completions")
+        self.chk_fl_sync.setChecked(cfg.get("sync_popup", True))
+        fl_l.addWidget(self.chk_fl_sync)
+
+        grp_lang = QGroupBox("Display Suggestions For")
+        gl = QHBoxLayout(grp_lang)
+        self.chk_fl_py = QCheckBox("Python (bundled)")
+        self.chk_fl_py.setChecked(cfg.get("lang_python", True))
+        self.chk_fl_js = QCheckBox("JavaScript / TypeScript")
+        self.chk_fl_js.setChecked(cfg.get("lang_js", True))
+        self.chk_fl_css = QCheckBox("CSS")
+        self.chk_fl_css.setChecked(cfg.get("lang_css", True))
+        gl.addWidget(self.chk_fl_py)
+        gl.addWidget(self.chk_fl_js)
+        gl.addWidget(self.chk_fl_css)
+        fl_l.addWidget(grp_lang)
+
+        frm = QFormLayout()
+        self.cb_fl_key = QComboBox()
+        self.cb_fl_key.addItems(["Tab", "Right", "Enter"])
+        self.cb_fl_key.setCurrentText(cfg.get("accept_key", "Tab"))
+        frm.addRow("Accept suggestion key:", self.cb_fl_key)
+        fl_l.addLayout(frm)
+        fl_l.addStretch(1)
+        self.pages.addWidget(p_fl)
+
+    def _sd_apply_fl(self):
+        _orig_sd_apply(self)
+        mw = self.main_window
+        if hasattr(mw, "get_full_line_config") and hasattr(self, "chk_fl_enable"):
+            cfg = mw.get_full_line_config()
+            cfg["enabled"] = self.chk_fl_enable.isChecked()
+            cfg["auto_on_typing"] = self.chk_fl_auto.isChecked()
+            cfg["multiline"] = self.chk_fl_multi.isChecked()
+            cfg["sync_popup"] = self.chk_fl_sync.isChecked()
+            cfg["lang_python"] = self.chk_fl_py.isChecked()
+            cfg["lang_js"] = self.chk_fl_js.isChecked()
+            cfg["lang_css"] = self.chk_fl_css.isChecked()
+            cfg["accept_key"] = self.cb_fl_key.currentText()
+
+    PyCharmSettingsDialog.__init__ = _sd_init_fl
+    PyCharmSettingsDialog._apply = _sd_apply_fl
+
+    # Підменю Code -> Code Completion
+    _orig_mw_code_fl = MainWindow.build_code_submenu
+
+    def _mw_build_code_fl(self, code_menu):
+        _orig_mw_code_fl(self, code_menu)
+        cc_menu = code_menu.addMenu("Code Completion")
+        cc_menu.addAction("Insert Inline Proposal\tTab", lambda: self.current_editor().insert_inline_proposal() if self.current_editor() else None)
+        cc_menu.addAction("Insert Inline Proposal's Word\tCtrl+Right", lambda: self.current_editor().insert_inline_proposal_word() if self.current_editor() else None)
+        cc_menu.addAction("Insert Inline Proposal's Line\tEnd", lambda: self.current_editor().insert_inline_proposal_line() if self.current_editor() else None)
+        cc_menu.addAction("Request Inline Completion\tAlt+Shift+\\", lambda: self.current_editor()._request_inline_completion() if self.current_editor() else None)
+
+    MainWindow.build_code_submenu = _mw_build_code_fl
+
+
+_install_full_line_extension()
+
+
+
+
+# ==============================================================================
+# РОЗШИРЕННЯ: ВІЗУАЛІЗАЦІЯ КОРТЕЖІВ (tuple), СЛОВНИКІВ (dict) ТА МНОЖИН (set)
+# З БЛОК-СХЕМАМИ (на основі скріншотів) БЕЗ ЗМІНИ БАЗОВОГО КОДУ
+# ==============================================================================
+
+def _install_collections_flowchart_extension():
+    if getattr(_install_collections_flowchart_extension, "_installed", False):
+        return
+    _install_collections_flowchart_extension._installed = True
+
+    from PyQt6.QtCore import Qt, QRectF, QPointF
+    from PyQt6.QtGui import QColor, QPen, QBrush, QFont, QFontMetrics, QPainter, QPainterPath, QPolygonF
+    from PyQt6.QtWidgets import QGraphicsObject, QGraphicsTextItem, QGraphicsRectItem, QGraphicsPathItem
+
+    def _add_rounded_rect(scene, static_list, x, y, w, h, rx, ry, bg_hex, border_hex, border_w=1.8, dashed=False):
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(float(x), float(y), float(w), float(h)), float(rx), float(ry))
+        pen = QPen(QColor(border_hex), float(border_w))
+        if dashed:
+            pen.setStyle(Qt.PenStyle.DashLine)
+        item = scene.addPath(path, pen, QBrush(QColor(bg_hex)))
+        static_list.append(item)
+        return item
+
+    def _add_text(scene, static_list, text, x, y, color_hex="#000000", font_family="Segoe UI", size=10, bold=False, center_in_w=None):
+        item = QGraphicsTextItem(str(text))
+        item.setDefaultTextColor(QColor(color_hex))
+        weight = QFont.Weight.Bold if bold else QFont.Weight.Normal
+        item.setFont(QFont(font_family, int(size), weight))
+        if center_in_w is not None:
+            tw = item.boundingRect().width()
+            item.setPos(float(x) + (float(center_in_w) - tw) / 2.0, float(y))
+        else:
+            item.setPos(float(x), float(y))
+        scene.addItem(item)
+        static_list.append(item)
+        return item
+
+    def _add_ortho_arrow(scene, static_list, points, color_hex="#000000", width=2.0, dashed=False):
+        if len(points) < 2:
+            return
+        pen = QPen(QColor(color_hex), float(width))
+        if dashed:
+            pen.setStyle(Qt.PenStyle.DashLine)
+        for i in range(len(points) - 1):
+            x1, y1 = points[i]
+            x2, y2 = points[i + 1]
+            line = scene.addLine(float(x1), float(y1), float(x2), float(y2), pen)
+            static_list.append(line)
+        x1, y1 = points[-2]
+        x2, y2 = points[-1]
+        angle = math.atan2(y2 - y1, x2 - x1)
+        sz = 8.0
+        p1 = QPointF(float(x2), float(y2))
+        p2 = QPointF(float(x2) - sz * math.cos(angle - math.pi / 6), float(y2) - sz * math.sin(angle - math.pi / 6))
+        p3 = QPointF(float(x2) - sz * math.cos(angle + math.pi / 6), float(y2) - sz * math.sin(angle + math.pi / 6))
+        head = scene.addPolygon(QPolygonF([p1, p2, p3]), QPen(QColor(color_hex)), QBrush(QColor(color_hex)))
+        static_list.append(head)
+
+    class AnimatedTupleBlock(QGraphicsObject):
+        def __init__(self, value, index, width=72, height=44, is_first=False, is_last=False, parent=None):
+            super().__init__(parent)
+            self.value = value
+            self.index = index
+            self.w = float(width)
+            self.h = float(height)
+            self.is_first = is_first
+            self.is_last = is_last
+            self.theme = "normal"
+            self.setTransformOriginPoint(self.w / 2.0, self.h / 2.0)
+
+        def boundingRect(self) -> QRectF:
+            return QRectF(-4, -4, self.w + 8, self.h + 28)
+
+        def paint(self, painter: QPainter, option, widget=None):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            bg = "#ECC94B" if self.theme == "active" else "#D6BCFA"
+            brd = "#B7791F" if self.theme == "active" else "#553C9A"
+            bw = 2.4 if self.theme == "active" else 1.8
+
+            rect = QRectF(0, 0, self.w, self.h)
+            painter.setBrush(QBrush(QColor(bg)))
+            painter.setPen(QPen(QColor(brd), bw))
+            if self.is_first or self.is_last:
+                path = QPainterPath()
+                r = 8.0
+                if self.is_first and self.is_last:
+                    path.addRoundedRect(rect, r, r)
+                elif self.is_first:
+                    path.moveTo(self.w, 0)
+                    path.lineTo(r, 0)
+                    path.quadTo(0, 0, 0, r)
+                    path.lineTo(0, self.h - r)
+                    path.quadTo(0, self.h, r, self.h)
+                    path.lineTo(self.w, self.h)
+                    path.closeSubpath()
+                else:
+                    path.moveTo(0, 0)
+                    path.lineTo(self.w - r, 0)
+                    path.quadTo(self.w, 0, self.w, r)
+                    path.lineTo(self.w, self.h - r)
+                    path.quadTo(self.w, self.h, self.w - r, self.h)
+                    path.lineTo(0, self.h)
+                    path.closeSubpath()
+                painter.drawPath(path)
+            else:
+                painter.drawRect(rect)
+
+            painter.setPen(QColor("#1A202C"))
+            painter.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            txt = repr(self.value) if isinstance(self.value, str) else str(self.value)
+            if len(txt) > 9:
+                txt = txt[:8] + "…"
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+
+            painter.setPen(QColor("#C53030"))
+            painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            painter.drawText(QRectF(0, self.h + 3, self.w, 18), Qt.AlignmentFlag.AlignCenter, f"[{self.index}]")
+
+    class AnimatedDictEntryBlock(QGraphicsObject):
+        def __init__(self, key, value, key_w=135, val_w=185, height=34, active=False, parent=None):
+            super().__init__(parent)
+            self.key = key
+            self.value = value
+            self.key_w = float(key_w)
+            self.val_w = float(val_w)
+            self.h = float(height)
+            self.gap = 34.0
+            self.active = active
+            self.total_w = self.key_w + self.gap + self.val_w
+            self.setTransformOriginPoint(self.total_w / 2.0, self.h / 2.0)
+
+        def boundingRect(self) -> QRectF:
+            return QRectF(-4, -4, self.total_w + 8, self.h + 8)
+
+        def paint(self, painter: QPainter, option, widget=None):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            k_bg = "#ECC94B" if self.active else "#FEEBC8"
+            k_brd = "#B7791F" if self.active else "#C05621"
+            v_bg = "#C6F6D5" if self.active else "#BEE3F8"
+            v_brd = "#2F855A" if self.active else "#2B6CB0"
+            arr_col = "#2F855A" if self.active else "#C05621"
+
+            k_rect = QRectF(0, 0, self.key_w, self.h)
+            painter.setBrush(QBrush(QColor(k_bg)))
+            painter.setPen(QPen(QColor(k_brd), 2.0 if self.active else 1.5))
+            painter.drawRoundedRect(k_rect, 7, 7)
+
+            k_txt = repr(self.key) if isinstance(self.key, str) else str(self.key)
+            if len(k_txt) > 13:
+                k_txt = k_txt[:12] + "…"
+            painter.setPen(QColor("#1A202C"))
+            painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            painter.drawText(k_rect, Qt.AlignmentFlag.AlignCenter, f"🔑 {k_txt}")
+
+            y_mid = self.h / 2.0
+            x_start = self.key_w + 4.0
+            x_end = self.key_w + self.gap - 4.0
+            painter.setPen(QPen(QColor(arr_col), 1.8))
+            painter.drawLine(QPointF(x_start, y_mid), QPointF(x_end, y_mid))
+            head = QPolygonF([
+                QPointF(x_end, y_mid),
+                QPointF(x_end - 7, y_mid - 4),
+                QPointF(x_end - 7, y_mid + 4),
+            ])
+            painter.setBrush(QBrush(QColor(arr_col)))
+            painter.drawPolygon(head)
+
+            v_rect = QRectF(self.key_w + self.gap, 0, self.val_w, self.h)
+            painter.setBrush(QBrush(QColor(v_bg)))
+            painter.setPen(QPen(QColor(v_brd), 2.0 if self.active else 1.5))
+            painter.drawRoundedRect(v_rect, 5, 5)
+
+            v_txt = repr(self.value) if isinstance(self.value, str) else str(self.value)
+            if len(v_txt) > 18:
+                v_txt = v_txt[:17] + "…"
+            prefix = "🔓 " if self.active else ""
+            painter.setPen(QColor("#1A202C"))
+            painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            painter.drawText(v_rect.adjusted(10, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"{prefix}{v_txt}")
+
+    class AnimatedSetBubble(QGraphicsObject):
+        def __init__(self, value, width=90, height=34, active=False, parent=None):
+            super().__init__(parent)
+            self.value = value
+            self.w = float(width)
+            self.h = float(height)
+            self.active = active
+            self.setTransformOriginPoint(self.w / 2.0, self.h / 2.0)
+
+        def boundingRect(self) -> QRectF:
+            return QRectF(-4, -4, self.w + 8, self.h + 8)
+
+        def paint(self, painter: QPainter, option, widget=None):
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            bg = "#ECC94B" if self.active else "#81E6D9"
+            brd = "#B7791F" if self.active else "#234E52"
+            rect = QRectF(0, 0, self.w, self.h)
+            painter.setBrush(QBrush(QColor(bg)))
+            painter.setPen(QPen(QColor(brd), 2.2 if self.active else 1.6))
+            painter.drawRoundedRect(rect, self.h / 2.0, self.h / 2.0)
+
+            txt = repr(self.value) if isinstance(self.value, str) else str(self.value)
+            if len(txt) > 12:
+                txt = txt[:11] + "…"
+            painter.setPen(QColor("#1A202C"))
+            painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt)
+
+    # --- 1. Розширення is_simple_math_code ---
+    _orig_is_simple_math = globals()["is_simple_math_code"]
+
+    def _col_is_simple_math(code_str: str) -> bool:
+        if not _orig_is_simple_math(code_str):
+            return False
+        try:
+            tree = ast.parse(code_str.strip())
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Tuple, ast.Subscript)):
+                    return False
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    if node.func.id in ("tuple", "dict", "set", "frozenset"):
+                        return False
+                if isinstance(node, ast.Attribute) and node.attr in (
+                    "add", "discard", "update", "union", "intersection", "difference",
+                    "get", "keys", "values", "items", "setdefault", "popitem", "count", "index"
+                ):
+                    return False
+        except Exception:
+            return False
+        return True
+
+    globals()["is_simple_math_code"] = _col_is_simple_math
+
+    # --- 2. Розширення extract_code_meta_info та CodeRunner ---
+    _orig_extract_meta = globals()["extract_code_meta_info"]
+
+    def _enrich_collection_meta(code_str: str, meta: dict) -> dict:
+        meta.setdefault("dict_lookups", [])
+        meta.setdefault("tuple_mutations", [])
+        meta.setdefault("set_ops", [])
+        if not code_str or not code_str.strip():
+            return meta
+        try:
+            tree = ast.parse(code_str.strip())
+        except Exception:
+            return meta
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                tgt_name = node.targets[0].id if (node.targets and isinstance(node.targets[0], ast.Name)) else None
+                if isinstance(node.value, ast.Subscript) and isinstance(node.value.value, ast.Name):
+                    try:
+                        key_s = ast.unparse(node.value.slice)
+                    except Exception:
+                        key_s = "key"
+                    meta["dict_lookups"].append({
+                        "dict": node.value.value.id,
+                        "key": key_s,
+                        "target": tgt_name or "val",
+                    })
+                elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
+                    if node.value.func.attr == "get" and isinstance(node.value.func.value, ast.Name) and node.value.args:
+                        try:
+                            key_s = ast.unparse(node.value.args[0])
+                        except Exception:
+                            key_s = "key"
+                        meta["dict_lookups"].append({
+                            "dict": node.value.func.value.id,
+                            "key": key_s,
+                            "target": tgt_name or "val",
+                        })
+                if node.targets and isinstance(node.targets[0], ast.Subscript) and isinstance(node.targets[0].value, ast.Name):
+                    meta["tuple_mutations"].append(node.targets[0].value.id)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in ("add", "discard", "remove", "update") and isinstance(node.func.value, ast.Name):
+                    meta["set_ops"].append({
+                        "set": node.func.value.id,
+                        "op": node.func.attr,
+                        "arg": ast.unparse(node.args[0]) if node.args else "x",
+                    })
+        return meta
+
+    def _col_extract_meta(code_str: str) -> dict:
+        meta = _orig_extract_meta(code_str)
+        return _enrich_collection_meta(code_str, meta)
+
+    globals()["extract_code_meta_info"] = _col_extract_meta
+
+    _orig_cr_analyze = CodeRunner._analyze_and_instrument
+
+    def _col_cr_analyze(self, tree: ast.AST) -> ast.AST:
+        res = _orig_cr_analyze(self, tree)
+        _enrich_collection_meta(self.code, self.meta_info)
+        return res
+
+    CodeRunner._analyze_and_instrument = _col_cr_analyze
+
+    # --- 3. Методи візуалізації та блок-схем для dict, set, tuple ---
+    def _draw_dict_card(self, name: str, d_val: dict, cx: float, y: float, active_keys: set) -> float:
+        items = list(d_val.items())[:6]
+        n = len(d_val)
+        key_w = 135
+        val_w = 185
+        row_h = 34
+        row_gap = 10
+        inner_w = key_w + 34 + val_w
+        box_w = max(430, inner_w + 90)
+        box_x = cx - box_w / 2.0
+
+        _add_text(self.scene, self.static_items, f"Словник (dict): {name} (пар: {n})", box_x + 4, y, "#C05621", "Segoe UI", 10, True)
+        badge_w = 148
+        _add_rounded_rect(self.scene, self.static_items, box_x + box_w - badge_w, y - 2, badge_w, 24, 6, 6, "#FEEBC8", "#FEEBC8", 1.0)
+        _add_text(self.scene, self.static_items, "доступ за ключем 🔑", box_x + box_w - badge_w, y + 1, "#C05621", "Segoe UI", 8.5, True, center_in_w=badge_w)
+
+        box_y = y + 30
+        rows_count = max(1, len(items))
+        box_h = 46 + rows_count * (row_h + row_gap)
+        _add_rounded_rect(self.scene, self.static_items, box_x, box_y, box_w, box_h, 14, 14, "#FFFDF7", "#DD6B20", 1.8)
+
+        _add_text(self.scene, self.static_items, "{", box_x + 14, box_y + box_h / 2.0 - 20, "#C05621", "Consolas", 20, True)
+        _add_text(self.scene, self.static_items, "}", box_x + box_w - 30, box_y + box_h / 2.0 - 20, "#C05621", "Consolas", 20, True)
+
+        col_x = box_x + (box_w - inner_w) / 2.0
+        _add_text(self.scene, self.static_items, "Ключ (унікальний)", col_x, box_y + 10, "#718096", "Segoe UI", 8.5, True)
+        _add_text(self.scene, self.static_items, "Значення", col_x + key_w + 34, box_y + 10, "#718096", "Segoe UI", 8.5, True)
+
+        cur_y = box_y + 34
+        if not items:
+            _add_text(self.scene, self.static_items, "(порожній словник)", box_x, cur_y + 4, "#718096", "Consolas", 9.5, False, center_in_w=box_w)
+        else:
+            for k, v in items:
+                is_act = (k in active_keys) or (repr(k) in active_keys) or (str(k) in active_keys)
+                blk = AnimatedDictEntryBlock(k, v, key_w=key_w, val_w=val_w, height=row_h, active=is_act)
+                blk.setPos(col_x, cur_y)
+                self.scene.addItem(blk)
+                self.static_items.append(blk)
+                cur_y += row_h + row_gap
+
+        return box_y + box_h
+
+    def _draw_set_card(self, name: str, s_val, cx: float, y: float, active_vals: set) -> float:
+        items = list(s_val)[:8]
+        n = len(s_val)
+        pill_widths = []
+        for it in items:
+            t = repr(it) if isinstance(it, str) else str(it)
+            if len(t) > 12:
+                t = t[:11] + "…"
+            pill_widths.append(max(74, len(t) * 8 + 26))
+
+        gap = 12
+        row1_w = sum(pill_widths[:4]) + max(0, len(pill_widths[:4]) - 1) * gap
+        row2_w = sum(pill_widths[4:]) + max(0, len(pill_widths[4:]) - 1) * gap if len(pill_widths) > 4 else 0
+        inner_w = max(340, row1_w, row2_w)
+        box_w = inner_w + 90
+        box_x = cx - box_w / 2.0
+
+        kind_lbl = "frozenset" if isinstance(s_val, frozenset) else "set"
+        _add_text(self.scene, self.static_items, f"Множина ({kind_lbl}): {name} (унікальних: {n})", box_x + 4, y, "#234E52", "Segoe UI", 10, True)
+        badge_w = 188
+        _add_rounded_rect(self.scene, self.static_items, box_x + box_w - badge_w, y - 2, badge_w, 24, 6, 6, "#B2F5EA", "#B2F5EA", 1.0)
+        _add_text(self.scene, self.static_items, "без індексів • унікальні ★", box_x + box_w - badge_w, y + 1, "#234E52", "Segoe UI", 8.5, True, center_in_w=badge_w)
+
+        box_y = y + 32
+        rows = 2 if len(items) > 4 else 1
+        box_h = 84 + (44 if rows == 2 else 0)
+        _add_rounded_rect(self.scene, self.static_items, box_x + 28, box_y, box_w - 56, box_h, 42, 42, "#E6FFFA", "#285E61", 1.8, dashed=True)
+
+        _add_text(self.scene, self.static_items, "{", box_x + 4, box_y + box_h / 2.0 - 20, "#234E52", "Consolas", 20, True)
+        _add_text(self.scene, self.static_items, "}", box_x + box_w - 24, box_y + box_h / 2.0 - 20, "#234E52", "Consolas", 20, True)
+
+        if not items:
+            _add_text(self.scene, self.static_items, "(порожня множина)", box_x, box_y + 18, "#285E61", "Consolas", 9.5, False, center_in_w=box_w)
+        else:
+            for r_idx, chunk_idx in enumerate([slice(0, 4), slice(4, 8)]):
+                chunk = items[chunk_idx]
+                widths = pill_widths[chunk_idx]
+                if not chunk:
+                    continue
+                rw = sum(widths) + (len(chunk) - 1) * gap
+                px = cx - rw / 2.0
+                py = box_y + 16 + r_idx * 42 + (0 if r_idx == 1 else 0)
+                for j, (it, pw) in enumerate(zip(chunk, widths)):
+                    y_off = 4 if (j % 2 == 1 and rows == 1) else 0
+                    is_act = (it in active_vals) or (repr(it) in active_vals) or (str(it) in active_vals)
+                    bub = AnimatedSetBubble(it, width=pw, height=32, active=is_act)
+                    bub.setPos(px, py + y_off)
+                    self.scene.addItem(bub)
+                    self.static_items.append(bub)
+                    px += pw + gap
+
+        _add_text(
+            self.scene, self.static_items,
+            "Позицій [0], [1] немає — дублікати автоматично відфільтровані",
+            box_x, box_y + box_h - 26, "#285E61", "Segoe UI", 8.5, False, center_in_w=box_w
+        )
+        return box_y + box_h
+
+    def _draw_tuple_card(self, name: str, t_val: tuple, cx: float, y: float, active_indices: set) -> float:
+        items = list(t_val)[:8]
+        n = len(t_val)
+        cell_w = 72
+        cell_h = 44
+        inner_w = max(cell_w, len(items) * cell_w)
+        cap_w = max(320, inner_w + 96)
+        box_w = max(440, cap_w + 46)
+        box_x = cx - box_w / 2.0
+
+        _add_text(self.scene, self.static_items, f"Кортеж (tuple): {name} (довжина {n})", box_x + 4, y, "#44337A", "Segoe UI", 10, True)
+        badge_w = 112
+        _add_rounded_rect(self.scene, self.static_items, box_x + box_w - badge_w, y - 2, badge_w, 24, 6, 6, "#E9D8FD", "#E9D8FD", 1.0)
+        _add_text(self.scene, self.static_items, "незмінний 🔒", box_x + box_w - badge_w, y + 1, "#553C9A", "Segoe UI", 8.5, True, center_in_w=badge_w)
+
+        cap_x = cx - cap_w / 2.0 - 10
+        cap_y = y + 32
+        cap_h = 84
+        _add_rounded_rect(self.scene, self.static_items, cap_x, cap_y, cap_w, cap_h, 22, 22, "#FAF5FF", "#553C9A", 2.2)
+
+        _add_text(self.scene, self.static_items, "(", cap_x + 14, cap_y + 18, "#553C9A", "Consolas", 18, True)
+        _add_text(self.scene, self.static_items, ")", cap_x + cap_w - 30, cap_y + 18, "#553C9A", "Consolas", 18, True)
+        _add_text(self.scene, self.static_items, "🔒", cap_x + cap_w + 8, cap_y + 24, "#DD6B20", "Segoe UI Emoji", 14, False)
+
+        start_x = cap_x + (cap_w - inner_w) / 2.0
+        if not items:
+            _add_text(self.scene, self.static_items, "(порожній кортеж)", cap_x, cap_y + 26, "#553C9A", "Consolas", 9.5, False, center_in_w=cap_w)
+        else:
+            for idx, val in enumerate(items):
+                blk = AnimatedTupleBlock(val, idx, width=cell_w, height=cell_h, is_first=(idx == 0), is_last=(idx == len(items) - 1))
+                if idx in active_indices:
+                    blk.theme = "active"
+                blk.setPos(start_x + idx * cell_w, cap_y + 12)
+                self.scene.addItem(blk)
+                self.static_items.append(blk)
+
+        return cap_y + cap_h
+
+    def _draw_dict_flowchart(self, name: str, d_val: dict, variables: dict, meta_info: dict, cx: float, y: float):
+        lookups = [lk for lk in meta_info.get("dict_lookups", []) if lk.get("dict") == name]
+        if lookups:
+            lk = lookups[0]
+            raw_key = lk.get("key", "'key'")
+            tgt = lk.get("target", "val")
+            try:
+                eval_k = self._safe_eval(raw_key, variables, raw_key.strip("\"'"))
+            except Exception:
+                eval_k = raw_key.strip("\"'")
+            found = eval_k in d_val
+            res_val = d_val.get(eval_k, None)
+
+            line_sep = self.scene.addLine(cx - 260, y, cx + 260, y, QPen(QColor("#CBD5E0"), 1.2))
+            self.static_items.append(line_sep)
+            y += 16
+
+            top_w, top_h = 260, 40
+            top_x = cx - top_w / 2.0
+            r_top = QGraphicsRectItem(top_x, y, top_w, top_h)
+            r_top.setBrush(QBrush(QColor("#FFF5EB")))
+            r_top.setPen(QPen(QColor("#C05621"), 1.8))
+            self.scene.addItem(r_top)
+            self.static_items.append(r_top)
+            _add_text(self.scene, self.static_items, f"{tgt} = {name}[🔑 {raw_key}]", top_x, y + 9, "#1A202C", "Consolas", 10, True, center_in_w=top_w)
+
+            d_cy = y + top_h + 62
+            _add_ortho_arrow(self.scene, self.static_items, [(cx, y + top_h), (cx, d_cy - 36)], "#000000", 2.0)
+            dw, dh = self._draw_diamond(cx, d_cy, 270, 72, f"🔑 {raw_key} in {name}?", "#FEFCBF", "#B7791F", 2.0)
+
+            # Гілка ні -> KeyError
+            err_x = cx + dw / 2.0 + 30
+            err_y = d_cy + 46
+            err_w = 180
+            _add_ortho_arrow(self.scene, self.static_items, [(cx + dw / 2.0, d_cy), (err_x + err_w / 2.0, d_cy), (err_x + err_w / 2.0, err_y)], "#C53030", 2.0)
+            _add_text(self.scene, self.static_items, "ні", cx + dw / 2.0 + 44, d_cy - 22, "#C53030", "Segoe UI", 9.5, True)
+            self._draw_parallelogram(err_x, err_y, err_w, 42, "🔒 KeyError", "#FED7D7", "#C53030")
+
+            # Гілка так -> знайдено
+            ok_y = d_cy + dh / 2.0 + 36
+            ok_w, ok_h = 250, 42
+            ok_x = cx - ok_w / 2.0
+            _add_ortho_arrow(self.scene, self.static_items, [(cx, d_cy + dh / 2.0), (cx, ok_y)], "#2F855A", 2.0)
+            _add_text(self.scene, self.static_items, "так", cx + 10, d_cy + dh / 2.0 + 6, "#2F855A", "Segoe UI", 9.5, True)
+
+            r_ok = QGraphicsRectItem(ok_x, ok_y, ok_w, ok_h)
+            r_ok.setBrush(QBrush(QColor("#C6F6D5" if found else "#EDF2F7")))
+            r_ok.setPen(QPen(QColor("#2F855A" if found else "#718096"), 1.8))
+            self.scene.addItem(r_ok)
+            self.static_items.append(r_ok)
+            val_repr = repr(res_val) if isinstance(res_val, str) else str(res_val)
+            _add_text(self.scene, self.static_items, f"🔓 {tgt} = {val_repr}" if found else "KeyError", ok_x, ok_y + 10, "#1A202C", "Consolas", 10, True, center_in_w=ok_w)
+
+            # Синя зворотна стрілка
+            loop_x = min(ok_x, cx - dw / 2.0) - 42
+            _add_ortho_arrow(self.scene, self.static_items, [(ok_x, ok_y + ok_h / 2.0), (loop_x, ok_y + ok_h / 2.0), (loop_x, d_cy), (cx - dw / 2.0, d_cy)], "#2B6CB0", 2.0)
+
+            res_y = ok_y + ok_h + 34
+            _add_ortho_arrow(self.scene, self.static_items, [(cx, ok_y + ok_h), (cx, res_y)], "#2F855A", 2.0)
+            self._draw_parallelogram(cx - 135, res_y, 270, 42, f"Результат: {val_repr}" if found else "Помилка: KeyError", "#EDF2F7", "#718096")
+            return
+
+        # Загальна блок-схема dict (як на скріні 4)
+        _add_text(self.scene, self.static_items, f"🔑 Блок-схема: Словник (dict) — {name}", cx - 145, y, "#C05621", "Segoe UI", 10.5, True)
+        y += 30
+        keys_preview = str(list(d_val.keys())[:4])
+        if len(keys_preview) > 34:
+            keys_preview = keys_preview[:31] + "...]"
+        top_w, top_h = 330, 40
+        top_x = cx - top_w / 2.0
+        r_top = QGraphicsRectItem(top_x, y, top_w, top_h)
+        r_top.setBrush(QBrush(QColor("#FEEBC8")))
+        r_top.setPen(QPen(QColor("#C05621"), 1.8))
+        self.scene.addItem(r_top)
+        self.static_items.append(r_top)
+        _add_text(self.scene, self.static_items, f"{name}: ключі {keys_preview}", top_x, y + 9, "#1A202C", "Consolas", 9.5, True, center_in_w=top_w)
+
+        d_cy = y + top_h + 62
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, y + top_h), (cx, d_cy - 36)], "#000000", 2.0)
+        dw, dh = self._draw_diamond(cx, d_cy, 290, 72, f"Ключ k вже є\nу словнику {name}?", "#FEFCBF", "#B7791F", 2.0)
+
+        # Гілка Так (оновити)
+        upd_x = cx + dw / 2.0 + 36
+        upd_y = d_cy + 42
+        upd_w, upd_h = 220, 44
+        _add_ortho_arrow(self.scene, self.static_items, [(cx + dw / 2.0, d_cy), (upd_x + upd_w / 2.0, d_cy), (upd_x + upd_w / 2.0, upd_y)], "#2B6CB0", 2.0)
+        _add_text(self.scene, self.static_items, "Так (оновити)", cx + dw / 2.0 + 18, d_cy - 22, "#2B6CB0", "Segoe UI", 9, True)
+        r_upd = QGraphicsRectItem(upd_x, upd_y, upd_w, upd_h)
+        r_upd.setBrush(QBrush(QColor("#BEE3F8")))
+        r_upd.setPen(QPen(QColor("#2B6CB0"), 1.8))
+        self.scene.addItem(r_upd)
+        self.static_items.append(r_upd)
+        _add_text(self.scene, self.static_items, f"Перезапис: {name}[k]=val", upd_x, upd_y + 11, "#1A202C", "Consolas", 9.5, True, center_in_w=upd_w)
+
+        # Гілка Ні (новий ключ)
+        add_y = d_cy + dh / 2.0 + 38
+        add_w, add_h = 290, 42
+        add_x = cx - add_w / 2.0
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, d_cy + dh / 2.0), (cx, add_y)], "#2F855A", 2.0)
+        _add_text(self.scene, self.static_items, "Ні (новий ключ)", cx + 10, d_cy + dh / 2.0 + 8, "#2F855A", "Segoe UI", 9, True)
+        r_add = QGraphicsRectItem(add_x, add_y, add_w, add_h)
+        r_add.setBrush(QBrush(QColor("#C6F6D5")))
+        r_add.setPen(QPen(QColor("#2F855A"), 1.8))
+        self.scene.addItem(r_add)
+        self.static_items.append(r_add)
+        _add_text(self.scene, self.static_items, "Додати пару: 🔑 k ──▶ val", add_x, add_y + 10, "#1A202C", "Consolas", 9.5, True, center_in_w=add_w)
+
+        res_y = add_y + add_h + 36
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, add_y + add_h), (cx, res_y)], "#2F855A", 2.0)
+        merge_line = self.scene.addLine(upd_x + upd_w / 2.0, upd_y + upd_h, upd_x + upd_w / 2.0, add_y + add_h + 16, QPen(QColor("#718096"), 1.6))
+        self.static_items.append(merge_line)
+        merge_h = self.scene.addLine(upd_x + upd_w / 2.0, add_y + add_h + 16, cx, add_y + add_h + 16, QPen(QColor("#718096"), 1.6))
+        self.static_items.append(merge_h)
+
+        self._draw_parallelogram(cx - 140, res_y, 280, 42, f"Словник {name} (пар: {len(d_val)})", "#C6F6D5", "#2F855A")
+
+        banner_y = res_y + 58
+        banner_w = 500
+        _add_rounded_rect(self.scene, self.static_items, cx - banner_w / 2.0, banner_y, banner_w, 34, 4, 4, "#FEFCBF", "#B7791F", 1.5)
+        _add_text(self.scene, self.static_items, "ℹ dict: ключі унікальні 🔑 • доступ за ключем • значення змінні", cx - banner_w / 2.0, banner_y + 6, "#1A202C", "Segoe UI", 9, True, center_in_w=banner_w)
+
+    def _draw_set_flowchart(self, name: str, s_val, cx: float, y: float):
+        _add_text(self.scene, self.static_items, f"🫧 Блок-схема: Множина (set) — {name}", cx - 140, y, "#234E52", "Segoe UI", 10.5, True)
+        y += 30
+        preview = ", ".join(repr(x) if isinstance(x, str) else str(x) for x in list(s_val)[:4])
+        if len(s_val) > 4:
+            preview += ", ..."
+        cap_w, cap_h = 330, 44
+        cap_x = cx - cap_w / 2.0
+        _add_rounded_rect(self.scene, self.static_items, cap_x, y, cap_w, cap_h, 22, 22, "#B2F5EA", "#234E52", 1.8, dashed=True)
+        _add_text(self.scene, self.static_items, f"{name} = {{{preview}}}", cap_x, y + 11, "#1A202C", "Consolas", 9.5, True, center_in_w=cap_w)
+
+        d_cy = y + cap_h + 62
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, y + cap_h), (cx, d_cy - 36)], "#000000", 2.0, dashed=True)
+        dw, dh = self._draw_diamond(cx, d_cy, 290, 72, f"Елемент x вже є\nу множині {name}?", "#FEFCBF", "#B7791F", 2.0)
+
+        dup_x = cx + dw / 2.0 + 36
+        dup_y = d_cy + 42
+        dup_w = 210
+        _add_ortho_arrow(self.scene, self.static_items, [(cx + dw / 2.0, d_cy), (dup_x + dup_w / 2.0, d_cy), (dup_x + dup_w / 2.0, dup_y)], "#C05621", 2.0)
+        _add_text(self.scene, self.static_items, "Так (дублікат)", cx + dw / 2.0 + 18, d_cy - 22, "#C05621", "Segoe UI", 9, True)
+        self._draw_parallelogram(dup_x, dup_y, dup_w, 44, "⏩ Відкинути дубль", "#FEEBC8", "#C05621")
+
+        add_y = d_cy + dh / 2.0 + 40
+        add_w, add_h = 300, 42
+        add_x = cx - add_w / 2.0
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, d_cy + dh / 2.0), (cx, add_y)], "#2F855A", 2.0)
+        _add_text(self.scene, self.static_items, "Ні (унікальний ★)", cx + 10, d_cy + dh / 2.0 + 8, "#2F855A", "Segoe UI", 9, True)
+        r_add = QGraphicsRectItem(add_x, add_y, add_w, add_h)
+        r_add.setBrush(QBrush(QColor("#C6F6D5")))
+        r_add.setPen(QPen(QColor("#2F855A"), 1.8))
+        self.scene.addItem(r_add)
+        self.static_items.append(r_add)
+        _add_text(self.scene, self.static_items, f"{name}.add(x) (унікальних: {len(s_val)})", add_x, add_y + 10, "#1A202C", "Consolas", 9.5, True, center_in_w=add_w)
+
+        banner_y = add_y + add_h + 26
+        banner_w = 480
+        _add_rounded_rect(self.scene, self.static_items, cx - banner_w / 2.0, banner_y, banner_w, 34, 4, 4, "#FEFCBF", "#B7791F", 1.5)
+        _add_text(self.scene, self.static_items, "ℹ set: без індексів [0] • змінна • лише унікальні елементи ★", cx - banner_w / 2.0, banner_y + 6, "#1A202C", "Segoe UI", 9, True, center_in_w=banner_w)
+
+    def _draw_tuple_flowchart(self, name: str, t_val: tuple, cx: float, y: float):
+        _add_text(self.scene, self.static_items, f"🔒 Блок-схема: Кортеж (tuple) — {name}", cx - 135, y, "#553C9A", "Segoe UI", 10.5, True)
+        y += 30
+        preview = ", ".join(repr(x) if isinstance(x, str) else str(x) for x in t_val[:4])
+        if len(t_val) > 4:
+            preview += ", ..."
+        cap_w, cap_h = 290, 42
+        cap_x = cx - cap_w / 2.0
+        _add_rounded_rect(self.scene, self.static_items, cap_x, y, cap_w, cap_h, 12, 12, "#E9D8FD", "#553C9A", 2.0)
+        _add_text(self.scene, self.static_items, f"{name} = ({preview}) 🔒", cap_x, y + 10, "#1A202C", "Consolas", 9.5, True, center_in_w=cap_w)
+
+        d_cy = y + cap_h + 62
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, y + cap_h), (cx, d_cy - 36)], "#000000", 2.0)
+        dw, dh = self._draw_diamond(cx, d_cy, 290, 72, f"Спроба змінити\n{name}[i] = x?", "#FEFCBF", "#B7791F", 2.0)
+
+        err_x = cx + dw / 2.0 + 36
+        err_y = d_cy + 42
+        err_w = 210
+        _add_ortho_arrow(self.scene, self.static_items, [(cx + dw / 2.0, d_cy), (err_x + err_w / 2.0, d_cy), (err_x + err_w / 2.0, err_y)], "#C53030", 2.0)
+        _add_text(self.scene, self.static_items, "Так (заборонено)", cx + dw / 2.0 + 18, d_cy - 22, "#C53030", "Segoe UI", 9, True)
+        self._draw_parallelogram(err_x, err_y, err_w, 44, "❌ TypeError (🔒)", "#FED7D7", "#C53030")
+
+        read_y = d_cy + dh / 2.0 + 40
+        read_w, read_h = 290, 42
+        read_x = cx - read_w / 2.0
+        _add_ortho_arrow(self.scene, self.static_items, [(cx, d_cy + dh / 2.0), (cx, read_y)], "#2F855A", 2.0)
+        _add_text(self.scene, self.static_items, "Ні (читання)", cx + 10, d_cy + dh / 2.0 + 8, "#2F855A", "Segoe UI", 9, True)
+        r_read = QGraphicsRectItem(read_x, read_y, read_w, read_h)
+        r_read.setBrush(QBrush(QColor("#C6F6D5")))
+        r_read.setPen(QPen(QColor("#2F855A"), 1.8))
+        self.scene.addItem(r_read)
+        self.static_items.append(r_read)
+        _add_text(self.scene, self.static_items, f"Читання {name}[i] (len={len(t_val)})", read_x, read_y + 10, "#1A202C", "Consolas", 9.5, True, center_in_w=read_w)
+
+        banner_y = read_y + read_h + 26
+        banner_w = 480
+        _add_rounded_rect(self.scene, self.static_items, cx - banner_w / 2.0, banner_y, banner_w, 34, 4, 4, "#FEFCBF", "#B7791F", 1.5)
+        _add_text(self.scene, self.static_items, "ℹ tuple: впорядкований [0..n-1] • незмінний 🔒 • дублікати ✓", cx - banner_w / 2.0, banner_y + 6, "#1A202C", "Segoe UI", 9, True, center_in_w=banner_w)
+
+    # --- 4. Підключення до AdaptiveAnimationWidget.update_variables ---
+    _orig_aaw_update = AdaptiveAnimationWidget.update_variables
+
+    def _col_aaw_update(self, variables: dict, meta_info: dict):
+        _orig_aaw_update(self, variables, meta_info)
+
+        if not isinstance(variables, dict) or not isinstance(meta_info, dict):
+            return
+        if meta_info.get("is_simple_math"):
+            return
+
+        has_list = any(isinstance(v, list) for v in variables.values())
+        dict_entry = next(((k, v) for k, v in variables.items() if isinstance(v, dict)), None)
+        set_entry = next(((k, v) for k, v in variables.items() if isinstance(v, (set, frozenset))), None)
+        tuple_entry = next(((k, v) for k, v in variables.items() if isinstance(v, tuple)), None)
+
+        if not (dict_entry or set_entry or tuple_entry):
+            return
+
+        has_other_flow = (
+            has_list
+            or bool(meta_info.get("classes"))
+            or meta_info.get("has_loops", False)
+            or meta_info.get("has_conditionals", False)
+            or meta_info.get("file_ops", {}).get("has_files", False)
+        )
+
+        if has_other_flow and not has_list and not meta_info.get("classes") and not meta_info.get("file_ops", {}).get("has_files", False):
+            # Зміщуємо намальовану блок-схему циклу/умови нижче, щоб зверху показати картку колекції
+            existing_items = list(self.static_items)
+            temp_items = []
+            saved_static = self.static_items
+            self.static_items = temp_items
+            cx = max(380.0, float(self.view.width()) / 2.0)
+            y0 = 24.0
+            active_keys = {variables[k] for k in ("k", "key", "item", "name") if k in variables}
+            active_vals = {variables[k] for k in ("x", "item", "val", "elem", "el") if k in variables}
+            active_idx = {variables[k] for k in ("i", "j", "k", "idx", "current_idx") if k in variables and isinstance(variables[k], int)}
+            if dict_entry:
+                end_y = _draw_dict_card(self, dict_entry[0], dict_entry[1], cx, y0, active_keys)
+            elif set_entry:
+                end_y = _draw_set_card(self, set_entry[0], set_entry[1], cx, y0, active_vals)
+            else:
+                end_y = _draw_tuple_card(self, tuple_entry[0], tuple_entry[1], cx, y0, active_idx)
+            shift_y = max(0.0, end_y + 24.0 - 20.0)
+            for it in existing_items:
+                it.moveBy(0.0, shift_y)
+            self.static_items = saved_static + temp_items
+            rect_items = self.scene.itemsBoundingRect()
+            if not rect_items.isNull():
+                self.scene.setSceneRect(rect_items.adjusted(-50, -35, 70, 50))
+                self.view.ensureVisible(rect_items, 30, 30)
+            return
+
+        # При відсутності інших структур малюємо картку колекції + її блок-схему зі скрінів!
+        if not has_other_flow:
+            self._clear_static_items()
+            cx = max(380.0, float(self.view.width()) / 2.0)
+            y = 24.0
+
+            active_keys = set()
+            for kv in ("k", "key", "item", "name"):
+                if kv in variables:
+                    active_keys.add(variables[kv])
+                    active_keys.add(repr(variables[kv]))
+                    active_keys.add(str(variables[kv]))
+            for lk in meta_info.get("dict_lookups", []):
+                raw_k = lk.get("key", "")
+                if raw_k:
+                    ev = self._safe_eval(raw_k, variables, raw_k.strip("\"'"))
+                    active_keys.add(ev)
+                    active_keys.add(repr(ev))
+                    active_keys.add(str(ev))
+
+            active_vals = set()
+            for sv in ("x", "item", "val", "elem", "el"):
+                if sv in variables:
+                    active_vals.add(variables[sv])
+                    active_vals.add(repr(variables[sv]))
+                    active_vals.add(str(variables[sv]))
+
+            active_indices = set()
+            for iv in ("i", "j", "k", "idx", "current_idx"):
+                if iv in variables and isinstance(variables[iv], int):
+                    active_indices.add(variables[iv])
+
+            if dict_entry:
+                d_name, d_val = dict_entry
+                y = _draw_dict_card(self, d_name, d_val, cx, y, active_keys) + 28.0
+                _draw_dict_flowchart(self, d_name, d_val, variables, meta_info, cx, y)
+            elif set_entry:
+                s_name, s_val = set_entry
+                y = _draw_set_card(self, s_name, s_val, cx, y, active_vals) + 28.0
+                _draw_set_flowchart(self, s_name, s_val, cx, y)
+            elif tuple_entry:
+                t_name, t_val = tuple_entry
+                y = _draw_tuple_card(self, t_name, t_val, cx, y, active_indices) + 28.0
+                _draw_tuple_flowchart(self, t_name, t_val, cx, y)
+
+            rect_items = self.scene.itemsBoundingRect()
+            if not rect_items.isNull():
+                self.scene.setSceneRect(rect_items.adjusted(-50, -35, 70, 50))
+                self.view.ensureVisible(rect_items, 30, 30)
+
+    AdaptiveAnimationWidget.update_variables = _col_aaw_update
+
+
+_install_collections_flowchart_extension()
+
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
@@ -27530,4 +29704,3 @@ if __name__ == "__main__":
     welcome_win.project_selected.connect(start_ide_with_project)
 
     sys.exit(app.exec())
-
