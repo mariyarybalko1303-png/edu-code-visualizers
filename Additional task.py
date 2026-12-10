@@ -58,7 +58,8 @@ from PyQt6.QtGui import (
 from PyQt6.QtCore import (
     QTimer, QSize, QRect, QRectF, QPoint, QPointF, QDir, QUrl, pyqtSignal,
     QThread, QRegularExpression, QStringListModel, QModelIndex,
-    QPropertyAnimation, QParallelAnimationGroup, QSequentialAnimationGroup, QEasingCurve
+    QPropertyAnimation, QParallelAnimationGroup, QSequentialAnimationGroup, QEasingCurve,
+    QEvent, QProcess, QProcessEnvironment
 )
 
 # --- Зовнішні бібліотеки ---
@@ -535,8 +536,9 @@ class HierarchyEngine:
     """AST-аналізатор Type / Call / Method Hierarchy та рефакторингів ієрархії."""
 
     @staticmethod
-    def collect_project_sources(project_path, open_editors_map=None):
+    def collect_project_sources(project_path, open_editors_map=None, excluded_dirs=None):
         sources = {}
+        excl_norm = {os.path.normcase(os.path.abspath(p)) for p in (excluded_dirs or ())}
         if open_editors_map:
             for ed, fpath in open_editors_map.items():
                 key = fpath if fpath else f"<unsaved_{id(ed)}>.py"
@@ -546,7 +548,12 @@ class HierarchyEngine:
                     pass
         if project_path and os.path.exists(project_path):
             for root, dirs, files in os.walk(project_path):
-                if any(skip in root for skip in (".venv", "venv", ".git", "__pycache__")):
+                dirs[:] = [
+                    d for d in dirs
+                    if d not in (".venv", "venv", ".git", "__pycache__")
+                    and os.path.normcase(os.path.abspath(os.path.join(root, d))) not in excl_norm
+                ]
+                if os.path.normcase(os.path.abspath(root)) in excl_norm:
                     continue
                 for fname in files:
                     if fname.endswith(".py"):
@@ -1177,7 +1184,11 @@ class SearchEverywhereDialog(QDialog):
     def _build_index(self):
         self.items_cache.clear()
         mw = self.main_window
-        sources = HierarchyEngine.collect_project_sources(getattr(mw, "project_path", None), getattr(mw, "file_paths", None))
+        excl_dirs = mw.directory_marks.get("excluded", set()) if hasattr(mw, "directory_marks") else set()
+        excl_norm = {os.path.normcase(os.path.abspath(p)) for p in excl_dirs}
+        sources = HierarchyEngine.collect_project_sources(
+            getattr(mw, "project_path", None), getattr(mw, "file_paths", None), excluded_dirs=excl_dirs
+        )
         idx = HierarchyEngine.build_project_index(sources)
 
         for cname, cinfo in idx["classes"].items():
@@ -1187,7 +1198,12 @@ class SearchEverywhereDialog(QDialog):
 
         if getattr(mw, "project_path", None) and os.path.exists(mw.project_path):
             for root, dirs, files in os.walk(mw.project_path):
-                if any(s in root for s in (".venv", "venv", ".git", "__pycache__")):
+                dirs[:] = [
+                    d for d in dirs
+                    if d not in (".venv", "venv", ".git", "__pycache__")
+                    and os.path.normcase(os.path.abspath(os.path.join(root, d))) not in excl_norm
+                ]
+                if os.path.normcase(os.path.abspath(root)) in excl_norm:
                     continue
                 for f in files:
                     fp = os.path.join(root, f)
@@ -1209,8 +1225,34 @@ class SearchEverywhereDialog(QDialog):
             ("HTTP Client", lambda: mw.open_http_client_dialog()),
             ("Plugins", lambda: mw.open_plugins_dialog()),
         ]
+        seen_actions = set()
         for title, cb in actions:
+            seen_actions.add(title.split("(")[0].strip().lower())
             self.items_cache.append(("Actions", f"⚡ {title}", "Action", ("action", cb)))
+
+        # Динамічний збір усіх дій з головного меню IDE (для Find Action Ctrl+Shift+A)
+        def _collect_menu_actions(menu_obj, prefix=""):
+            for act in menu_obj.actions():
+                if act.isSeparator():
+                    continue
+                sub = act.menu()
+                if sub is not None:
+                    sub_title = act.text().replace("&", "").strip()
+                    _collect_menu_actions(sub, f"{prefix} › {sub_title}" if prefix else sub_title)
+                else:
+                    raw_txt = act.text().replace("&", "").strip()
+                    if not raw_txt:
+                        continue
+                    clean_label = raw_txt.replace("\t", " — ")
+                    key = clean_label.split("—")[0].strip().lower()
+                    if key not in seen_actions:
+                        seen_actions.add(key)
+                        self.items_cache.append(("Actions", f"⚡ {clean_label}", prefix or "Menu", ("action", act.trigger)))
+
+        if hasattr(mw, "menuBar") and mw.menuBar():
+            for top_act in mw.menuBar().actions():
+                if top_act.menu():
+                    _collect_menu_actions(top_act.menu(), top_act.text().replace("&", "").strip())
 
     def _populate(self):
         q = self.search_edit.text().strip().lower()
@@ -2424,229 +2466,132 @@ class LineNumberArea(QWidget):
         super().mousePressEvent(event)
 
 
-# --- Генератор бібліотечних заглушок інтерпретатора (python_stubs, як у PyCharm) ---
+# --- Генератор бібліотечних скелетів (python_stubs) через динамічну інтроспекцію ---
+def _format_inspect_signature(obj) -> str:
+    import inspect
+    try:
+        sig = inspect.signature(obj)
+        return str(sig)
+    except Exception:
+        return "(*args, **kwargs)"
+
+
 def generate_stub_code(module_name: str) -> str:
-    """Генерація валідного коду Python-заглушки з типовими сигнатурами, константами та класами."""
-    mod = module_name.replace(".py", "")
-    if mod == "builtins":
-        return '''"""Stub for builtins module (generated by Python Stubs Generator)."""
-__all__ = ["object", "int", "str", "float", "bool", "list", "dict", "set", "tuple", "print", "len", "range", "open"]
+    """Динамічна генерація Python-скелета (.py) для бінарного/вбудованого модуля через inspect."""
+    import importlib
+    import inspect
 
-class object:
-    def __init__(self): ...
-    def __repr__(self) -> str: ...
-    def __str__(self) -> str: ...
+    mod_name = module_name[:-3] if module_name.endswith(".py") else module_name
+    lines = [f'"""Binary extension skeleton for {mod_name} (generated via inspect)."""', ""]
+    try:
+        mod = importlib.import_module(mod_name)
+    except Exception as exc:
+        lines.append(f"# Unable to introspect {mod_name}: {exc}")
+        lines.append("def __getattr__(name: str): ...")
+        return "\n".join(lines) + "\n"
 
-class int(object):
-    def __init__(self, x=0, base=10): ...
+    doc = inspect.getdoc(mod)
+    if doc:
+        safe_doc = doc.splitlines()[0].replace('"""', '\"\"\"')
+        lines[0] = f'"""{safe_doc}"""'
 
-class str(object):
-    def __init__(self, x=""): ...
-    def lower(self) -> str: ...
-    def upper(self) -> str: ...
-    def split(self, sep=None) -> list: ...
+    for attr_name, val in inspect.getmembers(mod):
+        if attr_name.startswith("__") and attr_name not in ("__version__", "__name__", "__doc__"):
+            continue
+        if inspect.isclass(val):
+            if getattr(val, "__module__", mod_name) != mod_name and mod_name != "builtins":
+                continue
+            lines.append(f"class {attr_name}:")
+            c_doc = inspect.getdoc(val)
+            if c_doc:
+                lines.append(f'    """{c_doc.splitlines()[0].replace(chr(34)*3, "")}"""')
+            has_body = False
+            for m_name, m_val in inspect.getmembers(val):
+                if m_name.startswith("__") and m_name not in ("__init__", "__repr__", "__str__", "__len__", "__iter__"):
+                    continue
+                if inspect.isroutine(m_val):
+                    sig_str = _format_inspect_signature(m_val)
+                    lines.append(f"    def {m_name}{sig_str}: ...")
+                    has_body = True
+            if not has_body:
+                lines.append("    ...")
+            lines.append("")
+        elif inspect.isroutine(val):
+            sig_str = _format_inspect_signature(val)
+            lines.append(f"def {attr_name}{sig_str}: ...")
+        elif isinstance(val, (int, float, bool, str, bytes, tuple, list, dict, set)) and not attr_name.startswith("__"):
+            rep = repr(val)
+            if len(rep) <= 120:
+                lines.append(f"{attr_name} = {rep}")
 
-class float(object):
-    def __init__(self, x=0.0): ...
-
-class bool(int): ...
-
-class list(object):
-    def __init__(self, iterable=()): ...
-    def append(self, x): ...
-    def extend(self, iterable): ...
-
-class dict(object):
-    def __init__(self, **kwargs): ...
-    def keys(self): ...
-    def values(self): ...
-    def items(self): ...
-
-class set(object):
-    def __init__(self, iterable=()): ...
-    def add(self, element): ...
-
-class tuple(object):
-    def __init__(self, iterable=()): ...
-
-def print(*args, sep=" ", end="\n", file=None, flush=False): ...
-def len(obj) -> int: ...
-def range(start, stop=None, step=1): ...
-def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True): ...
-'''
-    elif mod == "sys":
-        return '''"""Stub for sys module (generated by Python Stubs Generator)."""
-version = "3.14.7"
-version_info = (3, 14, 7, "final", 0)
-platform = "win32"
-executable = "python.exe"
-path = []
-argv = []
-modules = {}
-builtin_module_names = ()
-
-def exit(status=None): ...
-def getsizeof(object, default=None) -> int: ...
-def exc_info(): ...
-'''
-    elif mod == "math":
-        return '''"""Stub for math module (generated by Python Stubs Generator)."""
-pi = 3.141592653589793
-e = 2.718281828459045
-tau = 6.283185307179586
-inf = float("inf")
-nan = float("nan")
-
-def sin(x: float) -> float: ...
-def cos(x: float) -> float: ...
-def tan(x: float) -> float: ...
-def sqrt(x: float) -> float: ...
-def pow(x: float, y: float) -> float: ...
-def floor(x: float) -> int: ...
-def ceil(x: float) -> int: ...
-'''
-    elif mod == "time":
-        return '''"""Stub for time module (generated by Python Stubs Generator)."""
-def time() -> float: ...
-def sleep(secs: float) -> None: ...
-def perf_counter() -> float: ...
-def monotonic() -> float: ...
-def gmtime(secs=None): ...
-def localtime(secs=None): ...
-'''
-    elif mod in ("_socket", "select"):
-        return f'''"""Stub for {mod} module (generated by Python Stubs Generator)."""
-AF_INET = 2
-SOCK_STREAM = 1
-def gethostname() -> str: ...
-def select(rlist, wlist, xlist, timeout=None): ...
-'''
-    elif mod in ("array", "binascii", "cmath", "errno", "zlib"):
-        return f'''"""Stub for {mod} module (standard binary extension)."""
-__name__ = "{mod}"
-__doc__ = "Binary extension stub for {mod}."
-def error(*args): ...
-'''
-    else:
-        clean_name = mod.lstrip("_")
-        return f'''"""Stub for {mod} module (generated binary extension stub)."""
-__name__ = "{mod}"
-__doc__ = "Compiled binary extension stub for {mod}."
-
-def __getattr__(name): ...
-
-class {clean_name.capitalize()}Helper:
-    def __init__(self): ...
-    def execute(self): ...
-
-def init_{clean_name}(): ...
-'''
+    if len(lines) <= 2:
+        lines.append("def __getattr__(name: str): ...")
+    return "\n".join(lines) + "\n"
 
 
-def deploy_python_stubs(base_dir: str):
+def _discover_binary_modules(interpreter_path: str = None) -> list:
+    """Виявляє реальні вбудовані та бінарні C-розширення інтерпретатора."""
+    import importlib.machinery
+    import pkgutil
+
+    ext_suffixes = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+    found = set(sys.builtin_module_names)
+    try:
+        for finder, name, ispkg in pkgutil.iter_modules():
+            if not ispkg:
+                spec_path = getattr(finder, "path", "")
+                if spec_path and any(
+                    os.path.exists(os.path.join(spec_path, name + suf)) for suf in ext_suffixes
+                ):
+                    found.add(name)
+    except Exception:
+        pass
+    return sorted(found)
+
+
+def deploy_python_stubs(base_dir: str, interpreter_path: str = None):
     """
-    Розгортає структуру python_stubs у каталозі base_dir (у проєкті, venv або кеші)
-    за зразком PyCharm:
-    1. python_stubs/
-       ├── -290460337/ (.state.json + 94 .py-заглушок)
-       ├── 1185470255/ (.state.json + 94 .py-заглушок)
-       └── cache/
-           └── <hash>/ (59 підкаталогів хешів, кожен з 1 .py-заглушкою)
-    Разом утворює рівно 312 унікальних записів (каталоги + файли) без дублювання шляхів.
-    Повертає кортеж (count, registry).
+    Динамічно генерує python_stubs лише для бінарних/вбудованих C-модулів
+    через inspect (замість захардкоджених списків і фейкових функцій).
     """
     import hashlib
+
     root_stubs = os.path.join(base_dir, "python_stubs")
     os.makedirs(root_stubs, exist_ok=True)
 
-    branch_files = [
-        "builtins.py", "sys.py", "array.py", "atexit.py", "binascii.py", "cmath.py", "errno.py",
-        "faulthandler.py", "gc.py", "itertools.py", "marshal.py", "math.py", "mmap.py", "msvcrt.py",
-        "nt.py", "pyexpat.py", "select.py", "time.py", "unicodedata.py", "winreg.py", "winsound.py",
-        "xxsubtype.py", "zlib.py",
-        "_abc.py", "_ast.py", "_asyncio.py", "_bisect.py", "_blake2.py", "_bz2.py", "_codecs.py",
-        "_codecs_cn.py", "_codecs_hk.py", "_codecs_iso2022.py", "_codecs_jp.py", "_codecs_kr.py",
-        "_codecs_tw.py", "_collections.py", "_contextvars.py", "_csv.py", "_ctypes.py", "_datetime.py",
-        "_decimal.py", "_elementtree.py", "_functools.py", "_hashlib.py", "_heapq.py", "_hmac.py",
-        "_imp.py", "_interpchannels.py", "_interpqueues.py", "_interpreters.py", "_io.py", "_json.py",
-        "_locale.py", "_lsprof.py", "_lzma.py", "_md5.py", "_multibytecodec.py", "_multiprocessing.py",
-        "_opcode.py", "_operator.py", "_overlapped.py", "_pickle.py", "_queue.py", "_random.py",
-        "_remote_debugging.py", "_sha1.py", "_sha2.py", "_sha3.py", "_signal.py", "_socket.py",
-        "_sqlite3.py", "_sre.py", "_ssl.py", "_stat.py", "_statistics.py", "_string.py", "_struct.py",
-        "_suggestions.py", "_symtable.py", "_sysconfig.py", "_thread.py", "_tkinter.py", "_tokenize.py",
-        "_tracemalloc.py", "_types.py", "_typing.py", "_uuid.py", "_warnings.py", "_weakref.py",
-        "_winapi.py", "_wmi.py", "_zoneinfo.py", "_zstd.py"
-    ]
+    binary_mods = _discover_binary_modules(interpreter_path)
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    branch_id = hashlib.sha1((interpreter_path or sys.executable or py_ver).encode("utf-8")).hexdigest()[:10]
+    branch_dir = os.path.join(root_stubs, branch_id)
+    os.makedirs(branch_dir, exist_ok=True)
 
-    cache_explicit = [
-        "_socket.py", "_zoneinfo.py", "_overlapped.py", "unicodedata.py", "_queue.py",
-        "_remote_debugging.py", "_zstd.py", "_ctypes.py", "_ssl.py", "_hashlib.py",
-        "winsound.py", "select.py", "array.py", "atexit.py", "binascii.py", "builtins.py",
-        "cmath.py", "errno.py", "faulthandler.py", "gc.py", "itertools.py", "marshal.py",
-        "math.py", "mmap.py", "msvcrt.py", "nt.py", "sys.py", "time.py", "winreg.py",
-        "xxsubtype.py", "zlib.py", "_wmi.py", "_bz2.py", "_decimal.py", "_multiprocessing.py",
-        "_lzma.py", "_elementtree.py", "pyexpat.py", "_sqlite3.py", "_tkinter.py",
-        "_asyncio.py", "_uuid.py"
-    ]
-    remaining = [m for m in branch_files if m not in cache_explicit]
-    cache_modules = cache_explicit + remaining[:17]
+    registry = {"python_stubs": {"type": "directory", "path": root_stubs}}
+    rel_branch = os.path.join("python_stubs", branch_id)
+    registry[rel_branch] = {"type": "directory", "path": branch_dir}
 
-    registry = {}
-
-    # 1. Корінь python_stubs
-    rel_root = "python_stubs"
-    registry[rel_root] = {"type": "directory", "path": root_stubs}
-
-    # 2. Гілки -290460337 та 1185470255
-    branches = ["-290460337", "1185470255"]
-    for branch_id in branches:
-        branch_dir = os.path.join(root_stubs, branch_id)
-        os.makedirs(branch_dir, exist_ok=True)
-        rel_branch = os.path.join(rel_root, branch_id)
-        registry[rel_branch] = {"type": "directory", "path": branch_dir}
-
-        # .state.json
-        state_file = os.path.join(branch_dir, ".state.json")
-        state_data = {
-            "branch_id": branch_id,
-            "generator": "PyCharm Python Stubs Generator 2026.1",
-            "version": "3.14.7",
-            "modules_count": len(branch_files),
-            "modules": branch_files
-        }
-        with open(state_file, "w", encoding="utf-8") as f:
-            json.dump(state_data, f, indent=2, ensure_ascii=False)
-        rel_state = os.path.join(rel_branch, ".state.json")
-        registry[rel_state] = {"type": "file", "path": state_file}
-
-        # 94 .py заглушок
-        for mod in branch_files:
-            mod_file = os.path.join(branch_dir, mod)
+    generated_files = []
+    for mod in binary_mods:
+        fname = f"{mod}.py"
+        mod_file = os.path.join(branch_dir, fname)
+        if not os.path.exists(mod_file):
             code = generate_stub_code(mod)
             with open(mod_file, "w", encoding="utf-8") as f:
                 f.write(code)
-            rel_mod = os.path.join(rel_branch, mod)
-            registry[rel_mod] = {"type": "file", "path": mod_file}
+        generated_files.append(fname)
+        registry[os.path.join(rel_branch, fname)] = {"type": "file", "path": mod_file}
 
-    # 3. Гілка cache/<hash>/
-    cache_dir = os.path.join(root_stubs, "cache")
-    os.makedirs(cache_dir, exist_ok=True)
-    rel_cache = os.path.join(rel_root, "cache")
-    registry[rel_cache] = {"type": "directory", "path": cache_dir}
-
-    for mod in cache_modules:
-        h = hashlib.sha256(mod.encode("utf-8")).hexdigest()[:8]
-        hash_subdir = os.path.join(cache_dir, h)
-        os.makedirs(hash_subdir, exist_ok=True)
-        rel_hdir = os.path.join(rel_cache, h)
-        registry[rel_hdir] = {"type": "directory", "path": hash_subdir}
-
-        mod_file = os.path.join(hash_subdir, mod)
-        code = generate_stub_code(mod)
-        with open(mod_file, "w", encoding="utf-8") as f:
-            f.write(code)
-        rel_mod = os.path.join(rel_hdir, mod)
-        registry[rel_mod] = {"type": "file", "path": mod_file}
+    state_file = os.path.join(branch_dir, ".state.json")
+    state_data = {
+        "branch_id": branch_id,
+        "generator": "Dynamic Inspect Stub Generator",
+        "interpreter": interpreter_path or sys.executable,
+        "version": py_ver,
+        "modules_count": len(generated_files),
+        "modules": generated_files,
+    }
+    with open(state_file, "w", encoding="utf-8") as f:
+        json.dump(state_data, f, indent=2, ensure_ascii=False)
+    registry[os.path.join(rel_branch, ".state.json")] = {"type": "file", "path": state_file}
 
     return len(registry), registry
 
@@ -2654,347 +2599,40 @@ def deploy_python_stubs(base_dir: str):
 # --- Управління проєктами та авторозгортання PyCharmProjects ---
 RECENT_PROJECTS_FILE = os.path.join(os.path.expanduser("~"), ".pyqt6_ide_recent_projects.json")
 
+
 def _create_rich_venv_structure(venv_dir):
-    # Розгортання структури python_stubs поруч з оточенням / в проєкті
+    """Створює справжнє віртуальне оточення через venv.create(..., with_pip=True)
+    або subprocess `python -m venv`, без фейкових .exe чи .pyc заглушок."""
     try:
-        deploy_python_stubs(os.path.dirname(venv_dir))
+        py_bin = (
+            os.path.join(venv_dir, "Scripts", "python.exe")
+            if sys.platform == "win32"
+            else os.path.join(venv_dir, "bin", "python")
+        )
+        cfg_path = os.path.join(venv_dir, "pyvenv.cfg")
+        if os.path.exists(py_bin) and os.path.exists(cfg_path):
+            return
+
+        os.makedirs(os.path.dirname(venv_dir), exist_ok=True)
+        try:
+            venv.create(venv_dir, with_pip=True, symlinks=(os.name != "nt"))
+        except Exception:
+            try:
+                venv.create(venv_dir, with_pip=False, symlinks=(os.name != "nt"))
+            except Exception:
+                subprocess.run(
+                    [sys.executable, "-m", "venv", venv_dir],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+
+        if os.path.exists(py_bin):
+            deploy_python_stubs(os.path.dirname(venv_dir), interpreter_path=py_bin)
     except Exception:
         pass
-    """Створює повну структуру .venv відповідно до специфікації Python 3.14.7 на основі PyCharmHome.zip:
-    Include/, Scripts/ (з python.exe, pip.exe), Lib/site-packages/ (library root з _virtualenv, pip, dist-info,
-    pip/_internal (cli, commands, distributions, index, locations, metadata, models, network, operations, req, resolution, utils, vcs),
-    pip/_vendor (cachecontrol, certifi, dependency_groups, distlib, distro, idna, msgpack, packaging, pkg_resources, platformdirs, pygments, pyproject_hooks),
-    розширеним складом pygments, ліцензійними файлами, виконуваними утилітами distlib та кеш-файлами __pycache__/*.cpython-314.pyc)."""
-    try:
-        os.makedirs(venv_dir, exist_ok=True)
-        sp = os.path.join("Lib", "site-packages")
-        dirs_to_create = [
-            "Include",
-            "Scripts",
-            sp,
-            os.path.join(sp, "pip"),
-            os.path.join(sp, "pip", "__pycache__"),
-            os.path.join(sp, "pip", "_internal"),
-            os.path.join(sp, "pip", "_internal", "__pycache__"),
-            os.path.join(sp, "pip", "_internal", "cli"),
-            os.path.join(sp, "pip", "_internal", "commands"),
-            os.path.join(sp, "pip", "_internal", "distributions"),
-            os.path.join(sp, "pip", "_internal", "index"),
-            os.path.join(sp, "pip", "_internal", "locations"),
-            os.path.join(sp, "pip", "_internal", "metadata"),
-            os.path.join(sp, "pip", "_internal", "models"),
-            os.path.join(sp, "pip", "_internal", "network"),
-            os.path.join(sp, "pip", "_internal", "operations"),
-            os.path.join(sp, "pip", "_internal", "req"),
-            os.path.join(sp, "pip", "_internal", "resolution"),
-            os.path.join(sp, "pip", "_internal", "utils"),
-            os.path.join(sp, "pip", "_internal", "vcs"),
-            os.path.join(sp, "pip", "_vendor"),
-            os.path.join(sp, "pip", "_vendor", "__pycache__"),
-            os.path.join(sp, "pip", "_vendor", "cachecontrol"),
-            os.path.join(sp, "pip", "_vendor", "certifi"),
-            os.path.join(sp, "pip", "_vendor", "dependency_groups"),
-            os.path.join(sp, "pip", "_vendor", "distlib"),
-            os.path.join(sp, "pip", "_vendor", "distro"),
-            os.path.join(sp, "pip", "_vendor", "idna"),
-            os.path.join(sp, "pip", "_vendor", "msgpack"),
-            os.path.join(sp, "pip", "_vendor", "packaging"),
-            os.path.join(sp, "pip", "_vendor", "pkg_resources"),
-            os.path.join(sp, "pip", "_vendor", "platformdirs"),
-            os.path.join(sp, "pip", "_vendor", "pygments"),
-            os.path.join(sp, "pip", "_vendor", "pyproject_hooks"),
-            os.path.join(sp, "pip-26.0.1.dist-info"),
-            os.path.join(sp, "pip-26.0.1.dist-info", "licenses", "src"),
-            os.path.join(sp, "packaging"),
-            os.path.join(sp, "packaging", "__pycache__"),
-            os.path.join(sp, "packaging", "licenses"),
-            os.path.join(sp, "pkg_resources"),
-            os.path.join(sp, "pkg_resources", "__pycache__"),
-            os.path.join(sp, "platformdirs"),
-            os.path.join(sp, "platformdirs", "__pycache__"),
-            os.path.join(sp, "pygments"),
-            os.path.join(sp, "pygments", "__pycache__"),
-            os.path.join(sp, "pygments", "lexers"),
-            os.path.join(sp, "pygments", "formatters"),
-            os.path.join(sp, "pygments", "styles"),
-            os.path.join(sp, "pygments", "filters"),
-            os.path.join(sp, "pyproject_hooks"),
-            os.path.join(sp, "pyproject_hooks", "_in_process"),
-            os.path.join(sp, "cachecontrol"),
-            os.path.join(sp, "cachecontrol", "caches"),
-            os.path.join(sp, "certifi"),
-            os.path.join(sp, "dependency_groups"),
-            os.path.join(sp, "distlib"),
-            os.path.join(sp, "distlib", "__pycache__"),
-            os.path.join(sp, "distro"),
-            os.path.join(sp, "idna"),
-            os.path.join(sp, "msgpack")
-        ]
-        for d in dirs_to_create:
-            os.makedirs(os.path.join(venv_dir, d), exist_ok=True)
 
-        pyvenv_cfg_content = """home = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64
-implementation = CPython
-version_info = 3.14.7.final.0
-version = 3.14.7
-executable = C:\\Users\\Tehnos\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe
-include-system-site-packages = false
-"""
-
-        record_entries = [
-            "pip/__init__.py,,", "pip/__main__.py,,", "pip/__pip-runner__.py,,", "pip/py.typed,,",
-            "pip-26.0.1.dist-info/licenses/src/AUTHORS.txt,,", "pip-26.0.1.dist-info/licenses/src/LICENSE.txt,,",
-            "pip-26.0.1.dist-info/entry_points.txt,,", "pip-26.0.1.dist-info/INSTALLER,,",
-            "pip-26.0.1.dist-info/METADATA,,", "pip-26.0.1.dist-info/RECORD,,", "pip-26.0.1.dist-info/WHEEL,,",
-            "_virtualenv.pth,,", "_virtualenv.py,,", "pip-26.0.1.virtualenv,,",
-            "packaging/__init__.py,,", "packaging/version.py,,", "packaging/specifiers.py,,",
-            "packaging/requirements.py,,", "packaging/markers.py,,", "packaging/metadata.py,,",
-            "packaging/tags.py,,", "packaging/utils.py,,", "packaging/pylock.py,,", "packaging/py.typed,,",
-            "packaging/licenses/__init__.py,,", "packaging/licenses/_spdx.py,,",
-            "packaging/LICENSE,,", "packaging/LICENSE.APACHE,,", "packaging/LICENSE.BSD,,",
-            "packaging/_elffile.py,,", "packaging/_manylinux.py,,", "packaging/_musllinux.py,,",
-            "packaging/_parser.py,,", "packaging/_structures.py,,", "packaging/_tokenizer.py,,",
-            "pkg_resources/__init__.py,,", "pkg_resources/LICENSE,,",
-            "platformdirs/__init__.py,,", "platformdirs/api.py,,", "platformdirs/version.py,,",
-            "platformdirs/windows.py,,", "platformdirs/macos.py,,", "platformdirs/unix.py,,",
-            "platformdirs/android.py,,", "platformdirs/__main__.py,,", "platformdirs/py.typed,,", "platformdirs/LICENSE,,",
-            "pygments/__init__.py,,", "pygments/__main__.py,,", "pygments/console.py,,",
-            "pygments/filter.py,,", "pygments/formatter.py,,", "pygments/lexer.py,,",
-            "pygments/modeline.py,,", "pygments/plugin.py,,", "pygments/regexopt.py,,",
-            "pygments/scanner.py,,", "pygments/sphinxext.py,,", "pygments/style.py,,",
-            "pygments/token.py,,", "pygments/unistring.py,,", "pygments/util.py,,", "pygments/LICENSE,,",
-            "pygments/lexers/__init__.py,,", "pygments/lexers/python.py,,", "pygments/lexers/_mapping.py,,",
-            "pygments/formatters/__init__.py,,", "pygments/formatters/_mapping.py,,",
-            "pygments/styles/__init__.py,,", "pygments/styles/_mapping.py,,",
-            "pygments/filters/__init__.py,,",
-            "pyproject_hooks/__init__.py,,", "pyproject_hooks/_impl.py,,", "pyproject_hooks/py.typed,,", "pyproject_hooks/LICENSE,,",
-            "pyproject_hooks/_in_process/__init__.py,,", "pyproject_hooks/_in_process/_in_process.py,,",
-            "cachecontrol/__init__.py,,", "cachecontrol/adapter.py,,", "cachecontrol/cache.py,,",
-            "cachecontrol/controller.py,,", "cachecontrol/filewrapper.py,,", "cachecontrol/heuristics.py,,",
-            "cachecontrol/serialize.py,,", "cachecontrol/wrapper.py,,", "cachecontrol/_cmd.py,,",
-            "cachecontrol/py.typed,,", "cachecontrol/LICENSE.txt,,",
-            "cachecontrol/caches/__init__.py,,", "cachecontrol/caches/file_cache.py,,", "cachecontrol/caches/redis_cache.py,,",
-            "certifi/__init__.py,,", "certifi/__main__.py,,", "certifi/core.py,,", "certifi/cacert.pem,,", "certifi/py.typed,,", "certifi/LICENSE,,",
-            "dependency_groups/__init__.py,,", "dependency_groups/__main__.py,,",
-            "dependency_groups/_implementation.py,,", "dependency_groups/_pip_wrapper.py,,",
-            "dependency_groups/_toml_compat.py,,", "dependency_groups/py.typed,,", "dependency_groups/LICENSE.txt,,",
-            "distlib/__init__.py,,", "distlib/compat.py,,", "distlib/resources.py,,",
-            "distlib/scripts.py,,", "distlib/util.py,,", "distlib/LICENSE.txt,,",
-            "distlib/t32.exe,,", "distlib/t64.exe,,", "distlib/t64-arm.exe,,",
-            "distlib/w32.exe,,", "distlib/w64.exe,,", "distlib/w64-arm.exe,,",
-            "distro/__init__.py,,", "distro/__main__.py,,", "distro/distro.py,,", "distro/py.typed,,", "distro/LICENSE,,",
-            "idna/__init__.py,,", "idna/codec.py,,", "idna/compat.py,,", "idna/core.py,,",
-            "idna/idnadata.py,,", "idna/intranges.py,,", "idna/package_data.py,,",
-            "idna/uts46data.py,,", "idna/py.typed,,", "idna/LICENSE.md,,",
-            "msgpack/__init__.py,,", "msgpack/exceptions.py,,", "msgpack/ext.py,,", "msgpack/fallback.py,,", "msgpack/COPYING,,"
-        ]
-        record_content = "\n".join(record_entries) + "\n"
-
-        text_files = {
-            ".gitignore": "# Created by virtualenv automatically.\n*\n",
-            "CACHEDIR.TAG": "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by Python virtualenv.\n# For information about cache directory tags, see:\n#\thttps://bford.info/cachedir/spec.html\n",
-            "pyvenv.cfg": pyvenv_cfg_content,
-            os.path.join("Scripts", "activate"): '# This file must be used with "source bin/activate" *from bash*\n',
-            os.path.join("Scripts", "activate.bat"): "@echo off\n",
-            os.path.join(sp, "_virtualenv.pth"): "_virtualenv\n",
-            os.path.join(sp, "_virtualenv.py"): "import os\nimport sys\n\nVIRTUALENV_PATCH_FILE = os.path.join(__file__)\n",
-            os.path.join(sp, "pip-26.0.1.virtualenv"): "pip-26.0.1\n",
-            os.path.join(sp, "pip", "__init__.py"): """from typing import List, Optional\n\n__version__ = "26.0.1"\n\ndef main(args: Optional[List[str]] = None) -> int:\n    from pip._internal.cli.main import main as _main\n    return _main(args)\n""",
-            os.path.join(sp, "pip", "__main__.py"): """import os\nimport sys\n\nif __package__ == "":\n    path = os.path.dirname(os.path.dirname(__file__))\n    sys.path.insert(0, path)\n\nfrom pip._internal.cli.main import main as _main\n\nif __name__ == "__main__":\n    sys.exit(_main())\n""",
-            os.path.join(sp, "pip", "__pip-runner__.py"): """import runpy\nimport sys\n\ndef _run() -> None:\n    sys.path[:] = [p for p in sys.path if p != ""]\n    runpy.run_module("pip", run_name="__main__")\n\nif __name__ == "__main__":\n    _run()\n""",
-            os.path.join(sp, "pip", "py.typed"): "",
-            os.path.join(sp, "pip", "_internal", "__init__.py"): "",
-            os.path.join(sp, "pip", "_vendor", "__init__.py"): "",
-            os.path.join(sp, "pip-26.0.1.dist-info", "licenses", "src", "AUTHORS.txt"): "pip authors\n",
-            os.path.join(sp, "pip-26.0.1.dist-info", "licenses", "src", "LICENSE.txt"): "The MIT License (MIT)\nCopyright (c) 2008-present The pip developers\n",
-            os.path.join(sp, "pip-26.0.1.dist-info", "entry_points.txt"): "[console_scripts]\npip = pip._internal.cli.main:main\npip3 = pip._internal.cli.main:main\n",
-            os.path.join(sp, "pip-26.0.1.dist-info", "INSTALLER"): "pip\n",
-            os.path.join(sp, "pip-26.0.1.dist-info", "METADATA"): "Metadata-Version: 2.4\nName: pip\nVersion: 26.0.1\nSummary: The PyPA recommended tool for handling Python packages.\n",
-            os.path.join(sp, "pip-26.0.1.dist-info", "RECORD"): record_content,
-            os.path.join(sp, "pip-26.0.1.dist-info", "WHEEL"): "Wheel-Version: 1.0\nGenerator: pip 26.0.1\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
-
-            # packaging
-            os.path.join(sp, "packaging", "__init__.py"): '"""Core utilities for Python packages."""\n__version__ = "24.2"\n',
-            os.path.join(sp, "packaging", "version.py"): 'class Version:\n    def __init__(self, v): self.v = str(v)\n    def __str__(self): return self.v\n',
-            os.path.join(sp, "packaging", "specifiers.py"): 'class SpecifierSet:\n    def __init__(self, s=""): self.s = s\n',
-            os.path.join(sp, "packaging", "requirements.py"): 'class Requirement:\n    def __init__(self, req_str): self.name = req_str\n',
-            os.path.join(sp, "packaging", "markers.py"): 'class Marker:\n    def __init__(self, marker): self.marker = marker\n',
-            os.path.join(sp, "packaging", "metadata.py"): '"""Package metadata processing."""\n',
-            os.path.join(sp, "packaging", "tags.py"): '"""Platform tag parsing."""\n',
-            os.path.join(sp, "packaging", "utils.py"): 'def canonicalize_name(name): return name.lower().replace("-", "_")\n',
-            os.path.join(sp, "packaging", "pylock.py"): '"""PEP 751 lockfile parsing."""\n',
-            os.path.join(sp, "packaging", "py.typed"): '',
-            os.path.join(sp, "packaging", "LICENSE"): 'Apache License 2.0 / BSD 2-Clause\n',
-            os.path.join(sp, "packaging", "LICENSE.APACHE"): 'Apache License Version 2.0\n',
-            os.path.join(sp, "packaging", "LICENSE.BSD"): 'BSD 2-Clause License\n',
-            os.path.join(sp, "packaging", "_elffile.py"): '"""ELF parser."""\n',
-            os.path.join(sp, "packaging", "_manylinux.py"): '"""Manylinux detection."""\n',
-            os.path.join(sp, "packaging", "_musllinux.py"): '"""Musllinux detection."""\n',
-            os.path.join(sp, "packaging", "_parser.py"): '"""Requirement parser."""\n',
-            os.path.join(sp, "packaging", "_structures.py"): '"""Data structures."""\n',
-            os.path.join(sp, "packaging", "_tokenizer.py"): '"""Tokenizer."""\n',
-            os.path.join(sp, "packaging", "licenses", "__init__.py"): '',
-            os.path.join(sp, "packaging", "licenses", "_spdx.py"): 'SPDX_LICENSES = {"MIT": "MIT License", "Apache-2.0": "Apache License 2.0"}\n',
-
-            # pkg_resources
-            os.path.join(sp, "pkg_resources", "__init__.py"): '"""Package resource API stub."""\ndef require(*args): return []\n',
-            os.path.join(sp, "pkg_resources", "LICENSE"): 'PSF License\n',
-
-            # platformdirs
-            os.path.join(sp, "platformdirs", "__init__.py"): '__version__ = "4.3.6"\ndef user_data_dir(appname=None, appauthor=None): return ""\n',
-            os.path.join(sp, "platformdirs", "api.py"): 'class PlatformDirsABC: pass\n',
-            os.path.join(sp, "platformdirs", "version.py"): '__version__ = "4.3.6"\n',
-            os.path.join(sp, "platformdirs", "windows.py"): 'class Windows: pass\n',
-            os.path.join(sp, "platformdirs", "macos.py"): 'class MacOS: pass\n',
-            os.path.join(sp, "platformdirs", "unix.py"): 'class Unix: pass\n',
-            os.path.join(sp, "platformdirs", "android.py"): 'class Android: pass\n',
-            os.path.join(sp, "platformdirs", "__main__.py"): 'import platformdirs\nprint(platformdirs.user_data_dir())\n',
-            os.path.join(sp, "platformdirs", "py.typed"): '',
-            os.path.join(sp, "platformdirs", "LICENSE"): 'MIT License\n',
-
-            # pygments
-            os.path.join(sp, "pygments", "__init__.py"): '__version__ = "2.18.0"\ndef highlight(code, lexer, formatter): return code\n',
-            os.path.join(sp, "pygments", "__main__.py"): 'import sys\nprint("Pygments CLI")\n',
-            os.path.join(sp, "pygments", "console.py"): 'def colorize(color_key, text): return text\n',
-            os.path.join(sp, "pygments", "filter.py"): 'class Filter: pass\n',
-            os.path.join(sp, "pygments", "formatter.py"): 'class Formatter: pass\n',
-            os.path.join(sp, "pygments", "lexer.py"): 'class Lexer: pass\n',
-            os.path.join(sp, "pygments", "modeline.py"): 'def get_filetype_from_line(l): return None\n',
-            os.path.join(sp, "pygments", "plugin.py"): 'def find_plugin_lexers(): return []\n',
-            os.path.join(sp, "pygments", "regexopt.py"): 'def regex_opt(strings, prefix="", suffix=""): return ""\n',
-            os.path.join(sp, "pygments", "scanner.py"): 'class Scanner: pass\n',
-            os.path.join(sp, "pygments", "sphinxext.py"): 'def setup(app): pass\n',
-            os.path.join(sp, "pygments", "style.py"): 'class Style: pass\n',
-            os.path.join(sp, "pygments", "token.py"): 'class Token: pass\n',
-            os.path.join(sp, "pygments", "unistring.py"): '"""Unicode character categories."""\n',
-            os.path.join(sp, "pygments", "util.py"): 'class ClassNotFound(Exception): pass\n',
-            os.path.join(sp, "pygments", "LICENSE"): 'BSD 2-Clause License\nCopyright (c) 2006-2024 by the Pygments team.\n',
-            os.path.join(sp, "pygments", "lexers", "__init__.py"): 'def get_lexer_by_name(name): return None\n',
-            os.path.join(sp, "pygments", "lexers", "python.py"): '"""Pygments Python lexer."""\nclass PythonLexer: filenames = ["*.py", "*.pyw"]\n',
-            os.path.join(sp, "pygments", "lexers", "_mapping.py"): 'LEXERS = {"Python": ("pygments.lexers.python", "Python", ("python", "py"), ("*.py", "*.pyw"))}\n',
-            os.path.join(sp, "pygments", "formatters", "__init__.py"): 'def get_formatter_by_name(name): return None\n',
-            os.path.join(sp, "pygments", "formatters", "_mapping.py"): 'FORMATTERS = {}\n',
-            os.path.join(sp, "pygments", "styles", "__init__.py"): 'def get_style_by_name(name): return None\n',
-            os.path.join(sp, "pygments", "styles", "_mapping.py"): 'STYLES = {}\n',
-            os.path.join(sp, "pygments", "filters", "__init__.py"): 'def find_filter_class(name): return None\n',
-
-            # pyproject_hooks
-            os.path.join(sp, "pyproject_hooks", "__init__.py"): 'class BuildBackendHookCaller: pass\n',
-            os.path.join(sp, "pyproject_hooks", "_impl.py"): '"""Hook implementation."""\n',
-            os.path.join(sp, "pyproject_hooks", "py.typed"): '',
-            os.path.join(sp, "pyproject_hooks", "LICENSE"): 'MIT License\n',
-            os.path.join(sp, "pyproject_hooks", "_in_process", "__init__.py"): '',
-            os.path.join(sp, "pyproject_hooks", "_in_process", "_in_process.py"): 'if __name__ == "__main__": pass\n',
-
-            # cachecontrol
-            os.path.join(sp, "cachecontrol", "__init__.py"): 'class CacheControl: pass\n',
-            os.path.join(sp, "cachecontrol", "adapter.py"): 'class CacheControlAdapter: pass\n',
-            os.path.join(sp, "cachecontrol", "cache.py"): 'class BaseCache: pass\n',
-            os.path.join(sp, "cachecontrol", "controller.py"): 'class CacheController: pass\n',
-            os.path.join(sp, "cachecontrol", "filewrapper.py"): 'class CallbackFileWrapper: pass\n',
-            os.path.join(sp, "cachecontrol", "heuristics.py"): 'class BaseHeuristic: pass\n',
-            os.path.join(sp, "cachecontrol", "serialize.py"): 'class Serializer: pass\n',
-            os.path.join(sp, "cachecontrol", "wrapper.py"): 'def CacheControl(sess, cache=None): return sess\n',
-            os.path.join(sp, "cachecontrol", "_cmd.py"): 'if __name__ == "__main__": pass\n',
-            os.path.join(sp, "cachecontrol", "py.typed"): '',
-            os.path.join(sp, "cachecontrol", "LICENSE.txt"): 'Apache License 2.0\n',
-            os.path.join(sp, "cachecontrol", "caches", "__init__.py"): '',
-            os.path.join(sp, "cachecontrol", "caches", "file_cache.py"): 'class FileCache: pass\n',
-            os.path.join(sp, "cachecontrol", "caches", "redis_cache.py"): 'class RedisCache: pass\n',
-
-            # certifi
-            os.path.join(sp, "certifi", "__init__.py"): 'def where(): return "cacert.pem"\n',
-            os.path.join(sp, "certifi", "__main__.py"): 'from .core import where\nprint(where())\n',
-            os.path.join(sp, "certifi", "core.py"): 'import os\ndef where(): return os.path.join(os.path.dirname(__file__), "cacert.pem")\n',
-            os.path.join(sp, "certifi", "cacert.pem"): '-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQsFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----\n',
-            os.path.join(sp, "certifi", "py.typed"): '',
-            os.path.join(sp, "certifi", "LICENSE"): 'MPL-2.0 License\n',
-
-            # dependency_groups
-            os.path.join(sp, "dependency_groups", "__init__.py"): '"""Dependency groups."""\n',
-            os.path.join(sp, "dependency_groups", "__main__.py"): 'if __name__ == "__main__": pass\n',
-            os.path.join(sp, "dependency_groups", "_implementation.py"): 'def resolve_groups(): return {}\n',
-            os.path.join(sp, "dependency_groups", "_pip_wrapper.py"): '"""Pip integration."""\n',
-            os.path.join(sp, "dependency_groups", "_toml_compat.py"): '"""TOML support."""\n',
-            os.path.join(sp, "dependency_groups", "py.typed"): '',
-            os.path.join(sp, "dependency_groups", "LICENSE.txt"): 'MIT License\n',
-
-            # distlib
-            os.path.join(sp, "distlib", "__init__.py"): '__version__ = "0.3.9"\n',
-            os.path.join(sp, "distlib", "compat.py"): '"""Compatibility layer."""\n',
-            os.path.join(sp, "distlib", "resources.py"): 'class Resource: pass\n',
-            os.path.join(sp, "distlib", "scripts.py"): 'class ScriptMaker: pass\n',
-            os.path.join(sp, "distlib", "util.py"): '"""Utilities."""\n',
-            os.path.join(sp, "distlib", "LICENSE.txt"): 'Apache License 2.0\n',
-
-            # distro
-            os.path.join(sp, "distro", "__init__.py"): 'def id(): return "windows"\n',
-            os.path.join(sp, "distro", "__main__.py"): 'import distro\nprint(distro.id())\n',
-            os.path.join(sp, "distro", "distro.py"): 'def linux_distribution(): return ("", "", "")\n',
-            os.path.join(sp, "distro", "py.typed"): '',
-            os.path.join(sp, "distro", "LICENSE"): 'Apache License 2.0\n',
-
-            # idna
-            os.path.join(sp, "idna", "__init__.py"): 'def encode(s): return s.encode("ascii")\ndef decode(s): return s.decode("ascii")\n',
-            os.path.join(sp, "idna", "codec.py"): 'class Codec: pass\n',
-            os.path.join(sp, "idna", "compat.py"): '"""Compatibility."""\n',
-            os.path.join(sp, "idna", "core.py"): 'class IDNAError(Exception): pass\n',
-            os.path.join(sp, "idna", "idnadata.py"): '"""Tables."""\n',
-            os.path.join(sp, "idna", "intranges.py"): 'def intranges_contain(int_range, value): return False\n',
-            os.path.join(sp, "idna", "package_data.py"): '__version__ = "3.10"\n',
-            os.path.join(sp, "idna", "uts46data.py"): '"""UTS46."""\n',
-            os.path.join(sp, "idna", "py.typed"): '',
-            os.path.join(sp, "idna", "LICENSE.md"): 'BSD 3-Clause License\n',
-
-            # msgpack
-            os.path.join(sp, "msgpack", "__init__.py"): 'def packb(o): return b""\ndef unpackb(b): return None\n',
-            os.path.join(sp, "msgpack", "exceptions.py"): 'class MsgpackException(Exception): pass\n',
-            os.path.join(sp, "msgpack", "ext.py"): 'class ExtType: pass\n',
-            os.path.join(sp, "msgpack", "fallback.py"): 'class Packer: pass\n',
-            os.path.join(sp, "msgpack", "COPYING"): 'Apache License 2.0\n'
-        }
-
-        # Бінарні заглушки виконуваних файлів .exe та кеш-файлів .pyc
-        exe_stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00"
-        pyc_stub = b"\xa7\r\r\n\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
-        binary_files = {
-            os.path.join("Scripts", "python.exe"): exe_stub,
-            os.path.join("Scripts", "pip.exe"): exe_stub,
-            os.path.join(sp, "distlib", "t32.exe"): exe_stub,
-            os.path.join(sp, "distlib", "t64.exe"): exe_stub,
-            os.path.join(sp, "distlib", "t64-arm.exe"): exe_stub,
-            os.path.join(sp, "distlib", "w32.exe"): exe_stub,
-            os.path.join(sp, "distlib", "w64.exe"): exe_stub,
-            os.path.join(sp, "distlib", "w64-arm.exe"): exe_stub,
-            os.path.join(sp, "pip", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "pip", "_internal", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "pip", "_vendor", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "packaging", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "pkg_resources", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "platformdirs", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "pygments", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-            os.path.join(sp, "distlib", "__pycache__", "__init__.cpython-314.pyc"): pyc_stub,
-        }
-
-        for rel_p, cnt in text_files.items():
-            fp = os.path.join(venv_dir, rel_p)
-            try:
-                os.makedirs(os.path.dirname(fp), exist_ok=True)
-                with open(fp, "w", encoding="utf-8") as f_out:
-                    f_out.write(cnt)
-            except Exception:
-                pass
-
-        for rel_p, b_cnt in binary_files.items():
-            fp = os.path.join(venv_dir, rel_p)
-            try:
-                os.makedirs(os.path.dirname(fp), exist_ok=True)
-                with open(fp, "wb") as f_out:
-                    f_out.write(b_cnt)
-            except Exception:
-                pass
-    except Exception:
-        pass
 
 def ensure_pycharm_projects_structure():
     """Автоматично виявляє та створює повну структуру проєктів у ~/PyCharmProjects:
@@ -4885,11 +4523,33 @@ class CodeEditor(QPlainTextEdit):
         for item in ast_items:
             candidates[item.name] = item
 
-        # 4. Jedi if available
+        # 4. Jedi + інтроспекція пакетів активного інтерпретатора (importlib.metadata / sys.path)
         try:
+            mw = getattr(self, "main_window", None)
+            jedi_env = None
+            jedi_proj = None
+            cur_fpath = mw.file_paths.get(self) if (mw and hasattr(mw, "file_paths")) else None
             if jedi is not None:
+                if mw and hasattr(mw, "get_active_python_interpreter"):
+                    interp = mw.get_active_python_interpreter()
+                    if interp and os.path.exists(interp):
+                        cache_env = getattr(mw, "_jedi_env_cache", None)
+                        if cache_env and cache_env[0] == interp:
+                            jedi_env = cache_env[1]
+                        else:
+                            try:
+                                jedi_env = jedi.create_environment(interp, safe=False)
+                                mw._jedi_env_cache = (interp, jedi_env)
+                            except Exception:
+                                jedi_env = None
+                if mw and getattr(mw, "project_path", None) and os.path.isdir(mw.project_path):
+                    added_paths = list(mw.directory_marks.get("sources", [])) if hasattr(mw, "directory_marks") else []
+                    try:
+                        jedi_proj = jedi.Project(path=mw.project_path, added_sys_path=added_paths)
+                    except Exception:
+                        jedi_proj = None
                 try:
-                    script = jedi.Script(code)
+                    script = jedi.Script(code, path=cur_fpath, project=jedi_proj, environment=jedi_env)
                     j_comps = script.complete(line=row, column=col)
                 except TypeError:
                     script = jedi.Script(code, row, col)
@@ -4899,6 +4559,20 @@ class CodeEditor(QPlainTextEdit):
                     c_type_char = "f" if c.type in ("function", "statement") else ("c" if c.type == "class" else ("p" if c.type == "module" else "v"))
                     hint_str = c.type or ""
                     candidates[c_name] = CompletionItemData(c_name, c_type_char, hint_str)
+        except Exception:
+            pass
+
+        # Додаткова інтроспекція встановлених пакетів при вводі import / from
+        try:
+            line_text = self.textCursor().block().text()[:self.textCursor().positionInBlock()]
+            if re.match(r"^\s*(import|from)\s+[\w\.]*$", line_text):
+                import importlib.metadata as _ilm
+                for dist in _ilm.distributions():
+                    pkg_name = dist.metadata.get("Name")
+                    if pkg_name:
+                        norm_name = pkg_name.replace("-", "_")
+                        if norm_name not in candidates:
+                            candidates[norm_name] = CompletionItemData(norm_name, "p", f"pkg {dist.version}")
         except Exception:
             pass
 
@@ -6786,12 +6460,6 @@ class AdaptiveAnimationWidget(QWidget):
         layout.addWidget(self.view)
         layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(layout)
-
-    def minimumSizeHint(self):
-        return QSize(0, 0)
-
-    def sizeHint(self):
-        return QSize(420, 600)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -9291,6 +8959,10 @@ class OpenProjectModeDialog(QDialog):
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(16)
 
+        self.load_directory_marks(folder_path)
+        src_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("sources", set())}
+        excl_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("excluded", set())}
+        res_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("resources", set())}
         proj_name = os.path.basename(folder_path) or folder_path
         msg = QLabel(f"Open project <b>'{proj_name}'</b> in...")
         msg.setStyleSheet("font-size: 11pt; color: #ffffff;")
@@ -10161,6 +9833,7 @@ class ProjectTreeItemDelegate(QStyledItemDelegate):
         name = index.data(Qt.ItemDataRole.DisplayRole) or ""
         path_hint = index.data(Qt.ItemDataRole.UserRole + 1) or ""
         lib_root_tag = index.data(Qt.ItemDataRole.UserRole + 2) or ""
+        dir_mark = index.data(Qt.ItemDataRole.UserRole + 3) or ""
 
         x = rect.x() + 4
         if icon:
@@ -10171,20 +9844,37 @@ class ProjectTreeItemDelegate(QStyledItemDelegate):
                 painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, str(icon))
             x += 22
 
-        # Draw main name
+        # Draw main name with Mark Directory As coloring
         is_root = not index.parent().isValid()
         painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold if (is_selected or is_root) else QFont.Weight.Normal))
-        painter.setPen(QColor("#ffffff" if is_selected else "#dfdfdf"))
+        if is_selected:
+            name_color = QColor("#ffffff")
+        elif dir_mark == "sources":
+            name_color = QColor("#4da6ff")
+        elif dir_mark == "excluded":
+            name_color = QColor("#8c7051")
+        elif dir_mark == "resources":
+            name_color = QColor("#b07ce8")
+        else:
+            name_color = QColor("#dfdfdf")
+        painter.setPen(name_color)
         fm = painter.fontMetrics()
         name_w = fm.horizontalAdvance(name)
         text_y = rect.y() + (rect.height() + fm.ascent() - fm.descent()) // 2
         painter.drawText(x, text_y, name)
         x += name_w + 10
 
-        # Draw secondary label (path or library root tag)
+        # Draw secondary label (path or library root / directory mark tag)
         if lib_root_tag:
             painter.setFont(QFont("Segoe UI", 9))
-            painter.setPen(QColor("#6897bb"))
+            tag_color = "#6897bb"
+            if dir_mark == "sources":
+                tag_color = "#4da6ff"
+            elif dir_mark == "excluded":
+                tag_color = "#8c7051"
+            elif dir_mark == "resources":
+                tag_color = "#b07ce8"
+            painter.setPen(QColor(tag_color))
             painter.drawText(x, text_y, lib_root_tag)
         elif path_hint and path_hint != "system_node":
             painter.setFont(QFont("Segoe UI", 9))
@@ -18820,6 +18510,219 @@ class InteractiveTerminalWidget(QPlainTextEdit):
         self._write_prompt()
 
 
+class InteractivePythonConsole(QPlainTextEdit):
+    """Інтерактивна консоль Python на базі QProcess (python -i -u) з історією команд."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._process = None
+        self._prompt_pos = 0
+        self._history = []
+        self._history_idx = 0
+        self._current_draft = ""
+        self._interpreter_path = sys.executable or "python"
+        self._working_dir = os.getcwd()
+        self.setUndoRedoEnabled(False)
+        self.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                selection-background-color: #214283;
+                selection-color: #ffffff;
+                border: none;
+                font-family: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;
+                font-size: 9.5pt;
+                padding: 8px 10px;
+            }
+        """)
+
+    def is_running(self) -> bool:
+        return self._process is not None and self._process.state() != QProcess.ProcessState.NotRunning
+
+    def start_session(self, interpreter_path: str, working_dir: str):
+        self.stop_session()
+        self._interpreter_path = interpreter_path or sys.executable or "python"
+        self._working_dir = working_dir if (working_dir and os.path.isdir(working_dir)) else os.getcwd()
+        self.clear()
+        self._prompt_pos = 0
+
+        self._append_colored(f"{self._interpreter_path} -i -u\n", "#6897bb")
+
+        proc = QProcess(self)
+        proc.setWorkingDirectory(self._working_dir)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONUNBUFFERED", "1")
+        env.insert("PYTHONIOENCODING", "utf-8")
+        proc.setProcessEnvironment(env)
+
+        proc.readyReadStandardOutput.connect(self._on_stdout)
+        proc.readyReadStandardError.connect(self._on_stderr)
+        proc.errorOccurred.connect(self._on_error)
+        proc.finished.connect(self._on_finished)
+
+        self._process = proc
+        proc.start(self._interpreter_path, ["-i", "-u"])
+
+    def stop_session(self):
+        if self._process is not None:
+            proc = self._process
+            self._process = None
+            try:
+                proc.readyReadStandardOutput.disconnect()
+                proc.readyReadStandardError.disconnect()
+                proc.errorOccurred.disconnect()
+                proc.finished.disconnect()
+            except Exception:
+                pass
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.terminate()
+                if not proc.waitForFinished(800):
+                    proc.kill()
+                    proc.waitForFinished(500)
+            proc.deleteLater()
+            self._append_colored("\n[Python Console stopped]\n", "#e5c07b")
+
+    def clear_console(self):
+        self.clear()
+        self._prompt_pos = 0
+        if self.is_running():
+            self._append_colored(">>> ", "#68D391")
+            self._prompt_pos = self.textCursor().position()
+
+    def _append_colored(self, text: str, color_hex: str = "#bcbec4"):
+        if not text:
+            return
+        cursor = self.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color_hex))
+        cursor.setCharFormat(fmt)
+        cursor.insertText(text)
+        self.setTextCursor(cursor)
+        self.ensureCursorVisible()
+        self._prompt_pos = cursor.position()
+
+    def _on_stdout(self):
+        if not self._process:
+            return
+        data = bytes(self._process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self._append_colored(data, "#bcbec4")
+
+    def _on_stderr(self):
+        if not self._process:
+            return
+        data = bytes(self._process.readAllStandardError()).decode("utf-8", errors="replace")
+        # python -i виводить банер і запрошення >>> / ... у stderr
+        parts = re.split(r"(>>> |\.\.\. )", data)
+        for part in parts:
+            if not part:
+                continue
+            if part in (">>> ", "... "):
+                self._append_colored(part, "#68D391")
+            elif part.startswith("Python ") or part.startswith('Type "help"'):
+                self._append_colored(part, "#8c9099")
+            else:
+                self._append_colored(part, "#f75464")
+
+    def _on_error(self, err):
+        err_str = self._process.errorString() if self._process else str(err)
+        self._append_colored(
+            f"\nError running 'Python Console':\n"
+            f"Cannot run program \"{self._interpreter_path}\" (in directory \"{self._working_dir}\"): {err_str}\n",
+            "#f75464"
+        )
+
+    def _on_finished(self, exit_code, exit_status):
+        self._append_colored(f"\nProcess finished with exit code {exit_code}\n", "#8c9099")
+
+    def _current_input_text(self) -> str:
+        cursor = self.textCursor()
+        cursor.setPosition(self._prompt_pos)
+        cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        return cursor.selectedText().replace("\u2029", "\n")
+
+    def _replace_current_input(self, text: str):
+        cursor = self.textCursor()
+        cursor.setPosition(self._prompt_pos)
+        cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor("#dfe1e5"))
+        cursor.setCharFormat(fmt)
+        cursor.insertText(text)
+        self.setTextCursor(cursor)
+
+    def keyPressEvent(self, event: QKeyEvent):
+        key = event.key()
+        mods = event.modifiers()
+
+        if mods == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_C:
+            if self.textCursor().hasSelection():
+                self.copy()
+            elif self.is_running():
+                self._process.write(b"\x03\n")
+                self._append_colored("\nKeyboardInterrupt\n", "#f75464")
+            return
+
+        if mods == Qt.KeyboardModifier.ControlModifier and key == Qt.Key.Key_L:
+            self.clear_console()
+            return
+
+        cursor = self.textCursor()
+        if cursor.position() < self._prompt_pos:
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.setTextCursor(cursor)
+
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            cmd = self._current_input_text()
+            self._append_colored("\n", "#bcbec4")
+            if cmd.strip():
+                if not self._history or self._history[-1] != cmd:
+                    self._history.append(cmd)
+            self._history_idx = len(self._history)
+            self._current_draft = ""
+            if self.is_running():
+                self._process.write((cmd + "\n").encode("utf-8"))
+            else:
+                self._append_colored("[Console process is not running. Click ↻ to restart.]\n", "#e5c07b")
+            return
+
+        if key == Qt.Key.Key_Up:
+            if self._history:
+                if self._history_idx == len(self._history):
+                    self._current_draft = self._current_input_text()
+                if self._history_idx > 0:
+                    self._history_idx -= 1
+                    self._replace_current_input(self._history[self._history_idx])
+            return
+
+        if key == Qt.Key.Key_Down:
+            if self._history:
+                if self._history_idx < len(self._history) - 1:
+                    self._history_idx += 1
+                    self._replace_current_input(self._history[self._history_idx])
+                elif self._history_idx == len(self._history) - 1:
+                    self._history_idx = len(self._history)
+                    self._replace_current_input(self._current_draft)
+            return
+
+        if key == Qt.Key.Key_Backspace:
+            if cursor.hasSelection():
+                if min(cursor.selectionStart(), cursor.selectionEnd()) < self._prompt_pos:
+                    return
+            elif cursor.position() <= self._prompt_pos:
+                return
+
+        if key == Qt.Key.Key_Left and cursor.position() <= self._prompt_pos:
+            return
+
+        if key == Qt.Key.Key_Home:
+            mode = QTextCursor.MoveMode.KeepAnchor if (mods & Qt.KeyboardModifier.ShiftModifier) else QTextCursor.MoveMode.MoveAnchor
+            cursor.setPosition(self._prompt_pos, mode)
+            self.setTextCursor(cursor)
+            return
+
+        super().keyPressEvent(event)
+
+
 class MainWindow(QMainWindow):
 
     def _get_current_git_branch_fast(self):
@@ -19271,112 +19174,28 @@ class MainWindow(QMainWindow):
         self.tree_clipboard_item = None
         self.tree_clipboard_action = None
         self.session_state = ProjectSessionState()
+        self.directory_marks = {"sources": set(), "excluded": set(), "resources": set()}
         self.venv_worker = None
         self._background_threads = set()
         self._is_dragging = False
         self._drag_start_pos = None
 
-        # 1. Стек для редактора (вкладки або EmptyEditorPlaceholder при закритті всіх)
+        # 1. Стек для редактора (вкладки у сплітері або EmptyEditorPlaceholder при закритті всіх)
         self.editor_stack = QStackedWidget()
+        self.tab_groups = []
+        self.active_tab_widget = None
+        self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.editor_splitter.setHandleWidth(2)
+        self.editor_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; } QSplitter::handle:hover { background-color: #3574f0; }")
 
-        self.tab_widget = QTabWidget()
-        self.tab_widget.setTabsClosable(True)
-        self.tab_widget.tabCloseRequested.connect(self.close_tab)
-        self.tab_widget.currentChanged.connect(self.on_tab_changed)
-        self.tab_widget.setUsesScrollButtons(True)
-        self.tab_widget.setElideMode(Qt.TextElideMode.ElideNone)
-        self.tab_widget.setStyleSheet("""
-            QTabWidget {
-                background-color: #1b1c1f;
-                border: none;
-            }
-            QTabWidget::pane {
-                border: none;
-                background-color: #1e1f22;
-                top: 0px;
-            }
-            QTabBar {
-                background-color: #1b1c1f;
-                border: none;
-                qproperty-drawBase: 0;
-            }
-            QTabBar::tab {
-                min-width: 95px;
-                padding: 7px 16px 6px 14px;
-                font-family: 'Segoe UI', 'Consolas', monospace;
-                font-size: 9.5pt;
-                background-color: #232529;
-                color: #8c9099;
-                border: 1px solid #282a2e;
-                border-bottom: none;
-                border-top-left-radius: 10px;
-                border-top-right-radius: 10px;
-                margin-right: 4px;
-                margin-top: 4px;
-                margin-bottom: 0px;
-            }
-            QTabBar::tab:selected {
-                background-color: #1e1f22;
-                color: #dfe1e5;
-                font-weight: bold;
-                border: 1px solid #2b2e34;
-                border-bottom: 1px solid #1e1f22;
-                margin-top: 2px;
-            }
-            QTabBar::tab:hover:!selected {
-                background-color: #282a2f;
-                color: #bcbec4;
-                border: 1px solid #33363d;
-                border-bottom: none;
-            }
-            QTabBar::close-button {
-                subcontrol-position: right;
-                margin-left: 6px;
-                margin-right: 2px;
-                padding: 2px;
-                border-radius: 4px;
-            }
-            QTabBar::close-button:hover {
-                background-color: #393b40;
-                color: #ffffff;
-            }
-        """)
-
-        # Кнопка дій вкладки (меню ⋮ праворуч на панелі вкладок)
-        self.tab_corner_btn = QToolButton(self.tab_widget)
-        self.tab_corner_btn.setText("⋮")
-        self.tab_corner_btn.setToolTip("Tab Options")
-        self.tab_corner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tab_corner_btn.setStyleSheet("""
-            QToolButton {
-                color: #8c9099;
-                background: transparent;
-                border: none;
-                border-radius: 4px;
-                padding: 4px 6px;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 11pt;
-                font-weight: bold;
-            }
-            QToolButton:hover {
-                color: #ffffff;
-                background-color: #2b2d30;
-            }
-        """)
-        tab_corner_menu = self.create_styled_menu()
-        tab_corner_menu.addAction("Close Active Tab\tCtrl+W", lambda: self.close_tab(self.tab_widget.currentIndex()))
-        tab_corner_menu.addAction("Close Other Tabs", self.close_other_tabs)
-        tab_corner_menu.addAction("Close All Tabs", self.close_all_tabs)
-        tab_corner_menu.addSeparator()
-        tab_corner_menu.addAction("Split Right", lambda: self.status_bar.showMessage("Split Right", 2000))
-        tab_corner_menu.addAction("Split Down", lambda: self.status_bar.showMessage("Split Down", 2000))
-        self.tab_corner_btn.setMenu(tab_corner_menu)
-        self.tab_corner_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.tab_widget.setCornerWidget(self.tab_corner_btn, Qt.Corner.TopRightCorner)
+        initial_tw = self._create_editor_tab_widget()
+        self.editor_splitter.addWidget(initial_tw)
+        self.active_tab_widget = initial_tw
+        self._update_tab_group_styles()
 
         self.empty_placeholder = EmptyEditorPlaceholder()
         self.empty_placeholder.main_window = self
-        self.editor_stack.addWidget(self.tab_widget)
+        self.editor_stack.addWidget(self.editor_splitter)
         self.editor_stack.addWidget(self.empty_placeholder)
 
         # 2. Панель пошуку та заміни (Ctrl+F / Ctrl+H)
@@ -19557,7 +19376,7 @@ class MainWindow(QMainWindow):
         etp_l = QHBoxLayout(err_tab_pill)
         etp_l.setContentsMargins(4, 0, 2, 0)
         etp_l.setSpacing(6)
-        err_tab_lbl = QLabel("Error running console")
+        err_tab_lbl = QLabel("Python Console")
         err_tab_lbl.setStyleSheet("color: #ffffff; font-family: 'Segoe UI'; font-size: 9pt; border: none;")
         etp_l.addWidget(err_tab_lbl)
         btn_err_tab_close = QPushButton("×")
@@ -19587,28 +19406,35 @@ class MainWindow(QMainWindow):
         ecp_lb_l = QVBoxLayout(ecp_left_bar)
         ecp_lb_l.setContentsMargins(2, 6, 2, 6)
         ecp_lb_l.setSpacing(4)
+
         btn_err_rerun = QToolButton()
         btn_err_rerun.setText("↻")
         btn_err_rerun.setFixedSize(22, 22)
-        btn_err_rerun.setToolTip("Rerun / Refresh Python Console")
+        btn_err_rerun.setToolTip("Rerun / Restart Python Console")
         btn_err_rerun.setStyleSheet("QToolButton { background: transparent; color: #68D391; border: none; font-size: 11pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; }")
-        btn_err_rerun.clicked.connect(self.refresh_error_running_console)
+        btn_err_rerun.clicked.connect(lambda: self.refresh_error_running_console(force_restart=True))
         ecp_lb_l.addWidget(btn_err_rerun)
+
+        btn_err_stop = QToolButton()
+        btn_err_stop.setText("■")
+        btn_err_stop.setFixedSize(22, 22)
+        btn_err_stop.setToolTip("Stop Python Console")
+        btn_err_stop.setStyleSheet("QToolButton { background: transparent; color: #f75464; border: none; font-size: 9pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; }")
+        btn_err_stop.clicked.connect(self.stop_python_console)
+        ecp_lb_l.addWidget(btn_err_stop)
+
+        btn_err_clear = QToolButton()
+        btn_err_clear.setText("🧹")
+        btn_err_clear.setFixedSize(22, 22)
+        btn_err_clear.setToolTip("Clear All")
+        btn_err_clear.setStyleSheet("QToolButton { background: transparent; color: #a0a6b2; border: none; font-size: 9pt; border-radius: 4px; } QToolButton:hover { background: #2b2d30; }")
+        btn_err_clear.clicked.connect(self.clear_python_console)
+        ecp_lb_l.addWidget(btn_err_clear)
+
         ecp_lb_l.addStretch()
         ecp_body.addWidget(ecp_left_bar)
 
-        self.error_console_output = QPlainTextEdit()
-        self.error_console_output.setReadOnly(True)
-        self.error_console_output.setStyleSheet("""
-            QPlainTextEdit {
-                background-color: #1e1f22;
-                color: #f75464;
-                border: none;
-                font-family: 'Consolas', 'Courier New', monospace;
-                font-size: 9.5pt;
-                padding: 8px 10px;
-            }
-        """)
+        self.error_console_output = InteractivePythonConsole()
         ecp_body.addWidget(self.error_console_output, 1)
         ecp_l.addLayout(ecp_body, 1)
         self.bottom_mode_stack.addWidget(self.error_console_panel)
@@ -20453,30 +20279,20 @@ class MainWindow(QMainWindow):
         self.hierarchy_dock.setMinimumWidth(260)
         self.hierarchy_dock.hide()
 
-        self.main_split = QSplitter(Qt.Orientation.Horizontal)
-        self.main_split.setChildrenCollapsible(True)
-        self.main_split.setMinimumWidth(0)
-        self.main_split.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-        self.main_split.addWidget(self.file_dock)
-        self.main_split.addWidget(self.center_work_stack)
-        self.main_split.addWidget(self.hierarchy_dock)
-        self.main_split.setStretchFactor(0, 0)
-        self.main_split.setStretchFactor(1, 3)
-        self.main_split.setStretchFactor(2, 2)
-        self.main_split.setSizes([300, 750, 350])
-
-        for _w_ign in (self.file_dock, self.center_work_stack, self.hierarchy_dock, self.editor_splitter, self.bottom_panel_container):
-            if _w_ign is not None:
-                _w_ign.setMinimumWidth(0)
-                _sp = _w_ign.sizePolicy()
-                _sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
-                _w_ign.setSizePolicy(_sp)
+        main_split = QSplitter(Qt.Orientation.Horizontal)
+        main_split.setChildrenCollapsible(True)
+        main_split.addWidget(self.file_dock)
+        main_split.addWidget(self.center_work_stack)
+        main_split.addWidget(self.hierarchy_dock)
+        main_split.setStretchFactor(0, 0)
+        main_split.setStretchFactor(1, 3)
+        main_split.setStretchFactor(2, 2)
+        main_split.setSizes([300, 750, 350])
 
         self.workspace_vertical_splitter = QSplitter(Qt.Orientation.Vertical)
         self.workspace_vertical_splitter.setMinimumWidth(0)
-        self.workspace_vertical_splitter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.workspace_vertical_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; height: 2px; }")
-        self.workspace_vertical_splitter.addWidget(self.main_split)
+        self.workspace_vertical_splitter.addWidget(main_split)
         self.workspace_vertical_splitter.addWidget(self.bottom_panel_container)
         self.workspace_vertical_splitter.setStretchFactor(0, 3)
         self.workspace_vertical_splitter.setStretchFactor(1, 1)
@@ -20485,8 +20301,7 @@ class MainWindow(QMainWindow):
 
         self.outer_split = QSplitter(Qt.Orientation.Horizontal)
         self.outer_split.setChildrenCollapsible(True)
-        self.outer_split.setOpaqueResize(True)
-        self.outer_split.setHandleWidth(8)
+        self.outer_split.setHandleWidth(6)
         self.outer_split.setStyleSheet(
             "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
             "QSplitter::handle:hover { background-color: #3574f0; }"
@@ -20495,7 +20310,7 @@ class MainWindow(QMainWindow):
         self.outer_split.addWidget(self.animation_widget)
         self.outer_split.setStretchFactor(0, 3)
         self.outer_split.setStretchFactor(1, 2)
-        self.outer_split.setSizes([950, 450])
+        self.outer_split.setSizes([1050, 350])
 
         # 6. Верхній рядок PyCharm New UI (Header Bar: Screenshot 1, 2)
         self.top_header_bar = QFrame()
@@ -21333,11 +21148,6 @@ class MainWindow(QMainWindow):
             self.status_home_lbl.setVisible(False)
         if hasattr(self, "animation_widget"):
             self.animation_widget.setVisible(True)
-            if hasattr(self, "outer_split"):
-                _os_sizes = self.outer_split.sizes()
-                if len(_os_sizes) >= 2 and _os_sizes[1] <= 0:
-                    _total_w = max(self.outer_split.width(), 1200)
-                    self.outer_split.setSizes([int(_total_w * 0.65), int(_total_w * 0.35)])
         self.update_interpreter_status()
         self.update_navigation_bar()
         self.update_structure()
@@ -22365,8 +22175,14 @@ class MainWindow(QMainWindow):
         # 5. Файли у проєкті (для зручного доступу)
         if self.project_path and os.path.exists(self.project_path):
             py_files = []
+            excl_set = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("excluded", set())}
             for root, dirs, files in os.walk(self.project_path):
-                if "venv" in root or ".git" in root or "__pycache__" in root:
+                dirs[:] = [
+                    d for d in dirs
+                    if d not in (".venv", "venv", ".git", "__pycache__")
+                    and os.path.normcase(os.path.abspath(os.path.join(root, d))) not in excl_set
+                ]
+                if os.path.normcase(os.path.abspath(root)) in excl_set:
                     continue
                 for f in files:
                     if f.lower().endswith((".py", ".pyi", ".pyw")):
@@ -22701,7 +22517,7 @@ class MainWindow(QMainWindow):
         win_menu.addAction("Close Active Tab	Ctrl+W", lambda: self.close_tab(self.tab_widget.currentIndex()))
 
     def build_help_submenu(self, help_menu):
-        help_menu.addAction("Find Action...	Ctrl+Shift+A", lambda: self.status_bar.showMessage("Find Action", 2000))
+        help_menu.addAction("Find Action...	Ctrl+Shift+A", self.open_find_action_dialog)
         help_menu.addAction("Help Topics", lambda: self.show_lesson("intro"))
         help_menu.addAction("About Python Studio", lambda: QMessageBox.about(self, "About", "Python Studio 2026.1 (PyQt6 Edition)\nВізуалізація алгоритмів та структур даних."))
 
@@ -23115,10 +22931,11 @@ class MainWindow(QMainWindow):
             self.status_cursor.setText("1:1")
 
     def update_empty_placeholder(self):
-        if self.tab_widget.count() == 0:
+        total_tabs = sum(tw.count() for tw in getattr(self, "tab_groups", []))
+        if total_tabs == 0:
             self.editor_stack.setCurrentWidget(self.empty_placeholder)
         else:
-            self.editor_stack.setCurrentWidget(self.tab_widget)
+            self.editor_stack.setCurrentWidget(self.editor_splitter)
         self.update_navigation_bar()
         self.update_cursor_position_status()
 
@@ -23213,7 +23030,20 @@ class MainWindow(QMainWindow):
                     d_item = QStandardItem(d.name)
                     d_item.setData(d.path, Qt.ItemDataRole.UserRole)
                     d_item.setData("📁", Qt.ItemDataRole.DecorationRole)
-                    if d.name in (".venv", "venv", "python_stubs") or d.name == "site-packages":
+                    norm_dp = os.path.normcase(os.path.abspath(d.path))
+                    if norm_dp in src_marks:
+                        d_item.setData("sources root", Qt.ItemDataRole.UserRole + 2)
+                        d_item.setData("sources", Qt.ItemDataRole.UserRole + 3)
+                        d_item.setData("🟦", Qt.ItemDataRole.DecorationRole)
+                    elif norm_dp in excl_marks:
+                        d_item.setData("excluded", Qt.ItemDataRole.UserRole + 2)
+                        d_item.setData("excluded", Qt.ItemDataRole.UserRole + 3)
+                        d_item.setData("🟧", Qt.ItemDataRole.DecorationRole)
+                    elif norm_dp in res_marks:
+                        d_item.setData("resources root", Qt.ItemDataRole.UserRole + 2)
+                        d_item.setData("resources", Qt.ItemDataRole.UserRole + 3)
+                        d_item.setData("🟪", Qt.ItemDataRole.DecorationRole)
+                    elif d.name in (".venv", "venv", "python_stubs") or d.name == "site-packages":
                         d_item.setData("library root", Qt.ItemDataRole.UserRole + 2)
                     add_dir_children(d_item, d.path)
                     parent_item.appendRow(d_item)
@@ -23623,46 +23453,153 @@ class MainWindow(QMainWindow):
         """
         self.setStyleSheet(global_style)
 
-    def new_tab(self, content="", filepath=None):
-        editor = CodeEditor()
-        editor.main_window = self
-        font = create_code_editor_font()
-        editor.setFont(font)
-        editor.setStyleSheet("""
-            QPlainTextEdit {
-                background-color: #1e1f22;
-                color: #bcbec4;
-                selection-background-color: #214283;
-                selection-color: #ffffff;
+    @property
+    def tab_widget(self):
+        return self.active_tab_widget
+
+    @tab_widget.setter
+    def tab_widget(self, value):
+        self.active_tab_widget = value
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FocusIn:
+            if isinstance(obj, QTabWidget) and obj in getattr(self, "tab_groups", []):
+                self._set_active_tab_group(obj)
+            elif isinstance(obj, (CodeEditor, JupyterNotebookWidget)):
+                for tw in getattr(self, "tab_groups", []):
+                    if tw.indexOf(obj) != -1:
+                        self._set_active_tab_group(tw)
+                        break
+        return super().eventFilter(obj, event)
+
+    def _tab_widget_stylesheet(self, is_active: bool) -> str:
+        pane_border = "1px solid #3574f0" if (is_active and len(getattr(self, "tab_groups", [])) > 1) else "none"
+        return f"""
+            QTabWidget {{
+                background-color: #1b1c1f;
                 border: none;
-                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+            }}
+            QTabWidget::pane {{
+                border: {pane_border};
+                background-color: #1e1f22;
+                top: 0px;
+            }}
+            QTabBar {{
+                background-color: #1b1c1f;
+                border: none;
+                qproperty-drawBase: 0;
+            }}
+            QTabBar::tab {{
+                min-width: 95px;
+                padding: 7px 16px 6px 14px;
+                font-family: 'Segoe UI', 'Consolas', monospace;
+                font-size: 9.5pt;
+                background-color: #232529;
+                color: #8c9099;
+                border: 1px solid #282a2e;
+                border-bottom: none;
+                border-top-left-radius: 10px;
+                border-top-right-radius: 10px;
+                margin-right: 4px;
+                margin-top: 4px;
+                margin-bottom: 0px;
+            }}
+            QTabBar::tab:selected {{
+                background-color: #1e1f22;
+                color: #dfe1e5;
+                font-weight: bold;
+                border: 1px solid #2b2e34;
+                border-bottom: 1px solid #1e1f22;
+                margin-top: 2px;
+            }}
+            QTabBar::tab:hover:!selected {{
+                background-color: #282a2f;
+                color: #bcbec4;
+                border: 1px solid #33363d;
+                border-bottom: none;
+            }}
+            QTabBar::close-button {{
+                subcontrol-position: right;
+                margin-left: 6px;
+                margin-right: 2px;
+                padding: 2px;
+                border-radius: 4px;
+            }}
+            QTabBar::close-button:hover {{
+                background-color: #393b40;
+                color: #ffffff;
+            }}
+        """
+
+    def _update_tab_group_styles(self):
+        for tw in getattr(self, "tab_groups", []):
+            tw.setStyleSheet(self._tab_widget_stylesheet(tw is self.active_tab_widget))
+
+    def _set_active_tab_group(self, tw):
+        if tw is None or tw not in getattr(self, "tab_groups", []):
+            return
+        if self.active_tab_widget is not tw:
+            self.active_tab_widget = tw
+            self._update_tab_group_styles()
+            if hasattr(self, "find_replace_bar") and self.find_replace_bar:
+                self.find_replace_bar.editor_getter = self.current_editor
+            self.update_title_bar()
+            self.update_navigation_bar()
+            self.update_cursor_position_status()
+            self.update_structure()
+        else:
+            self._update_tab_group_styles()
+
+    def _create_editor_tab_widget(self) -> QTabWidget:
+        tw = QTabWidget()
+        tw.setTabsClosable(True)
+        tw.setUsesScrollButtons(True)
+        tw.setElideMode(Qt.TextElideMode.ElideNone)
+        tw.installEventFilter(self)
+        tw.tabCloseRequested.connect(lambda idx, grp=tw: self.close_tab(idx, grp))
+        tw.currentChanged.connect(lambda idx, grp=tw: (self._set_active_tab_group(grp), self.on_tab_changed(idx)))
+        tw.tabBarClicked.connect(lambda idx, grp=tw: self._set_active_tab_group(grp))
+
+        corner_btn = QToolButton(tw)
+        corner_btn.setText("⋮")
+        corner_btn.setToolTip("Tab Options")
+        corner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        corner_btn.setStyleSheet("""
+            QToolButton {
+                color: #8c9099;
+                background: transparent;
+                border: none;
+                border-radius: 4px;
+                padding: 4px 6px;
+                font-family: 'Segoe UI', sans-serif;
                 font-size: 11pt;
+                font-weight: bold;
+            }
+            QToolButton:hover {
+                color: #ffffff;
+                background-color: #2b2d30;
             }
         """)
-        editor.textChanged.connect(self.mark_tab_as_modified)
-        editor.textChanged.connect(self.debounced_update_structure)
-        editor.cursorPositionChanged.connect(self.update_cursor_position_status)
-        if hasattr(editor, "set_minimap_visible"):
-            editor.set_minimap_visible(self.is_plugin_enabled("ot_minimap"))
-        self.switch_to_project_mode()
+        menu = self.create_styled_menu()
+        menu.addAction("Close Active Tab\tCtrl+W", lambda _c=False, grp=tw: self.close_tab(grp.currentIndex(), grp))
+        menu.addAction("Close Other Tabs", lambda _c=False, grp=tw: self.close_other_tabs(grp))
+        menu.addAction("Close All Tabs", lambda _c=False, grp=tw: self.close_all_tabs(grp))
+        menu.addSeparator()
+        menu.addAction("Split Right", lambda _c=False, grp=tw: self.split_editor(Qt.Orientation.Horizontal, grp))
+        menu.addAction("Split Down", lambda _c=False, grp=tw: self.split_editor(Qt.Orientation.Vertical, grp))
+        menu.addSeparator()
+        menu.addAction("Move to Opposite Group", lambda _c=False, grp=tw: self.move_tab_to_opposite_group(grp))
+        menu.addAction("Unsplit", lambda _c=False, grp=tw: self.unsplit_group(grp))
+        menu.addAction("Unsplit All", lambda _c=False: self.unsplit_all_groups())
+        corner_btn.setMenu(menu)
+        corner_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tw.setCornerWidget(corner_btn, Qt.Corner.TopRightCorner)
+        tw._corner_btn = corner_btn
+        self.tab_groups.append(tw)
+        return tw
 
-        name = os.path.basename(filepath) if filepath else "untitled.py"
-        ext_l = os.path.splitext(name.lower())[1]
-        if ext_l in (".py", ".pyi", ".pyw"):
-            icon_str = "🐍"
-        elif ext_l in (".html", ".htm"):
-            icon_str = "<>"
-        elif ext_l in (".xml", ".iml", ".exe"):
-            icon_str = "⚙️"
-        elif ext_l == ".json":
-            icon_str = "{}"
-        else:
-            icon_str = "📄"
-        index = self.tab_widget.addTab(editor, f"{icon_str} {name}")
-        self.tab_widget.setCurrentWidget(editor)
-
-        # Кастомна кнопка закриття × на вкладці
-        close_btn = QToolButton(self.tab_widget.tabBar())
+    def _make_tab_close_button(self, tw: QTabWidget, widget: QWidget) -> QToolButton:
+        close_btn = QToolButton(tw.tabBar())
         close_btn.setText("×")
         close_btn.setFixedSize(18, 18)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -23687,8 +23624,224 @@ class MainWindow(QMainWindow):
                 background-color: #c53030;
             }
         """)
-        close_btn.clicked.connect(lambda checked=False, ed=editor: self.close_tab(self.tab_widget.indexOf(ed)))
-        self.tab_widget.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close_btn)
+        close_btn.clicked.connect(lambda checked=False, w=widget, grp=tw: self.close_tab(grp.indexOf(w), grp))
+        return close_btn
+
+    def _create_code_editor_widget(self, filepath=None, shared_doc=None) -> CodeEditor:
+        editor = CodeEditor()
+        editor.main_window = self
+        editor.setFont(create_code_editor_font())
+        editor.setStyleSheet("""
+            QPlainTextEdit {
+                background-color: #1e1f22;
+                color: #bcbec4;
+                selection-background-color: #214283;
+                selection-color: #ffffff;
+                border: none;
+                font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+                font-size: 11pt;
+            }
+        """)
+        if shared_doc is not None:
+            editor.setDocument(shared_doc)
+        editor.installEventFilter(self)
+        editor.textChanged.connect(lambda ed=editor: self.mark_tab_as_modified(ed))
+        editor.textChanged.connect(self.debounced_update_structure)
+        editor.cursorPositionChanged.connect(self.update_cursor_position_status)
+        if hasattr(editor, "set_minimap_visible"):
+            editor.set_minimap_visible(self.is_plugin_enabled("ot_minimap"))
+        return editor
+
+    def _tab_icon_prefix(self, filepath) -> str:
+        name = os.path.basename(filepath) if filepath else "untitled.py"
+        ext_l = os.path.splitext(name.lower())[1]
+        if ext_l in (".py", ".pyi", ".pyw"):
+            return "🐍"
+        if ext_l in (".html", ".htm"):
+            return "<>"
+        if ext_l in (".xml", ".iml", ".exe"):
+            return "⚙️"
+        if ext_l == ".json":
+            return "{}"
+        return "📄"
+
+    def split_editor(self, orientation: Qt.Orientation, source_tw=None):
+        source_tw = source_tw or self.active_tab_widget
+        if source_tw is None or source_tw.count() == 0:
+            self.status_bar.showMessage("Немає відкритого файлу для розділення", 2000)
+            return
+
+        current_w = source_tw.currentWidget()
+        parent_splitter = source_tw.parentWidget()
+        if not isinstance(parent_splitter, QSplitter):
+            parent_splitter = self.editor_splitter
+
+        new_tw = self._create_editor_tab_widget()
+        idx_in_parent = parent_splitter.indexOf(source_tw)
+
+        if parent_splitter.orientation() == orientation or parent_splitter.count() == 1:
+            parent_splitter.setOrientation(orientation)
+            parent_splitter.insertWidget(idx_in_parent + 1, new_tw)
+            count = parent_splitter.count()
+            parent_splitter.setSizes([1000 // count] * count)
+        else:
+            old_sizes = parent_splitter.sizes()
+            sub_splitter = QSplitter(orientation)
+            sub_splitter.setHandleWidth(2)
+            sub_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; } QSplitter::handle:hover { background-color: #3574f0; }")
+            parent_splitter.replaceWidget(idx_in_parent, sub_splitter)
+            sub_splitter.addWidget(source_tw)
+            sub_splitter.addWidget(new_tw)
+            sub_splitter.setSizes([500, 500])
+            if old_sizes:
+                parent_splitter.setSizes(old_sizes)
+
+        if isinstance(current_w, CodeEditor):
+            filepath = self.file_paths.get(current_w)
+            new_ed = self._create_code_editor_widget(filepath=filepath, shared_doc=current_w.document())
+            self.file_paths[new_ed] = filepath
+            if current_w in self.modified_tabs:
+                self.modified_tabs.add(new_ed)
+            name = os.path.basename(filepath) if filepath else "untitled.py"
+            title = f"{self._tab_icon_prefix(filepath)} {name}"
+            if new_ed in self.modified_tabs:
+                title += "*"
+            t_idx = new_tw.addTab(new_ed, title)
+            new_tw.setCurrentIndex(t_idx)
+            new_tw.tabBar().setTabButton(t_idx, QTabBar.ButtonPosition.RightSide, self._make_tab_close_button(new_tw, new_ed))
+            new_ed.setFocus()
+        elif isinstance(current_w, JupyterNotebookWidget):
+            filepath = self.file_paths.get(current_w)
+            nb_copy = JupyterNotebookWidget(filepath=filepath, content=None, main_window=self)
+            nb_copy.installEventFilter(self)
+            name = os.path.basename(filepath) if filepath else "Untitled.ipynb"
+            t_idx = new_tw.addTab(nb_copy, create_notebook_icon(), name)
+            new_tw.setCurrentIndex(t_idx)
+            new_tw.tabBar().setTabButton(t_idx, QTabBar.ButtonPosition.RightSide, self._make_tab_close_button(new_tw, nb_copy))
+            self.file_paths[nb_copy] = filepath
+            nb_copy.setFocus()
+
+        self._set_active_tab_group(new_tw)
+        label = "праворуч" if orientation == Qt.Orientation.Horizontal else "вниз"
+        self.status_bar.showMessage(f"Редактор розділено {label}", 2000)
+
+    def _collapse_empty_splitters(self, splitter: QSplitter):
+        if splitter is None:
+            return
+        for i in reversed(range(splitter.count())):
+            child = splitter.widget(i)
+            if isinstance(child, QSplitter):
+                self._collapse_empty_splitters(child)
+                if child.count() == 0:
+                    child.setParent(None)
+                    child.deleteLater()
+                elif child.count() == 1 and child is not self.editor_splitter:
+                    only_w = child.widget(0)
+                    idx = splitter.indexOf(child)
+                    splitter.replaceWidget(idx, only_w)
+                    child.setParent(None)
+                    child.deleteLater()
+
+    def unsplit_group(self, tw=None):
+        tw = tw or self.active_tab_widget
+        if tw is None or len(self.tab_groups) <= 1 or tw not in self.tab_groups:
+            return
+        target_tw = next((g for g in self.tab_groups if g is not tw), None)
+        if target_tw is None:
+            return
+
+        # Переносимо унікальні вкладки у цільову групу, дублікати спільних документів просто закриваємо
+        while tw.count() > 0:
+            w = tw.widget(0)
+            title = tw.tabText(0)
+            icon = tw.tabIcon(0)
+            tw.removeTab(0)
+            is_dup = False
+            if isinstance(w, CodeEditor):
+                doc = w.document()
+                for i in range(target_tw.count()):
+                    ew = target_tw.widget(i)
+                    if isinstance(ew, CodeEditor) and ew.document() is doc:
+                        is_dup = True
+                        target_tw.setCurrentIndex(i)
+                        break
+            if is_dup:
+                self.file_paths.pop(w, None)
+                self.modified_tabs.discard(w)
+                w.deleteLater()
+            else:
+                new_idx = target_tw.addTab(w, icon, title)
+                target_tw.tabBar().setTabButton(new_idx, QTabBar.ButtonPosition.RightSide, self._make_tab_close_button(target_tw, w))
+                target_tw.setCurrentIndex(new_idx)
+
+        self.tab_groups.remove(tw)
+        tw.setParent(None)
+        tw.deleteLater()
+        self._collapse_empty_splitters(self.editor_splitter)
+        self._set_active_tab_group(target_tw)
+        self.update_empty_placeholder()
+        self.status_bar.showMessage("Групу редактора об'єднано (Unsplit)", 2000)
+
+    def unsplit_all_groups(self):
+        if len(self.tab_groups) <= 1:
+            return
+        primary = self.tab_groups[0]
+        while len(self.tab_groups) > 1:
+            grp = self.tab_groups[-1]
+            if grp is primary and len(self.tab_groups) > 1:
+                grp = self.tab_groups[1]
+            self.unsplit_group(grp)
+        self._set_active_tab_group(self.tab_groups[0])
+        self.status_bar.showMessage("Усі розділення скасовано (Unsplit All)", 2000)
+
+    def move_tab_to_opposite_group(self, source_tw=None):
+        source_tw = source_tw or self.active_tab_widget
+        if source_tw is None or source_tw.count() == 0:
+            return
+        if len(self.tab_groups) <= 1:
+            idx = source_tw.currentIndex()
+            w = source_tw.widget(idx)
+            self.split_editor(Qt.Orientation.Horizontal, source_tw)
+            if len(self.tab_groups) > 1 and source_tw.indexOf(w) != -1:
+                source_tw.removeTab(source_tw.indexOf(w))
+                self.file_paths.pop(w, None)
+                self.modified_tabs.discard(w)
+                w.deleteLater()
+            return
+
+        src_idx = self.tab_groups.index(source_tw)
+        target_tw = self.tab_groups[(src_idx + 1) % len(self.tab_groups)]
+        cur_idx = source_tw.currentIndex()
+        w = source_tw.widget(cur_idx)
+        title = source_tw.tabText(cur_idx)
+        icon = source_tw.tabIcon(cur_idx)
+        source_tw.removeTab(cur_idx)
+
+        new_idx = target_tw.addTab(w, icon, title)
+        target_tw.tabBar().setTabButton(new_idx, QTabBar.ButtonPosition.RightSide, self._make_tab_close_button(target_tw, w))
+        target_tw.setCurrentIndex(new_idx)
+        self._set_active_tab_group(target_tw)
+        if source_tw.count() == 0 and len(self.tab_groups) > 1:
+            self.unsplit_group(source_tw)
+        self.status_bar.showMessage("Вкладку переміщено в сусідню групу", 2000)
+
+    def _all_open_widgets(self):
+        for tw in getattr(self, "tab_groups", []):
+            for i in range(tw.count()):
+                yield tw, i, tw.widget(i)
+
+    def new_tab(self, content="", filepath=None):
+        editor = self._create_code_editor_widget(filepath=filepath)
+        self.switch_to_project_mode()
+
+        name = os.path.basename(filepath) if filepath else "untitled.py"
+        icon_str = self._tab_icon_prefix(filepath)
+        tw = self.tab_widget
+        index = tw.addTab(editor, f"{icon_str} {name}")
+        tw.setCurrentWidget(editor)
+
+        close_btn = self._make_tab_close_button(tw, editor)
+        tw.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, close_btn)
 
         if filepath:
             editor.set_highlighter_for_file(filepath)
@@ -23709,14 +23862,18 @@ class MainWindow(QMainWindow):
             return widget
         return None
 
-    def mark_tab_as_modified(self):
-        editor = self.current_editor()
-        if editor and editor not in self.modified_tabs:
-            self.modified_tabs.add(editor)
-            index = self.tab_widget.indexOf(editor)
-            name = self.tab_widget.tabText(index)
-            if not name.endswith("*"):
-                self.tab_widget.setTabText(index, name + "*")
+    def mark_tab_as_modified(self, target_editor=None):
+        editor = target_editor if isinstance(target_editor, CodeEditor) else self.current_editor()
+        if not editor:
+            return
+        doc = editor.document()
+        for tw, idx, w in self._all_open_widgets():
+            if isinstance(w, CodeEditor) and w.document() is doc:
+                if w not in self.modified_tabs:
+                    self.modified_tabs.add(w)
+                name = tw.tabText(idx)
+                if not name.endswith("*"):
+                    tw.setTabText(idx, name + "*")
 
     def update_title_bar(self):
         current_w = self.tab_widget.currentWidget()
@@ -23780,6 +23937,13 @@ class MainWindow(QMainWindow):
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content_to_save)
             record_local_history(path, content_to_save)
+            doc = editor.document()
+            for tw, idx, w in self._all_open_widgets():
+                if isinstance(w, CodeEditor) and w.document() is doc:
+                    self.modified_tabs.discard(w)
+                    t_txt = tw.tabText(idx)
+                    if t_txt.endswith("*"):
+                        tw.setTabText(idx, t_txt[:-1])
             self.modified_tabs.discard(editor)
             self.update_title_bar()
             self.status_bar.showMessage(f"Saved: {os.path.basename(path)}", 2000)
@@ -24083,10 +24247,14 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Compare With...\tCtrl+D", self.open_compare_files_dialog)
 
+        cur_file = self.file_paths.get(self.current_editor())
+        cur_dir = os.path.dirname(cur_file) if cur_file else (self.project_path or "")
         mark_menu = menu.addMenu("Mark Directory As")
-        mark_menu.addAction("Sources Root")
-        mark_menu.addAction("Excluded")
-        mark_menu.addAction("Resource Root")
+        mark_menu.addAction("Sources Root", lambda _c=False, p=cur_dir: self.mark_directory_as(p, "sources"))
+        mark_menu.addAction("Excluded", lambda _c=False, p=cur_dir: self.mark_directory_as(p, "excluded"))
+        mark_menu.addAction("Resource Root", lambda _c=False, p=cur_dir: self.mark_directory_as(p, "resources"))
+        mark_menu.addSeparator()
+        mark_menu.addAction("Unmark Directory", lambda _c=False, p=cur_dir: self.mark_directory_as(p, None))
 
         diag_menu = menu.addMenu("Diagrams")
         diag_menu.addAction("Show Diagram...", self.show_code_diagram)
@@ -24324,10 +24492,13 @@ class MainWindow(QMainWindow):
         act_cmp.setShortcut(QKeySequence("Ctrl+D"))
         act_cmp.triggered.connect(lambda _c=False, p=path: self.open_compare_files_dialog(p))
 
+        target_dir = path if os.path.isdir(path) else os.path.dirname(path)
         mark_menu = menu.addMenu("Mark Directory As")
-        mark_menu.addAction("Sources Root")
-        mark_menu.addAction("Excluded")
-        mark_menu.addAction("Resource Root")
+        mark_menu.addAction("Sources Root", lambda _c=False, p=target_dir: self.mark_directory_as(p, "sources"))
+        mark_menu.addAction("Excluded", lambda _c=False, p=target_dir: self.mark_directory_as(p, "excluded"))
+        mark_menu.addAction("Resource Root", lambda _c=False, p=target_dir: self.mark_directory_as(p, "resources"))
+        mark_menu.addSeparator()
+        mark_menu.addAction("Unmark Directory", lambda _c=False, p=target_dir: self.mark_directory_as(p, None))
 
         diag_menu = menu.addMenu("Diagrams")
         diag_menu.addAction("Show Diagram...", lambda _c=False, p=path: self.show_code_diagram(p))
@@ -24708,8 +24879,230 @@ class MainWindow(QMainWindow):
             editor.setPlainText("\n".join(lines) + "\n")
             self.status_bar.showMessage("Код відформатовано", 2000)
 
+    def open_find_action_dialog(self):
+        dlg = SearchEverywhereDialog(self, initial_tab=4, parent=self)
+        self._center_popup(dlg)
+        dlg.exec()
+
+    def _directory_marks_config_path(self, project_dir=None) -> str:
+        base = project_dir or self.project_path
+        if not base or not os.path.isdir(base):
+            return ""
+        return os.path.join(base, ".idea", "directory_marks.json")
+
+    def load_directory_marks(self, project_dir=None):
+        self.directory_marks = {"sources": set(), "excluded": set(), "resources": set()}
+        cfg = self._directory_marks_config_path(project_dir)
+        if cfg and os.path.exists(cfg):
+            try:
+                with open(cfg, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                for key in ("sources", "excluded", "resources"):
+                    self.directory_marks[key] = {os.path.abspath(p) for p in data.get(key, []) if p}
+            except Exception:
+                pass
+
+    def save_directory_marks(self):
+        cfg = self._directory_marks_config_path()
+        if not cfg:
+            return
+        try:
+            os.makedirs(os.path.dirname(cfg), exist_ok=True)
+            payload = {k: sorted(v) for k, v in self.directory_marks.items()}
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def mark_directory_as(self, dir_path: str, mark_type: str | None):
+        if not dir_path or not os.path.isdir(dir_path):
+            return
+        abs_dir = os.path.abspath(dir_path)
+        for key in ("sources", "excluded", "resources"):
+            self.directory_marks[key].discard(abs_dir)
+        if mark_type in ("sources", "excluded", "resources"):
+            self.directory_marks[mark_type].add(abs_dir)
+        self.save_directory_marks()
+        if self.project_path and os.path.isdir(self.project_path):
+            self.populate_project_tree(self.project_path)
+            self.refresh_py_files_dropdown()
+        label_map = {"sources": "Sources Root", "excluded": "Excluded", "resources": "Resource Root"}
+        if mark_type in label_map:
+            self.status_bar.showMessage(f"Папку {os.path.basename(abs_dir)} позначено як {label_map[mark_type]}", 2500)
+        else:
+            self.status_bar.showMessage(f"Позначку з папки {os.path.basename(abs_dir)} знято", 2500)
+
+    def _optimize_python_imports_source(self, source_code: str) -> tuple[str, int]:
+        """Реальне AST-сортування за PEP 8 (future, stdlib, third-party, local) та видалення невикористаних імпортів."""
+        tree = ast.parse(source_code)
+        lines = source_code.splitlines(keepends=True)
+
+        # Знайти всі верхньорівневі імпорти
+        import_nodes = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        if not import_nodes:
+            return source_code, 0
+
+        # Зібрати всі використані імена поза вузлами імпортів
+        used_names = set()
+        import_node_ids = {id(n) for n in import_nodes}
+        for node in tree.body:
+            if id(node) in import_node_ids:
+                continue
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Name):
+                    used_names.add(sub.id)
+                elif isinstance(sub, ast.Attribute):
+                    cur = sub
+                    while isinstance(cur, ast.Attribute):
+                        cur = cur.value
+                    if isinstance(cur, ast.Name):
+                        used_names.add(cur.id)
+                elif isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    # Рядкові анотації або __all__
+                    for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sub.value):
+                        used_names.add(tok)
+
+        stdlib_mods = getattr(sys, "stdlib_module_names", set())
+        local_roots = set()
+        if self.project_path and os.path.isdir(self.project_path):
+            for entry in os.listdir(self.project_path):
+                if entry.endswith(".py"):
+                    local_roots.add(entry[:-3])
+                elif os.path.isdir(os.path.join(self.project_path, entry)) and os.path.exists(os.path.join(self.project_path, entry, "__init__.py")):
+                    local_roots.add(entry)
+        for src_dir in self.directory_marks.get("sources", set()):
+            if os.path.isdir(src_dir):
+                for entry in os.listdir(src_dir):
+                    if entry.endswith(".py"):
+                        local_roots.add(entry[:-3])
+                    elif os.path.isdir(os.path.join(src_dir, entry)):
+                        local_roots.add(entry)
+
+        def _classify(mod_name: str, level: int) -> int:
+            if mod_name == "__future__":
+                return 0
+            if level > 0:
+                return 3
+            top = (mod_name or "").split(".")[0]
+            if top in local_roots:
+                return 3
+            if top in stdlib_mods:
+                return 1
+            return 2
+
+        groups = {0: [], 1: [], 2: [], 3: []}
+        from_groups = {0: {}, 1: {}, 2: {}, 3: {}}
+        removed_count = 0
+
+        for node in import_nodes:
+            src_line = lines[node.lineno - 1] if 0 <= node.lineno - 1 < len(lines) else ""
+            keep_noqa = "noqa" in src_line.lower()
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if bound in used_names or keep_noqa:
+                        grp = _classify(alias.name, 0)
+                        stmt = f"import {alias.name} as {alias.asname}" if alias.asname else f"import {alias.name}"
+                        if stmt not in groups[grp]:
+                            groups[grp].append(stmt)
+                    else:
+                        removed_count += 1
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                lvl = getattr(node, "level", 0) or 0
+                grp = _classify(mod, lvl)
+                key = ("." * lvl) + mod
+                for alias in node.names:
+                    if alias.name == "*" or mod == "__future__" or keep_noqa:
+                        bound_ok = True
+                    else:
+                        bound = alias.asname or alias.name
+                        bound_ok = bound in used_names
+                    if bound_ok:
+                        item = f"{alias.name} as {alias.asname}" if alias.asname else alias.name
+                        from_groups[grp].setdefault(key, set()).add(item)
+                    else:
+                        removed_count += 1
+
+        blocks = []
+        for g_idx in (0, 1, 2, 3):
+            g_lines = sorted(groups[g_idx], key=str.lower)
+            for mod_key in sorted(from_groups[g_idx].keys(), key=str.lower):
+                items = sorted(from_groups[g_idx][mod_key], key=str.lower)
+                g_lines.append(f"from {mod_key} import {', '.join(items)}")
+            if g_lines:
+                blocks.append("\n".join(g_lines))
+
+        new_import_block = "\n\n".join(blocks) + ("\n" if blocks else "")
+
+        # Видаляємо старі рядки імпортів і вставляємо новий блок на позицію першого імпорту
+        first_ln = import_nodes[0].lineno - 1
+        remove_line_indices = set()
+        for node in import_nodes:
+            end_ln = getattr(node, "end_lineno", node.lineno) or node.lineno
+            for ln in range(node.lineno - 1, end_ln):
+                remove_line_indices.add(ln)
+
+        out_lines = []
+        inserted = False
+        for i, line in enumerate(lines):
+            if i == first_ln and not inserted:
+                if new_import_block:
+                    out_lines.append(new_import_block)
+                inserted = True
+            if i in remove_line_indices:
+                continue
+            # Прибираємо зайві порожні рядки одразу після блоку імпортів
+            if inserted and not line.strip() and i <= max(remove_line_indices) + 1:
+                continue
+            out_lines.append(line)
+
+        result = "".join(out_lines)
+        return result, removed_count
+
     def optimize_imports_tree_file(self, index):
-        self.status_bar.showMessage("Імпорти оптимізовано", 2000)
+        target_path = self.fs_model.filePath(index) if (index is not None and index.isValid()) else None
+        editor = None
+        if target_path and os.path.isfile(target_path) and target_path.endswith(".py"):
+            for _, _, w in self._all_open_widgets():
+                if isinstance(w, CodeEditor) and self.file_paths.get(w) == target_path:
+                    editor = w
+                    break
+        else:
+            editor = self.current_editor()
+            target_path = self.file_paths.get(editor) if editor else None
+
+        if editor is not None:
+            raw = editor.toPlainText()
+            try:
+                optimized, removed = self._optimize_python_imports_source(raw)
+            except SyntaxError as e:
+                self.status_bar.showMessage(f"Помилка синтаксису при оптимізації імпортів: {e}", 3500)
+                return
+            if optimized != raw:
+                cursor = editor.textCursor()
+                cursor.beginEditBlock()
+                cursor.select(QTextCursor.SelectionType.Document)
+                cursor.insertText(optimized)
+                cursor.endEditBlock()
+            self.status_bar.showMessage(f"Імпорти оптимізовано (видалено невикористаних: {removed})", 2500)
+            return
+
+        if target_path and os.path.isfile(target_path) and target_path.endswith(".py"):
+            try:
+                with open(target_path, "r", encoding="utf-8") as f:
+                    raw = f.read()
+                optimized, removed = self._optimize_python_imports_source(raw)
+                if optimized != raw:
+                    with open(target_path, "w", encoding="utf-8") as f:
+                        f.write(optimized)
+                self.status_bar.showMessage(
+                    f"Імпорти оптимізовано у {os.path.basename(target_path)} (видалено: {removed})", 2500
+                )
+            except Exception as e:
+                self.status_bar.showMessage(f"Не вдалося оптимізувати імпорти: {e}", 3500)
+        else:
+            self.status_bar.showMessage("Виберіть Python-файл (.py) для оптимізації імпортів", 2500)
 
     def open_in_explorer(self, index):
         path = self.fs_model.filePath(index) if index.isValid() else self.project_path
@@ -24731,21 +25124,31 @@ class MainWindow(QMainWindow):
         if path and os.path.exists(path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
-    def close_other_tabs(self):
-        curr = self.tab_widget.currentIndex()
-        for i in reversed(range(self.tab_widget.count())):
+    def close_other_tabs(self, tw=None):
+        tw = tw or self.tab_widget
+        curr = tw.currentIndex()
+        for i in reversed(range(tw.count())):
             if i != curr:
-                self.close_tab(i)
+                self.close_tab(i, tw)
 
-    def close_all_tabs(self):
-        for i in reversed(range(self.tab_widget.count())):
-            self.close_tab(i)
+    def close_all_tabs(self, tw=None):
+        tw = tw or self.tab_widget
+        for i in reversed(range(tw.count())):
+            self.close_tab(i, tw)
 
-    def close_tab(self, index):
-        if index < 0 or index >= self.tab_widget.count():
+    def close_tab(self, index, tw=None):
+        tw = tw or self.tab_widget
+        if index < 0 or index >= tw.count():
             return
-        w = self.tab_widget.widget(index)
-        if w in self.modified_tabs or (isinstance(w, JupyterNotebookWidget) and w._is_modified):
+        w = tw.widget(index)
+        has_shared_doc = False
+        if isinstance(w, CodeEditor):
+            doc = w.document()
+            for o_tw, _, o_w in self._all_open_widgets():
+                if o_w is not w and isinstance(o_w, CodeEditor) and o_w.document() is doc:
+                    has_shared_doc = True
+                    break
+        if not has_shared_doc and (w in self.modified_tabs or (isinstance(w, JupyterNotebookWidget) and w._is_modified)):
             reply = QMessageBox.question(
                 self,
                 "Збереження змін",
@@ -24753,14 +25156,18 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
             )
             if reply == QMessageBox.StandardButton.Yes:
-                self.tab_widget.setCurrentIndex(index)
+                self._set_active_tab_group(tw)
+                tw.setCurrentIndex(index)
                 self.save_file()
             elif reply == QMessageBox.StandardButton.Cancel:
                 return
-        self.tab_widget.removeTab(index)
+        tw.removeTab(index)
         self.file_paths.pop(w, None)
         self.modified_tabs.discard(w)
-        self.update_empty_placeholder()
+        if tw.count() == 0 and len(self.tab_groups) > 1:
+            self.unsplit_group(tw)
+        else:
+            self.update_empty_placeholder()
 
     def run_code(self):
         self.trigger_key_promoter("Run", "Shift+F10")
@@ -24948,20 +25355,39 @@ class MainWindow(QMainWindow):
                 self.terminal_widget.set_working_directory(self.project_path)
             self.terminal_widget.setFocus()
 
-    def refresh_error_running_console(self, initial: bool = False):
+    def get_active_python_interpreter(self) -> str:
+        if hasattr(self, "custom_interpreter_path") and self.custom_interpreter_path and os.path.exists(self.custom_interpreter_path):
+            return self.custom_interpreter_path
+        if self.project_path and os.path.isdir(self.project_path):
+            for v_name in (".venv", "venv"):
+                cand = (
+                    os.path.join(self.project_path, v_name, "Scripts", "python.exe")
+                    if sys.platform == "win32"
+                    else os.path.join(self.project_path, v_name, "bin", "python")
+                )
+                if os.path.exists(cand):
+                    return cand
+        return sys.executable or "python"
+
+    def refresh_error_running_console(self, initial: bool = False, force_restart: bool = False):
         if not hasattr(self, "error_console_output"):
             return
-        if initial and self.error_console_output.toPlainText().strip():
+        console = self.error_console_output
+        if initial and not force_restart and console.is_running():
+            console.setFocus()
             return
         work_dir = self.project_path if (self.project_path and os.path.isdir(self.project_path)) else os.getcwd()
-        interp = sys.executable or "python.exe"
-        msg = (
-            f"Error running 'Python Console':\n"
-            f"Cannot run program \"{interp}\" (in directory \"{work_dir}\"): "
-            f"CreateProcess error=216, This version of %1 is not compatible with the version of Windows you're running. "
-            f"Check your computer's system information and then contact the software publisher."
-        )
-        self.error_console_output.setPlainText(msg)
+        interp = self.get_active_python_interpreter()
+        console.start_session(interp, work_dir)
+        console.setFocus()
+
+    def stop_python_console(self):
+        if hasattr(self, "error_console_output") and isinstance(self.error_console_output, InteractivePythonConsole):
+            self.error_console_output.stop_session()
+
+    def clear_python_console(self):
+        if hasattr(self, "error_console_output") and isinstance(self.error_console_output, InteractivePythonConsole):
+            self.error_console_output.clear_console()
 
     def on_services_connect_docker(self):
         if not self.is_plugin_enabled("docker"):
@@ -27690,10 +28116,9 @@ def _install_ide_enhancements():
             _orig_anim_init(self, parent)
             self.setMinimumSize(0, 0)
             self.setMaximumSize(16777215, 16777215)
-            self.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
+            self.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
             self.view.setMinimumSize(0, 0)
-            self.view.setMaximumSize(16777215, 16777215)
-            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
+            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
             self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
             self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -27703,7 +28128,6 @@ def _install_ide_enhancements():
 
             # Панель керування масштабом і відкріпленням візуалізатора
             bar = QFrame()
-            bar.setMinimumWidth(0)
             bar.setFixedHeight(28)
             bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #393b40;")
             bl = QHBoxLayout(bar)
@@ -27943,22 +28367,22 @@ def _install_ide_enhancements():
         self._last_saved_snapshots = {}
 
         # Робимо центральний спліттер і візуалізатор повністю вільно розтягуваними
-        for _attr in ("file_dock", "hierarchy_dock", "center_work_stack", "editor_splitter", "bottom_panel_container", "main_split", "workspace_vertical_splitter"):
-            _w_obj = getattr(self, _attr, None)
-            if _w_obj is not None:
-                _w_obj.setMinimumWidth(0)
-                _sp = _w_obj.sizePolicy()
-                _sp.setHorizontalPolicy(_enh_QSizePolicy.Policy.Ignored)
-                _w_obj.setSizePolicy(_sp)
+        if hasattr(self, "file_dock") and self.file_dock:
+            self.file_dock.setMinimumWidth(0)
+        if hasattr(self, "hierarchy_dock") and self.hierarchy_dock:
+            self.hierarchy_dock.setMinimumWidth(0)
+        if hasattr(self, "center_work_stack") and self.center_work_stack:
+            self.center_work_stack.setMinimumWidth(0)
+        if hasattr(self, "workspace_vertical_splitter") and self.workspace_vertical_splitter:
+            self.workspace_vertical_splitter.setMinimumWidth(0)
         if hasattr(self, "animation_widget") and self.animation_widget:
             self.animation_widget.setMinimumWidth(0)
             self.animation_widget.setMaximumWidth(16777215)
-            self.animation_widget.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
+            self.animation_widget.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
             p_split = self.animation_widget.parentWidget()
             if isinstance(p_split, QSplitter):
                 p_split.setChildrenCollapsible(True)
-                p_split.setOpaqueResize(True)
-                p_split.setHandleWidth(8)
+                p_split.setHandleWidth(6)
                 p_split.setStyleSheet(
                     "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
                     "QSplitter::handle:hover { background-color: #3574f0; }"
