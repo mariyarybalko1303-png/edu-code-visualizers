@@ -6178,22 +6178,49 @@ class CodeRunner(QThread):
                                 self.meta_info["relations"].append(rel)
 
         class UniversalStepInjector(ast.NodeTransformer):
-            def _create_step_call(self):
+            def _stmt_preview(self, stmt_node):
+                ln = getattr(stmt_node, "lineno", 0) or 0
+                if 1 <= ln <= len(code_lines):
+                    txt = code_lines[ln - 1].strip()
+                else:
+                    try:
+                        txt = ast.unparse(stmt_node).splitlines()[0].strip() if hasattr(ast, "unparse") else ""
+                    except Exception:
+                        txt = ""
+                if len(txt) > 90:
+                    txt = txt[:87] + "..."
+                return ln, txt
+
+            def _create_step_call(self, lineno=0, stmt_text="", ctx_kind="step"):
                 return ast.Expr(
                     value=ast.Call(
                         func=ast.Name(id='__universal_step_hook__', ctx=ast.Load()),
-                        args=[],
+                        args=[
+                            ast.Constant(value=int(lineno)),
+                            ast.Constant(value=str(stmt_text)),
+                            ast.Constant(value=str(ctx_kind)),
+                        ],
                         keywords=[]
                     )
                 )
 
-            def _wrap_body(self, body_list):
+            def _wrap_body(self, body_list, enter_call=None):
                 new_body = []
+                if enter_call is not None:
+                    new_body.append(enter_call)
                 for stmt in body_list:
+                    ln, txt = self._stmt_preview(stmt)
+                    ctx = "step"
+                    if isinstance(stmt, (ast.For, ast.While)):
+                        ctx = "loop_iter"
+                    elif isinstance(stmt, ast.If):
+                        ctx = "cond_check"
+                    elif isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                        ctx = "assign"
                     transformed_stmt = self.visit(stmt)
                     new_body.append(transformed_stmt)
                     if not isinstance(transformed_stmt, (ast.Return, ast.Break, ast.Continue, ast.Raise)):
-                        new_body.append(self._create_step_call())
+                        new_body.append(self._create_step_call(ln, txt, ctx))
                 return new_body
 
             def visit_Module(self, node):
@@ -6205,17 +6232,24 @@ class CodeRunner(QThread):
                 return node
 
             def visit_For(self, node):
-                node.body = self._wrap_body(node.body)
+                ln, txt = self._stmt_preview(node)
+                node.body = self._wrap_body(node.body, enter_call=self._create_step_call(ln, txt, "loop_enter"))
                 return node
 
             def visit_While(self, node):
-                node.body = self._wrap_body(node.body)
+                ln, txt = self._stmt_preview(node)
+                node.body = self._wrap_body(node.body, enter_call=self._create_step_call(ln, txt, "loop_enter"))
                 return node
 
             def visit_If(self, node):
-                node.body = self._wrap_body(node.body)
+                ln, txt = self._stmt_preview(node)
+                node.body = self._wrap_body(node.body, enter_call=self._create_step_call(ln, txt, "cond_true"))
                 if node.orelse:
-                    node.orelse = self._wrap_body(node.orelse)
+                    is_elif = len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)
+                    node.orelse = self._wrap_body(
+                        node.orelse,
+                        enter_call=None if is_elif else self._create_step_call(ln, txt, "cond_false")
+                    )
                 return node
 
             def visit_Try(self, node):
@@ -6252,15 +6286,125 @@ class CodeRunner(QThread):
         loc = {}
         glob = {"__name__": "__main__"}
         user_vars = {}
+        step_counter = 0
+        prev_arrays_state = {}
 
-        def universal_step_hook():
-            nonlocal user_vars
+        def _snapshot_array_cells(arr_val):
+            cells = {}
+            if not isinstance(arr_val, list):
+                return cells
+            if arr_val and isinstance(arr_val[0], list):
+                if arr_val[0] and isinstance(arr_val[0][0], list):
+                    for d_i, layer in enumerate(arr_val):
+                        if isinstance(layer, list):
+                            for r_i, row in enumerate(layer):
+                                if isinstance(row, list):
+                                    for c_i, val in enumerate(row):
+                                        cells[(d_i, r_i, c_i)] = val
+                else:
+                    for r_i, row in enumerate(arr_val):
+                        if isinstance(row, list):
+                            for c_i, val in enumerate(row):
+                                cells[(r_i, c_i)] = val
+            else:
+                for i, val in enumerate(arr_val):
+                    cells[(i,)] = val
+            return cells
+
+        def _safe_eval_idx(expr_str, env):
+            try:
+                val = eval(expr_str, {"__builtins__": {"len": len, "abs": abs, "min": min, "max": max}}, env)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
+            except Exception:
+                pass
+            return None
+
+        def _build_array_exec_state(lineno, stmt_text, ctx_kind, vars_dict):
+            nonlocal prev_arrays_state
+            changed_cells = {}
+            curr_arrays_state = {}
+            for k, v in vars_dict.items():
+                if isinstance(v, list):
+                    snap = _snapshot_array_cells(v)
+                    curr_arrays_state[k] = snap
+                    prev_snap = prev_arrays_state.get(k, {})
+                    diff = [coord for coord, val in snap.items() if coord not in prev_snap or prev_snap[coord] != val]
+                    if diff:
+                        changed_cells[k] = diff
+            prev_arrays_state = curr_arrays_state
+
+            # Визначення активних індексів/координат зі змінних та виразу поточного рядка
+            active_indices = {}
+            for idx_name in ("i", "j", "k", "r", "c", "row", "col", "idx", "pos", "current_idx", "left", "right", "low", "high", "mid", "pivot", "min_idx", "min_index", "max_idx", "max_index", "found_idx", "target_idx"):
+                if idx_name in vars_dict and isinstance(vars_dict[idx_name], int) and not isinstance(vars_dict[idx_name], bool):
+                    active_indices[idx_name] = vars_dict[idx_name]
+
+            # Парсинг індексацій виду arr[expr] або matrix[expr1][expr2] у поточному рядку
+            pair_coords = []
+            subscript_hits = []
+            if stmt_text:
+                for m2 in re.finditer(r"([a-zA-Z_]\w*)\s*\[\s*([^\[\]]+)\s*\]\s*\[\s*([^\[\]]+)\s*\]", stmt_text):
+                    aname, e1, e2 = m2.group(1), m2.group(2), m2.group(3)
+                    r_v = _safe_eval_idx(e1, vars_dict)
+                    c_v = _safe_eval_idx(e2, vars_dict)
+                    if r_v is not None and c_v is not None:
+                        subscript_hits.append((aname, (r_v, c_v)))
+                # 1D індексації (які не є частиною 2D)
+                cleaned_2d = re.sub(r"[a-zA-Z_]\w*\s*\[[^\[\]]+\]\s*\[[^\[\]]+\]", "", stmt_text)
+                for m1 in re.finditer(r"([a-zA-Z_]\w*)\s*\[\s*([^\[\]]+)\s*\]", cleaned_2d):
+                    aname, e1 = m1.group(1), m1.group(2)
+                    i_v = _safe_eval_idx(e1, vars_dict)
+                    if i_v is not None:
+                        subscript_hits.append((aname, (i_v,)))
+
+                if len(subscript_hits) >= 2:
+                    pair_coords = subscript_hits[:4]
+
+            # Виявлення діагональних/обласних операцій у багатовимірному масиві
+            region_mode = None
+            st_l = (stmt_text or "").lower()
+            if re.search(r"(i\s*==\s*j|j\s*==\s*i|r\s*==\s*c|row\s*==\s*col)", st_l) or "головн" in st_l:
+                region_mode = "main_diag"
+            elif re.search(r"(i\s*\+\s*j\s*==|r\s*\+\s*c\s*==|row\s*\+\s*col\s*==)", st_l) or "побічн" in st_l:
+                region_mode = "sec_diag"
+            elif re.search(r"(i\s*<\s*j|r\s*<\s*c|row\s*<\s*col)", st_l):
+                region_mode = "above_diag"
+            elif re.search(r"(i\s*>\s*j|r\s*>\s*c|row\s*>\s*col)", st_l):
+                region_mode = "below_diag"
+
+            # Буферна змінна
+            temp_name = None
+            temp_val = None
+            for t_key in ("temp", "tmp", "buf", "buffer", "swap_val"):
+                if t_key in vars_dict and vars_dict[t_key] is not None and not isinstance(vars_dict[t_key], list):
+                    temp_name = t_key
+                    temp_val = vars_dict[t_key]
+                    break
+
+            return {
+                "step_num": step_counter,
+                "lineno": lineno,
+                "stmt_text": stmt_text,
+                "ctx_kind": ctx_kind,
+                "changed_cells": changed_cells,
+                "active_indices": active_indices,
+                "subscript_hits": subscript_hits,
+                "pair_coords": pair_coords,
+                "region_mode": region_mode,
+                "temp_name": temp_name,
+                "temp_val": temp_val,
+            }
+
+        def universal_step_hook(lineno=0, stmt_text="", ctx_kind="step"):
+            nonlocal user_vars, step_counter
             if not self.running:
                 raise KeyboardInterrupt("Execution stopped")
 
             while self.paused:
                 time.sleep(0.05)
 
+            step_counter += 1
             user_vars = {}
             combined = {**glob, **loc}
             for k, v in combined.items():
@@ -6269,6 +6413,9 @@ class CodeRunner(QThread):
                         user_vars[k] = copy.deepcopy(v)
                     else:
                         user_vars[k] = v
+
+            self.meta_info["step_delay_ms"] = int(self.step_delay * 1000)
+            self.meta_info["array_exec_state"] = _build_array_exec_state(lineno, stmt_text, ctx_kind, user_vars)
 
             if user_vars or self.meta_info["classes"]:
                 self.variable_update_signal.emit(user_vars, self.meta_info)
@@ -6352,19 +6499,30 @@ class CodeRunner(QThread):
             self.finished_signal.emit()
 
 
-# --- Клас прямокутного динамічного блоку масиву за ТЗ ---
+# --- Клас прямокутного динамічного блоку масиву (1D та багатовимірні координати) ---
 class AnimatedArrayBlock(QGraphicsObject):
     THEMES = {
-        "normal": {"bg": "#68D391", "border": "#22543D", "text": "#000000", "width": 1.8},
-        "active": {"bg": "#ECC94B", "border": "#B7791F", "text": "#000000", "width": 2.6},
-        "selected": {"bg": "#ED8936", "border": "#C05621", "text": "#000000", "width": 2.6},
-        "match": {"bg": "#63B3ED", "border": "#2B6CB0", "text": "#000000", "width": 2.6},
+        "normal": {"bg": "#33CCFF", "border": "#2B6CB0", "text": "#1A202C", "width": 1.8},
+        "active": {"bg": "#F1C40F", "border": "#B7791F", "text": "#1A202C", "width": 2.6},
+        "selected": {"bg": "#E056FD", "border": "#8E44AD", "text": "#FFFFFF", "width": 2.6},
+        "match": {"bg": "#2ECC71", "border": "#22543D", "text": "#1A202C", "width": 2.6},
+        "pivot": {"bg": "#E74C3C", "border": "#9B2C2C", "text": "#FFFFFF", "width": 2.6},
+        "mid": {"bg": "#E67E22", "border": "#9C4221", "text": "#FFFFFF", "width": 2.6},
+        "range": {"bg": "#3498DB", "border": "#1A365D", "text": "#FFFFFF", "width": 2.2},
+        "out_range": {"bg": "#BDC3C7", "border": "#718096", "text": "#4A5568", "width": 1.4},
+        "diag_main": {"bg": "#1ABC9C", "border": "#117A65", "text": "#FFFFFF", "width": 2.4},
+        "diag_sec": {"bg": "#E67E22", "border": "#9C4221", "text": "#FFFFFF", "width": 2.4},
+        "above_diag": {"bg": "#3498DB", "border": "#2B6CB0", "text": "#FFFFFF", "width": 2.2},
+        "below_diag": {"bg": "#9B59B6", "border": "#6C3483", "text": "#FFFFFF", "width": 2.2},
+        "extremum": {"bg": "#F39C12", "border": "#9C4221", "text": "#1A202C", "width": 2.6},
+        "buffer": {"bg": "#9B59B6", "border": "#6C3483", "text": "#FFFFFF", "width": 2.4},
     }
 
-    def __init__(self, value, index, width=68, height=42, parent=None):
+    def __init__(self, value="", index=0, width=65.0, height=40.0, coord_label=None, parent=None):
         super().__init__(parent)
         self.value = value
         self.index = index
+        self.coord_label = coord_label
         self.w = float(width)
         self.h = float(height)
 
@@ -6382,7 +6540,7 @@ class AnimatedArrayBlock(QGraphicsObject):
         self.border_width = theme["width"]
 
     def boundingRect(self) -> QRectF:
-        return QRectF(-4, -4, self.w + 8, self.h + 28)
+        return QRectF(-4, -4, self.w + 8, self.h + 26)
 
     def paint(self, painter: QPainter, option, widget=None):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -6390,25 +6548,38 @@ class AnimatedArrayBlock(QGraphicsObject):
         rect = QRectF(0, 0, self.w, self.h)
         painter.setPen(QPen(self.border_color, self.border_width))
         painter.setBrush(QBrush(self.bg_color))
-        painter.drawRect(rect)
+        painter.drawRoundedRect(rect, 4.0, 4.0)
 
+        val_str = str(self.value)
+        if len(val_str) > 8:
+            val_str = val_str[:7] + "…"
         painter.setPen(self.text_color)
-        painter.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(self.value))
+        painter.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, val_str)
 
-        painter.setPen(self.index_color)
-        painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
-        idx_rect = QRectF(0, self.h + 2, self.w, 18)
-        painter.drawText(idx_rect, Qt.AlignmentFlag.AlignCenter, f"[{self.index}]")
+        lbl_str = self.coord_label if self.coord_label is not None else f"[{self.index}]"
+        if lbl_str:
+            painter.setPen(self.index_color)
+            painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+            idx_rect = QRectF(0, self.h + 2, self.w, 16)
+            painter.drawText(idx_rect, Qt.AlignmentFlag.AlignCenter, lbl_str)
 
     def set_value(self, val):
         if self.value != val:
             self.value = val
             self.update()
 
+    def set_text(self, text):
+        self.set_value(text)
+
     def set_index(self, idx):
         if self.index != idx:
             self.index = idx
+            self.update()
+
+    def set_coord_label(self, lbl):
+        if self.coord_label != lbl:
+            self.coord_label = lbl
             self.update()
 
     def set_theme(self, theme_key: str):
@@ -6416,11 +6587,80 @@ class AnimatedArrayBlock(QGraphicsObject):
             self._apply_theme(theme_key)
             self.update()
 
-    def set_colors(self, bg_hex, border_hex, border_w=2.4):
+    def set_bg_color(self, color):
+        self.bg_color = QColor(color)
+        self.update()
+
+    def set_text_color(self, color):
+        self.text_color = QColor(color)
+        self.update()
+
+    def set_colors(self, bg_hex, border_hex, border_w=2.4, text_hex=None):
         self.bg_color = QColor(bg_hex)
         self.border_color = QColor(border_hex)
         self.border_width = border_w
+        if text_hex:
+            self.text_color = QColor(text_hex)
         self.update()
+
+
+class CartoonAnimationHandler:
+    """Обробник плавної анімації появи, видалення та пульсації комірок масиву."""
+
+    @staticmethod
+    def animate_push_back(block_item, target_pos, duration=300):
+        block_item.setTransformOriginPoint(block_item.w / 2.0, block_item.h / 2.0)
+        block_item.setPos(target_pos)
+        block_item.setOpacity(1.0)
+        block_item.setScale(0.0)
+        scale_anim = QPropertyAnimation(block_item, b"scale")
+        scale_anim.setDuration(max(60, int(duration)))
+        scale_anim.setStartValue(0.0)
+        scale_anim.setEndValue(1.0)
+        scale_anim.setEasingCurve(QEasingCurve.Type.OutBounce)
+        return scale_anim
+
+    @staticmethod
+    def animate_pop(block_item, scene, duration=280):
+        block_item.setTransformOriginPoint(block_item.w / 2.0, block_item.h / 2.0)
+        group = QParallelAnimationGroup()
+        scale_anim = QPropertyAnimation(block_item, b"scale")
+        scale_anim.setDuration(max(60, int(duration)))
+        scale_anim.setStartValue(block_item.scale())
+        scale_anim.setEndValue(0.0)
+        scale_anim.setEasingCurve(QEasingCurve.Type.InBack)
+
+        opacity_anim = QPropertyAnimation(block_item, b"opacity")
+        opacity_anim.setDuration(max(60, int(duration)))
+        opacity_anim.setStartValue(block_item.opacity())
+        opacity_anim.setEndValue(0.0)
+
+        group.addAnimation(scale_anim)
+        group.addAnimation(opacity_anim)
+        group.finished.connect(lambda: scene.removeItem(block_item) if block_item.scene() == scene else None)
+        return group
+
+    @staticmethod
+    def animate_change(block_item, new_value, duration=300):
+        block_item.setTransformOriginPoint(block_item.w / 2.0, block_item.h / 2.0)
+        block_item.set_value(new_value)
+        seq_group = QSequentialAnimationGroup()
+        half_d = max(40, int(duration) // 2)
+        grow_anim = QPropertyAnimation(block_item, b"scale")
+        grow_anim.setDuration(half_d)
+        grow_anim.setStartValue(1.0)
+        grow_anim.setEndValue(1.18)
+        grow_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+
+        shrink_anim = QPropertyAnimation(block_item, b"scale")
+        shrink_anim.setDuration(half_d)
+        shrink_anim.setStartValue(1.18)
+        shrink_anim.setEndValue(1.0)
+        shrink_anim.setEasingCurve(QEasingCurve.Type.OutBack)
+
+        seq_group.addAnimation(grow_anim)
+        seq_group.addAnimation(shrink_anim)
+        return seq_group
 
 
 # --- Адаптивний віджет візуалізації ---
@@ -6472,7 +6712,14 @@ class AdaptiveAnimationWidget(QWidget):
 
         self.current_array_blocks = []
         self.array_title_item = None
+        self.array_rows = {}
         self.active_animations = []
+        self.active_animation_group = None
+        self.anim_duration = 300
+        self.metrics_item = None
+        self.temp_block = None
+        self.temp_label = None
+        self.step_banner_item = None
         self.static_items = []
 
         layout = QVBoxLayout()
@@ -6503,9 +6750,41 @@ class AdaptiveAnimationWidget(QWidget):
                 self.scene.removeItem(item)
         self.static_items.clear()
 
+    def set_animation_speed(self, step_interval_ms: int):
+        """Адаптація тривалості анімації під інтервал виконання кроків."""
+        self.anim_duration = max(80, int(step_interval_ms * 0.72))
+
+    def _finalize_running_animations(self):
+        if self.active_animation_group and self.active_animation_group.state() == QParallelAnimationGroup.State.Running:
+            self.active_animation_group.stop()
+        self.active_animation_group = None
+        for row_data in self.array_rows.values():
+            for block_data in row_data.get("blocks", []):
+                item = block_data["item"]
+                item.setScale(1.0)
+                item.setOpacity(1.0)
+
+    def _clear_multidim_array_layer(self):
+        self._finalize_running_animations()
+        for row_info in self.array_rows.values():
+            lbl = row_info.get("label")
+            if lbl and lbl.scene() == self.scene:
+                self.scene.removeItem(lbl)
+            for bdata in row_info.get("blocks", []):
+                it = bdata.get("item")
+                if it and it.scene() == self.scene:
+                    self.scene.removeItem(it)
+        self.array_rows.clear()
+        for attr_name in ("metrics_item", "temp_block", "temp_label", "step_banner_item"):
+            it = getattr(self, attr_name, None)
+            if it is not None and it.scene() == self.scene:
+                self.scene.removeItem(it)
+            setattr(self, attr_name, None)
+
     def set_neutral_idle_state(self):
         """Встановлює візуалізатор у нейтральний/неактивний стан без хибних повідомлень про масиви."""
         self._clear_static_items()
+        self._clear_multidim_array_layer()
         if self.current_array_blocks:
             for b in self.current_array_blocks:
                 if b.scene() == self.scene:
@@ -8666,6 +8945,396 @@ class AdaptiveAnimationWidget(QWidget):
 
         return merge_y + 30
 
+    def _render_multidim_arrays(self, variables: dict, meta_info: dict, cx: int, start_y: int) -> int:
+        """Динамічна візуалізація 1D та багатовимірних масивів із кроками, координатами, буферами та метриками."""
+        if self.current_array_blocks:
+            for b in self.current_array_blocks:
+                if b.scene() == self.scene:
+                    self.scene.removeItem(b)
+            self.current_array_blocks.clear()
+        if self.array_title_item and self.array_title_item.scene() == self.scene:
+            self.scene.removeItem(self.array_title_item)
+            self.array_title_item = None
+
+        step_delay_ms = meta_info.get("step_delay_ms")
+        if isinstance(step_delay_ms, int) and step_delay_ms > 0:
+            self.set_animation_speed(step_delay_ms)
+
+        self._finalize_running_animations()
+        anim_group = QParallelAnimationGroup(self)
+
+        exec_state = meta_info.get("array_exec_state") or {}
+        step_num = exec_state.get("step_num", 0)
+        lineno = exec_state.get("lineno", 0)
+        stmt_text = exec_state.get("stmt_text", "")
+        ctx_kind = exec_state.get("ctx_kind", "step")
+        changed_cells = exec_state.get("changed_cells") or {}
+        active_indices = exec_state.get("active_indices") or {}
+        subscript_hits = exec_state.get("subscript_hits") or []
+        pair_coords = exec_state.get("pair_coords") or []
+        region_mode = exec_state.get("region_mode")
+        temp_name = exec_state.get("temp_name")
+        temp_val = exec_state.get("temp_val")
+
+        # Збір усіх 1D та багатовимірних масивів
+        arr_rows_ordered = []  # [(row_key, display_label, values_list, dim_type, base_name, row_coord_prefix)]
+        array_headers = []     # [(row_idx, header_text)]
+        raw_arrays = [(k, v) for k, v in variables.items() if isinstance(v, list) and not k.startswith("_")]
+
+        for arr_name, arr_val in raw_arrays:
+            if arr_val and isinstance(arr_val[0], list):
+                if arr_val[0] and isinstance(arr_val[0][0], list):
+                    # 3D / багатовимірний масив (зрізи вимірів)
+                    d1 = len(arr_val)
+                    d2 = max((len(layer) for layer in arr_val if isinstance(layer, list)), default=0)
+                    d3 = max((len(r) for layer in arr_val if isinstance(layer, list) for r in layer if isinstance(r, list)), default=0)
+                    array_headers.append((len(arr_rows_ordered), f"Багатовимірний масив (зрізи вимірів): {arr_name} ({d1}×{d2}×{d3})"))
+                    for d_i, layer in enumerate(arr_val):
+                        if isinstance(layer, list):
+                            for r_i, row in enumerate(layer):
+                                row_list = list(row) if isinstance(row, list) else [row]
+                                rkey = f"{arr_name}[{d_i}][{r_i}]"
+                                arr_rows_ordered.append((rkey, f"{rkey}:", row_list, "3D", arr_name, (d_i, r_i)))
+                else:
+                    # 2D сітка (рядки / стовпці / діагоналі)
+                    rows_cnt = len(arr_val)
+                    cols_cnt = max((len(r) for r in arr_val if isinstance(r, list)), default=0)
+                    array_headers.append((len(arr_rows_ordered), f"Багатовимірний масив (сітка): {arr_name} ({rows_cnt}×{cols_cnt})"))
+                    for r_i, row in enumerate(arr_val):
+                        row_list = list(row) if isinstance(row, list) else [row]
+                        rkey = f"{arr_name}[{r_i}]"
+                        arr_rows_ordered.append((rkey, f"{rkey}:", row_list, "2D", arr_name, (r_i,)))
+            else:
+                # 1D лінійна послідовність індексованих комірок
+                array_headers.append((len(arr_rows_ordered), f"Одновимірний масив: {arr_name} (довжина {len(arr_val)})"))
+                arr_rows_ordered.append((arr_name, f"{arr_name}:", list(arr_val), "1D", arr_name, ()))
+
+        curr_y = float(start_y)
+
+        # 1. Банер поточного кроку виконання коду, логічних умов та переходів циклів
+        ctx_labels = {
+            "loop_enter": "Перехід циклу",
+            "loop_iter": "Ітерація циклу",
+            "cond_true": "Логічна умова -> Так",
+            "cond_false": "Логічна умова -> Ні",
+            "cond_check": "Перевірка умови",
+            "assign": "Оновлення стану",
+            "step": "Крок виконання",
+        }
+        ctx_tag = ctx_labels.get(ctx_kind, "Крок виконання")
+        banner_parts = []
+        if step_num:
+            banner_parts.append(f"Крок {step_num}")
+        if lineno:
+            banner_parts.append(f"Рядок {lineno}")
+        banner_parts.append(ctx_tag)
+        if stmt_text:
+            banner_parts.append(stmt_text)
+        banner_text = " | ".join(banner_parts) if banner_parts else "Виконання операцій над масивом"
+
+        banner_w = 720.0
+        banner_x = cx - banner_w / 2.0
+        if not self.step_banner_item:
+            self.step_banner_item = self.scene.addText(banner_text)
+            self.step_banner_item.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            self.step_banner_item.setDefaultTextColor(QColor("#1A202C"))
+            self.step_banner_item.setTextWidth(banner_w)
+        else:
+            self.step_banner_item.setPlainText(banner_text)
+            self.step_banner_item.setTextWidth(banner_w)
+        self.step_banner_item.setPos(banner_x, curr_y)
+        banner_h = max(24.0, float(self.step_banner_item.boundingRect().height()))
+        curr_y += banner_h + 6.0
+
+        # 2. Метрики процесу: накопичувачі, лічильники, екстремуми, діапазони, індекси
+        metrics_parts = []
+        idx_summary = []
+        for k in ("i", "j", "k", "r", "c", "row", "col", "low", "mid", "high", "pivot"):
+            if k in active_indices:
+                idx_summary.append(f"{k}={active_indices[k]}")
+        if idx_summary:
+            metrics_parts.append(f"Активні індекси: {', '.join(idx_summary)}")
+
+        for k, v in variables.items():
+            if k.startswith("_") or isinstance(v, (list, dict)):
+                continue
+            kl = k.lower()
+            if any(w in kl for w in ("sum", "total", "acc")):
+                metrics_parts.append(f"Накопичувач суми ({k}): {v}")
+            elif any(w in kl for w in ("avg", "mean", "average")):
+                v_str = f"{v:.2f}" if isinstance(v, float) else str(v)
+                metrics_parts.append(f"Середнє ({k}): {v_str}")
+            elif any(w in kl for w in ("count", "counter", "matched", "swaps", "comparisons")):
+                metrics_parts.append(f"Лічильник ({k}): {v}")
+            elif kl in ("min_val", "min_value", "minimum", "current_min"):
+                metrics_parts.append(f"Мінімум ({k}): {v}")
+            elif kl in ("max_val", "max_value", "maximum", "current_max"):
+                metrics_parts.append(f"Максимум ({k}): {v}")
+            elif kl in ("found_idx", "found_index", "result_idx"):
+                metrics_parts.append(f"Знайдена позиція ({k}): {v}")
+
+        if "low" in active_indices and "high" in active_indices:
+            rng_txt = f"Діапазон пошуку: [{active_indices['low']}...{active_indices['high']}]"
+            if "mid" in active_indices:
+                rng_txt += f" | середина: {active_indices['mid']}"
+            metrics_parts.append(rng_txt)
+
+        if len(raw_arrays) == 1:
+            aname0, aval0 = raw_arrays[0]
+            if aval0 and isinstance(aval0[0], list):
+                total_cells = sum(len(r) if isinstance(r, list) else 1 for r in aval0)
+                metrics_parts.append(f"Кількість комірок: {total_cells}")
+            else:
+                metrics_parts.append(f"Кількість елементів: {len(aval0)}")
+
+        if metrics_parts:
+            metrics_str = " | ".join(metrics_parts)
+            if not self.metrics_item:
+                self.metrics_item = self.scene.addText(metrics_str)
+                self.metrics_item.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                self.metrics_item.setDefaultTextColor(QColor("#16A085"))
+                self.metrics_item.setTextWidth(banner_w)
+            else:
+                self.metrics_item.setPlainText(metrics_str)
+                self.metrics_item.setTextWidth(banner_w)
+            self.metrics_item.setPos(banner_x, curr_y)
+            self.metrics_item.setVisible(True)
+            curr_y += max(22.0, float(self.metrics_item.boundingRect().height())) + 8.0
+        elif self.metrics_item:
+            self.metrics_item.setVisible(False)
+
+        # 3. Буферний блок (проміжний стан / буфер обміну)
+        block_w = 65.0
+        block_h = 40.0
+        spacing = 8.0
+        if temp_val is not None:
+            t_pos = QPointF(cx + 180.0, curr_y)
+            lbl_txt = f"Буфер ({temp_name}):"
+            if not self.temp_label:
+                self.temp_label = self.scene.addText(lbl_txt)
+                self.temp_label.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+                self.temp_label.setDefaultTextColor(QColor("#6C3483"))
+            else:
+                self.temp_label.setPlainText(lbl_txt)
+            self.temp_label.setPos(t_pos.x() - 125.0, t_pos.y() + 8.0)
+
+            if not self.temp_block:
+                self.temp_block = AnimatedArrayBlock(value=temp_val, index=0, width=block_w, height=block_h, coord_label="буфер")
+                self.temp_block.set_theme("buffer")
+                self.scene.addItem(self.temp_block)
+                anim_group.addAnimation(CartoonAnimationHandler.animate_push_back(self.temp_block, t_pos, duration=self.anim_duration))
+            else:
+                self.temp_block.setPos(t_pos)
+                self.temp_block.set_theme("buffer")
+                if self.temp_block.value != temp_val:
+                    anim_group.addAnimation(CartoonAnimationHandler.animate_change(self.temp_block, temp_val, duration=self.anim_duration))
+            curr_y += block_h + 24.0
+        else:
+            if self.temp_block:
+                anim_group.addAnimation(CartoonAnimationHandler.animate_pop(self.temp_block, self.scene, duration=self.anim_duration))
+                self.temp_block = None
+            if self.temp_label:
+                if self.temp_label.scene() == self.scene:
+                    self.scene.removeItem(self.temp_label)
+                self.temp_label = None
+
+        # Видалення рядків масивів, яких більше немає
+        active_row_keys = {r[0] for r in arr_rows_ordered}
+        for old_key in list(self.array_rows.keys()):
+            if old_key not in active_row_keys:
+                rinfo = self.array_rows.pop(old_key)
+                if rinfo["label"].scene() == self.scene:
+                    self.scene.removeItem(rinfo["label"])
+                for bdata in rinfo["blocks"]:
+                    if bdata["item"].scene() == self.scene:
+                        self.scene.removeItem(bdata["item"])
+
+        # Розрахунок ширини підписів рядків та центрування сітки
+        fm_lbl = QFontMetrics(QFont("Consolas", 11, QFont.Weight.Bold))
+        max_lbl_w = max((fm_lbl.horizontalAdvance(r[1]) for r in arr_rows_ordered), default=60)
+        max_cols = max((len(r[2]) for r in arr_rows_ordered), default=1)
+        grid_w = max_cols * (block_w + spacing) - spacing
+        total_visual_w = max_lbl_w + 14.0 + max(grid_w, 120.0)
+        label_x = cx - total_visual_w / 2.0
+        cells_start_x = label_x + max_lbl_w + 14.0
+
+        header_map = dict(array_headers)
+        pair_set = {(an, crd) for an, crd in pair_coords}
+        sub_set = {(an, crd) for an, crd in subscript_hits}
+
+        row_idx_var = active_indices.get("i", active_indices.get("r", active_indices.get("row")))
+        col_idx_var = active_indices.get("j", active_indices.get("c", active_indices.get("col")))
+        scan_idx_var = active_indices.get("idx", active_indices.get("pos", active_indices.get("current_idx")))
+        min_idx_var = active_indices.get("min_idx", active_indices.get("min_index"))
+        max_idx_var = active_indices.get("max_idx", active_indices.get("max_index"))
+        found_idx_var = active_indices.get("found_idx")
+        pivot_idx_var = active_indices.get("pivot")
+        mid_idx_var = active_indices.get("mid")
+        low_idx_var = active_indices.get("low")
+        high_idx_var = active_indices.get("high")
+
+        def _compute_cell_theme(base_name, dim_type, coord_prefix, col_i, row_len, n_rows_in_arr):
+            full_coord = coord_prefix + (col_i,)
+            # 1. Пріоритетні ролі пошуку / сортування
+            if pivot_idx_var is not None and dim_type == "1D" and col_i == pivot_idx_var:
+                return "pivot"
+            if found_idx_var is not None and dim_type == "1D" and col_i == found_idx_var:
+                return "match"
+            if mid_idx_var is not None and dim_type == "1D" and col_i == mid_idx_var:
+                return "mid"
+            if low_idx_var is not None and high_idx_var is not None and dim_type == "1D":
+                if low_idx_var <= col_i <= high_idx_var:
+                    return "range"
+                return "out_range"
+            # 2. Пара порівняння / обміну
+            if (base_name, full_coord) in pair_set:
+                return "selected"
+            # 3. Діагональні та обласні виділення у 2D сітці
+            if dim_type == "2D" and len(coord_prefix) == 1:
+                r_i = coord_prefix[0]
+                if region_mode == "main_diag" and r_i == col_i:
+                    return "diag_main"
+                if region_mode == "sec_diag" and (r_i + col_i == n_rows_in_arr - 1):
+                    return "diag_sec"
+                if region_mode == "above_diag" and r_i < col_i:
+                    return "above_diag"
+                if region_mode == "below_diag" and r_i > col_i:
+                    return "below_diag"
+                # Поточна координата (r_i, col_i)
+                if row_idx_var is not None and col_idx_var is not None and r_i == row_idx_var and col_i == col_idx_var:
+                    return "active"
+                if (base_name, full_coord) in sub_set:
+                    return "active"
+                if row_idx_var is not None and col_idx_var is None and r_i == row_idx_var:
+                    return "range"
+            # 4. 3D координата
+            if dim_type == "3D" and (base_name, full_coord) in sub_set:
+                return "active"
+            # 5. Активний індекс / екстремум у 1D
+            if dim_type == "1D":
+                if (base_name, full_coord) in sub_set:
+                    return "active"
+                if col_i in (row_idx_var, col_idx_var, scan_idx_var):
+                    return "active"
+                if col_i in (min_idx_var, max_idx_var):
+                    return "extremum"
+            # 6. Змінена комірка на цьому кроці
+            if full_coord in changed_cells.get(base_name, []):
+                return "match"
+            return "normal"
+
+        # 4. Рендеринг заголовків, рядків та комірок з анімаціями
+        arr_row_counts = {}
+        for r in arr_rows_ordered:
+            arr_row_counts[r[4]] = arr_row_counts.get(r[4], 0) + 1
+
+        for idx_r, (row_key, disp_lbl, vals, dim_type, base_name, coord_prefix) in enumerate(arr_rows_ordered):
+            if idx_r in header_map:
+                if idx_r > 0:
+                    curr_y += 14.0
+                hdr_item = QGraphicsTextItem(header_map[idx_r])
+                hdr_item.setDefaultTextColor(QColor("#2B6CB0"))
+                hdr_item.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                hdr_item.setPos(label_x, curr_y)
+                self.scene.addItem(hdr_item)
+                self.static_items.append(hdr_item)
+                curr_y += 24.0
+
+                # Для 2D сітки додаємо індекси стовпців зверху
+                if dim_type == "2D" and vals:
+                    for c_i in range(len(vals)):
+                        col_hdr = QGraphicsTextItem(f"[{c_i}]")
+                        col_hdr.setDefaultTextColor(QColor("#4A5568"))
+                        col_hdr.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                        col_hdr.setPos(cells_start_x + c_i * (block_w + spacing) + block_w / 2.0 - 10.0, curr_y)
+                        self.scene.addItem(col_hdr)
+                        self.static_items.append(col_hdr)
+                    curr_y += 18.0
+
+            row_y = curr_y
+            if row_key not in self.array_rows:
+                lbl_item = self.scene.addText(disp_lbl)
+                lbl_item.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
+                lbl_item.setDefaultTextColor(QColor("#2C3E50"))
+                self.array_rows[row_key] = {"label": lbl_item, "blocks": []}
+            else:
+                lbl_item = self.array_rows[row_key]["label"]
+                lbl_item.setPlainText(disp_lbl)
+            lbl_item.setPos(label_x, row_y + 8.0)
+
+            blocks_list = self.array_rows[row_key]["blocks"]
+            old_count = len(blocks_list)
+            new_count = len(vals)
+            min_len = min(old_count, new_count)
+            n_rows_arr = arr_row_counts.get(base_name, 1)
+
+            for i in range(min_len):
+                bdata = blocks_list[i]
+                bitem = bdata["item"]
+                new_val = vals[i]
+                theme_key = _compute_cell_theme(base_name, dim_type, coord_prefix, i, new_count, n_rows_arr)
+                coord_str = "".join(f"[{x}]" for x in (coord_prefix + (i,))) if dim_type != "1D" else f"[{i}]"
+                bitem.set_coord_label(coord_str)
+                bitem.set_theme(theme_key)
+
+                target_pos = QPointF(cells_start_x + i * (block_w + spacing), row_y)
+                if bitem.pos() != target_pos:
+                    bitem.setPos(target_pos)
+
+                if bdata["value"] != new_val:
+                    bdata["value"] = new_val
+                    anim_group.addAnimation(CartoonAnimationHandler.animate_change(bitem, new_val, duration=self.anim_duration))
+
+            if new_count > old_count:
+                for i in range(old_count, new_count):
+                    val = vals[i]
+                    theme_key = _compute_cell_theme(base_name, dim_type, coord_prefix, i, new_count, n_rows_arr)
+                    coord_str = "".join(f"[{x}]" for x in (coord_prefix + (i,))) if dim_type != "1D" else f"[{i}]"
+                    new_block = AnimatedArrayBlock(value=val, index=i, width=block_w, height=block_h, coord_label=coord_str)
+                    new_block.set_theme(theme_key)
+                    self.scene.addItem(new_block)
+                    target_pos = QPointF(cells_start_x + i * (block_w + spacing), row_y)
+                    anim_group.addAnimation(CartoonAnimationHandler.animate_push_back(new_block, target_pos, duration=self.anim_duration))
+                    blocks_list.append({"item": new_block, "value": val})
+            elif new_count < old_count:
+                to_remove = blocks_list[new_count:]
+                self.array_rows[row_key]["blocks"] = blocks_list[:new_count]
+                for bdata in to_remove:
+                    bdata["item"].set_theme("pivot")
+                    anim_group.addAnimation(CartoonAnimationHandler.animate_pop(bdata["item"], self.scene, duration=self.anim_duration))
+
+            curr_y += block_h + (26.0 if dim_type == "1D" else 22.0)
+
+        self.active_animation_group = anim_group
+        anim_group.start()
+
+        # 5. Компактна легенда станів (без інтерактивних елементів)
+        legend_entries = [
+            ("#33CCFF", "Елемент"),
+            ("#F1C40F", "Активний індекс"),
+            ("#E056FD", "Пара / обмін"),
+            ("#2ECC71", "Оновлено / збіг"),
+            ("#1ABC9C", "Діагональ"),
+        ]
+        leg_x = label_x
+        leg_y = curr_y + 6.0
+        for col_hex, leg_text in legend_entries:
+            sq = QGraphicsRectItem(leg_x, leg_y + 3.0, 12.0, 12.0)
+            sq.setBrush(QBrush(QColor(col_hex)))
+            sq.setPen(QPen(QColor("#2D3748"), 1.0))
+            self.scene.addItem(sq)
+            self.static_items.append(sq)
+
+            lt = QGraphicsTextItem(leg_text)
+            lt.setDefaultTextColor(QColor("#2D3748"))
+            lt.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            lt.setPos(leg_x + 16.0, leg_y - 1.0)
+            self.scene.addItem(lt)
+            self.static_items.append(lt)
+            leg_x += 22.0 + lt.boundingRect().width() + 12.0
+
+        return int(leg_y + 28.0)
+
     def update_variables(self, variables: dict, meta_info: dict):
         self._clear_static_items()
 
@@ -8679,25 +9348,13 @@ class AdaptiveAnimationWidget(QWidget):
         cx = max(380, self.view.width() // 2)
         y = 30
 
-        highlight_map = {}
-        for var_name in ("i", "j", "k", "current_idx"):
-            if var_name in variables and isinstance(variables[var_name], int):
-                highlight_map[variables[var_name]] = "active"
-
-        for var_name in ("min_index", "max_index", "key_index"):
-            if var_name in variables and isinstance(variables[var_name], int):
-                highlight_map[variables[var_name]] = "selected"
-
-        for var_name in ("found_idx", "target"):
-            if var_name in variables and isinstance(variables[var_name], int):
-                highlight_map[variables[var_name]] = "match"
-
-        list_entry = next(((k, v) for k, v in variables.items() if isinstance(v, list)), None)
-        if list_entry:
-            arr_name, arr_val = list_entry
-            self._sync_array_blocks(arr_name, arr_val, cx, y, highlight_map)
-            y += 42 + 45
+        has_any_array = any(isinstance(v, list) and not k.startswith("_") for k, v in variables.items())
+        if has_any_array and not meta_info.get("is_simple_math"):
+            y = self._render_multidim_arrays(variables, meta_info, cx, y)
+            list_entry = True
         else:
+            list_entry = None
+            self._clear_multidim_array_layer()
             if self.current_array_blocks:
                 for b in self.current_array_blocks:
                     if b.scene() == self.scene:
