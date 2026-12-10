@@ -45,7 +45,8 @@ from PyQt6.QtWidgets import (
     QInputDialog, QFileDialog, QMessageBox, QProgressBar, QDockWidget, QTreeView,
     QGraphicsObject, QDialog, QCheckBox, QGroupBox, QFormLayout, QFrame, QComboBox, QStackedWidget,
     QListWidget, QListWidgetItem, QMenu, QRadioButton, QButtonGroup, QToolButton, QMenuBar,
-    QStyledItemDelegate, QStyle, QAbstractItemView, QScrollBar, QTabBar, QWidgetAction, QSpinBox
+    QStyledItemDelegate, QStyle, QAbstractItemView, QScrollBar, QTabBar, QWidgetAction, QSpinBox,
+    QSizePolicy
 )
 from PyQt6.QtGui import (
     QTextBlockFormat,
@@ -6763,9 +6764,16 @@ class AdaptiveAnimationWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
+        self.setMinimumWidth(0)
+        self.setMaximumWidth(16777215)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
         self.scene = QGraphicsScene()
         self.scene.setBackgroundBrush(QBrush(QColor("#ffffff")))
         self.view = QGraphicsView(self.scene)
+        self.view.setMinimumWidth(0)
+        self.view.setMaximumWidth(16777215)
+        self.view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setStyleSheet("background-color: #ffffff; border: 1px solid #cbd5e0; border-radius: 6px;")
 
@@ -6778,6 +6786,20 @@ class AdaptiveAnimationWidget(QWidget):
         layout.addWidget(self.view)
         layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(layout)
+
+    def minimumSizeHint(self):
+        return QSize(0, 0)
+
+    def sizeHint(self):
+        return QSize(420, 600)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "scene") and self.scene and not self.scene.itemsBoundingRect().isEmpty():
+            self.view.fitInView(
+                self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20),
+                Qt.AspectRatioMode.KeepAspectRatio
+            )
 
     def _clear_static_items(self):
         for item in self.static_items:
@@ -20431,24 +20453,49 @@ class MainWindow(QMainWindow):
         self.hierarchy_dock.setMinimumWidth(260)
         self.hierarchy_dock.hide()
 
-        main_split = QSplitter(Qt.Orientation.Horizontal)
-        main_split.addWidget(self.file_dock)
-        main_split.addWidget(self.center_work_stack)
-        main_split.addWidget(self.hierarchy_dock)
-        main_split.addWidget(self.animation_widget)
-        main_split.setStretchFactor(0, 0)
-        main_split.setStretchFactor(1, 3)
-        main_split.setStretchFactor(2, 2)
-        main_split.setSizes([300, 750, 350])
+        self.main_split = QSplitter(Qt.Orientation.Horizontal)
+        self.main_split.setChildrenCollapsible(True)
+        self.main_split.setMinimumWidth(0)
+        self.main_split.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self.main_split.addWidget(self.file_dock)
+        self.main_split.addWidget(self.center_work_stack)
+        self.main_split.addWidget(self.hierarchy_dock)
+        self.main_split.setStretchFactor(0, 0)
+        self.main_split.setStretchFactor(1, 3)
+        self.main_split.setStretchFactor(2, 2)
+        self.main_split.setSizes([300, 750, 350])
+
+        for _w_ign in (self.file_dock, self.center_work_stack, self.hierarchy_dock, self.editor_splitter, self.bottom_panel_container):
+            if _w_ign is not None:
+                _w_ign.setMinimumWidth(0)
+                _sp = _w_ign.sizePolicy()
+                _sp.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+                _w_ign.setSizePolicy(_sp)
 
         self.workspace_vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.workspace_vertical_splitter.setMinimumWidth(0)
+        self.workspace_vertical_splitter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self.workspace_vertical_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; height: 2px; }")
-        self.workspace_vertical_splitter.addWidget(main_split)
+        self.workspace_vertical_splitter.addWidget(self.main_split)
         self.workspace_vertical_splitter.addWidget(self.bottom_panel_container)
         self.workspace_vertical_splitter.setStretchFactor(0, 3)
         self.workspace_vertical_splitter.setStretchFactor(1, 1)
         self.workspace_vertical_splitter.setSizes([1000, 0])
         self.bottom_panel_container.hide()
+
+        self.outer_split = QSplitter(Qt.Orientation.Horizontal)
+        self.outer_split.setChildrenCollapsible(True)
+        self.outer_split.setOpaqueResize(True)
+        self.outer_split.setHandleWidth(8)
+        self.outer_split.setStyleSheet(
+            "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
+            "QSplitter::handle:hover { background-color: #3574f0; }"
+        )
+        self.outer_split.addWidget(self.workspace_vertical_splitter)
+        self.outer_split.addWidget(self.animation_widget)
+        self.outer_split.setStretchFactor(0, 3)
+        self.outer_split.setStretchFactor(1, 2)
+        self.outer_split.setSizes([950, 450])
 
         # 6. Верхній рядок PyCharm New UI (Header Bar: Screenshot 1, 2)
         self.top_header_bar = QFrame()
@@ -21001,7 +21048,7 @@ class MainWindow(QMainWindow):
         ch_layout.setContentsMargins(0, 0, 0, 0)
         ch_layout.setSpacing(0)
         ch_layout.addWidget(self.left_tool_stripe)
-        ch_layout.addWidget(self.workspace_vertical_splitter, 1)
+        ch_layout.addWidget(self.outer_split, 1)
         ch_layout.addWidget(self.right_tool_stripe)
 
         central_wrapper = QWidget()
@@ -21286,6 +21333,11 @@ class MainWindow(QMainWindow):
             self.status_home_lbl.setVisible(False)
         if hasattr(self, "animation_widget"):
             self.animation_widget.setVisible(True)
+            if hasattr(self, "outer_split"):
+                _os_sizes = self.outer_split.sizes()
+                if len(_os_sizes) >= 2 and _os_sizes[1] <= 0:
+                    _total_w = max(self.outer_split.width(), 1200)
+                    self.outer_split.setSizes([int(_total_w * 0.65), int(_total_w * 0.35)])
         self.update_interpreter_status()
         self.update_navigation_bar()
         self.update_structure()
@@ -27638,9 +27690,10 @@ def _install_ide_enhancements():
             _orig_anim_init(self, parent)
             self.setMinimumSize(0, 0)
             self.setMaximumSize(16777215, 16777215)
-            self.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             self.view.setMinimumSize(0, 0)
-            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.view.setMaximumSize(16777215, 16777215)
+            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
             self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -27650,6 +27703,7 @@ def _install_ide_enhancements():
 
             # Панель керування масштабом і відкріпленням візуалізатора
             bar = QFrame()
+            bar.setMinimumWidth(0)
             bar.setFixedHeight(28)
             bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #393b40;")
             bl = QHBoxLayout(bar)
@@ -27889,16 +27943,22 @@ def _install_ide_enhancements():
         self._last_saved_snapshots = {}
 
         # Робимо центральний спліттер і візуалізатор повністю вільно розтягуваними
-        if hasattr(self, "file_dock") and self.file_dock:
-            self.file_dock.setMinimumWidth(0)
-        if hasattr(self, "hierarchy_dock") and self.hierarchy_dock:
-            self.hierarchy_dock.setMinimumWidth(0)
+        for _attr in ("file_dock", "hierarchy_dock", "center_work_stack", "editor_splitter", "bottom_panel_container", "main_split", "workspace_vertical_splitter"):
+            _w_obj = getattr(self, _attr, None)
+            if _w_obj is not None:
+                _w_obj.setMinimumWidth(0)
+                _sp = _w_obj.sizePolicy()
+                _sp.setHorizontalPolicy(_enh_QSizePolicy.Policy.Ignored)
+                _w_obj.setSizePolicy(_sp)
         if hasattr(self, "animation_widget") and self.animation_widget:
             self.animation_widget.setMinimumWidth(0)
+            self.animation_widget.setMaximumWidth(16777215)
+            self.animation_widget.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             p_split = self.animation_widget.parentWidget()
             if isinstance(p_split, QSplitter):
                 p_split.setChildrenCollapsible(True)
-                p_split.setHandleWidth(6)
+                p_split.setOpaqueResize(True)
+                p_split.setHandleWidth(8)
                 p_split.setStyleSheet(
                     "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
                     "QSplitter::handle:hover { background-color: #3574f0; }"
