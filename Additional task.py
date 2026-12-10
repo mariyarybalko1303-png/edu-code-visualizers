@@ -2534,6 +2534,24 @@ def _discover_binary_modules(interpreter_path: str = None) -> list:
     import importlib.machinery
     import pkgutil
 
+    if interpreter_path and os.path.exists(interpreter_path) and os.path.abspath(interpreter_path) != os.path.abspath(sys.executable or ""):
+        try:
+            probe_code = (
+                "import sys, pkgutil, importlib.machinery, os, json; "
+                "sufs = tuple(importlib.machinery.EXTENSION_SUFFIXES); "
+                "mods = set(sys.builtin_module_names); "
+                "[mods.add(n) for f, n, ispkg in pkgutil.iter_modules() "
+                "if not ispkg and getattr(f, 'path', '') and any(os.path.exists(os.path.join(f.path, n + s)) for s in sufs)]; "
+                "print(json.dumps(sorted(mods)))"
+            )
+            res = subprocess.run([interpreter_path, "-c", probe_code], capture_output=True, text=True, timeout=6)
+            if res.returncode == 0 and res.stdout.strip():
+                parsed = json.loads(res.stdout.strip().splitlines()[-1])
+                if isinstance(parsed, list) and parsed:
+                    return parsed
+        except Exception:
+            pass
+
     ext_suffixes = tuple(importlib.machinery.EXTENSION_SUFFIXES)
     found = set(sys.builtin_module_names)
     try:
@@ -5664,7 +5682,8 @@ class CodeEditor(QPlainTextEdit):
         if not mw:
             return
         try:
-            sources = HierarchyEngine.collect_project_sources(getattr(mw, "project_path", None), getattr(mw, "file_paths", None))
+            excl_d = mw.directory_marks.get("excluded", set()) if (mw and hasattr(mw, "directory_marks")) else set()
+            sources = HierarchyEngine.collect_project_sources(getattr(mw, "project_path", None), getattr(mw, "file_paths", None), excluded_dirs=excl_d)
             idx = HierarchyEngine.build_project_index(sources)
             fpath = mw.file_paths.get(self, "")
             self.hierarchy_markers = HierarchyEngine.compute_gutter_markers(self.toPlainText(), idx, fpath)
@@ -6461,9 +6480,18 @@ class AdaptiveAnimationWidget(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.setLayout(layout)
 
+    def minimumSizeHint(self):
+        return QSize(0, 0)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "scene") and self.scene and not self.scene.itemsBoundingRect().isEmpty():
+        if (
+            hasattr(self, "scene")
+            and self.scene
+            and not self.scene.itemsBoundingRect().isEmpty()
+            and self.view.viewport().width() > 20
+            and self.view.viewport().height() > 20
+        ):
             self.view.fitInView(
                 self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20),
                 Qt.AspectRatioMode.KeepAspectRatio
@@ -8959,10 +8987,6 @@ class OpenProjectModeDialog(QDialog):
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(16)
 
-        self.load_directory_marks(folder_path)
-        src_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("sources", set())}
-        excl_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("excluded", set())}
-        res_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("resources", set())}
         proj_name = os.path.basename(folder_path) or folder_path
         msg = QLabel(f"Open project <b>'{proj_name}'</b> in...")
         msg.setStyleSheet("font-size: 11pt; color: #ffffff;")
@@ -19184,18 +19208,18 @@ class MainWindow(QMainWindow):
         self.editor_stack = QStackedWidget()
         self.tab_groups = []
         self.active_tab_widget = None
-        self.editor_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.editor_splitter.setHandleWidth(2)
-        self.editor_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; } QSplitter::handle:hover { background-color: #3574f0; }")
+        self.editor_tab_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.editor_tab_splitter.setHandleWidth(2)
+        self.editor_tab_splitter.setStyleSheet("QSplitter::handle { background-color: #282a2e; } QSplitter::handle:hover { background-color: #3574f0; }")
 
         initial_tw = self._create_editor_tab_widget()
-        self.editor_splitter.addWidget(initial_tw)
+        self.editor_tab_splitter.addWidget(initial_tw)
         self.active_tab_widget = initial_tw
         self._update_tab_group_styles()
 
         self.empty_placeholder = EmptyEditorPlaceholder()
         self.empty_placeholder.main_window = self
-        self.editor_stack.addWidget(self.editor_splitter)
+        self.editor_stack.addWidget(self.editor_tab_splitter)
         self.editor_stack.addWidget(self.empty_placeholder)
 
         # 2. Панель пошуку та заміни (Ctrl+F / Ctrl+H)
@@ -22460,7 +22484,8 @@ class MainWindow(QMainWindow):
 
     def build_code_submenu(self, code_menu):
         code_menu.addAction("Reformat Code	Ctrl+Alt+L", lambda: self.reformat_tree_file(self.tree_view.currentIndex()))
-        code_menu.addAction("Optimize Imports	Ctrl+Alt+O", lambda: self.optimize_imports_tree_file(self.tree_view.currentIndex()))
+        act_code_opt = code_menu.addAction("Optimize Imports", lambda: self.optimize_imports_tree_file(None if self.current_editor() else self.tree_view.currentIndex()))
+        act_code_opt.setShortcut(QKeySequence("Ctrl+Alt+O"))
         code_menu.addAction("Inspect Code...", self.open_inspect_code_dialog)
         code_menu.addAction("Insert Example: Numbers Loop (range)", self.insert_sample_loop_code)
         code_menu.addAction("Clean Python Compiled Files", self.clean_pyc_files)
@@ -22517,7 +22542,8 @@ class MainWindow(QMainWindow):
         win_menu.addAction("Close Active Tab	Ctrl+W", lambda: self.close_tab(self.tab_widget.currentIndex()))
 
     def build_help_submenu(self, help_menu):
-        help_menu.addAction("Find Action...	Ctrl+Shift+A", self.open_find_action_dialog)
+        act_find_action = help_menu.addAction("Find Action...", self.open_find_action_dialog)
+        act_find_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
         help_menu.addAction("Help Topics", lambda: self.show_lesson("intro"))
         help_menu.addAction("About Python Studio", lambda: QMessageBox.about(self, "About", "Python Studio 2026.1 (PyQt6 Edition)\nВізуалізація алгоритмів та структур даних."))
 
@@ -22600,6 +22626,8 @@ class MainWindow(QMainWindow):
             ("Ctrl+Shift+H", lambda: self.open_hierarchy_tool("method")),
             ("Ctrl+Alt+Shift+T", self.open_refactor_this_popup),
             ("Ctrl+Alt+S", self.open_settings_dialog),
+            ("Ctrl+Shift+A", self.open_find_action_dialog),
+            ("Ctrl+Alt+O", lambda: self.optimize_imports_tree_file(None if self.current_editor() else self.tree_view.currentIndex())),
             ("Alt+Shift+F10", self.open_run_configurations_dialog),
             ("Shift+F9", self.debug_code),
             ("Ctrl+Shift+F12", self.toggle_hide_all_tool_windows),
@@ -22935,7 +22963,7 @@ class MainWindow(QMainWindow):
         if total_tabs == 0:
             self.editor_stack.setCurrentWidget(self.empty_placeholder)
         else:
-            self.editor_stack.setCurrentWidget(self.editor_splitter)
+            self.editor_stack.setCurrentWidget(self.editor_tab_splitter)
         self.update_navigation_bar()
         self.update_cursor_position_status()
 
@@ -22997,6 +23025,11 @@ class MainWindow(QMainWindow):
         self.fs_model.clear()
         if not folder_path or not os.path.exists(folder_path):
             return
+
+        self.load_directory_marks(folder_path)
+        src_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("sources", set())}
+        excl_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("excluded", set())}
+        res_marks = {os.path.normcase(os.path.abspath(p)) for p in self.directory_marks.get("resources", set())}
 
         proj_name = os.path.basename(folder_path) or folder_path
         root_item = QStandardItem(proj_name)
@@ -23674,7 +23707,7 @@ class MainWindow(QMainWindow):
         current_w = source_tw.currentWidget()
         parent_splitter = source_tw.parentWidget()
         if not isinstance(parent_splitter, QSplitter):
-            parent_splitter = self.editor_splitter
+            parent_splitter = self.editor_tab_splitter
 
         new_tw = self._create_editor_tab_widget()
         idx_in_parent = parent_splitter.indexOf(source_tw)
@@ -23735,7 +23768,7 @@ class MainWindow(QMainWindow):
                 if child.count() == 0:
                     child.setParent(None)
                     child.deleteLater()
-                elif child.count() == 1 and child is not self.editor_splitter:
+                elif child.count() == 1 and child is not self.editor_tab_splitter:
                     only_w = child.widget(0)
                     idx = splitter.indexOf(child)
                     splitter.replaceWidget(idx, only_w)
@@ -23777,7 +23810,7 @@ class MainWindow(QMainWindow):
         self.tab_groups.remove(tw)
         tw.setParent(None)
         tw.deleteLater()
-        self._collapse_empty_splitters(self.editor_splitter)
+        self._collapse_empty_splitters(self.editor_tab_splitter)
         self._set_active_tab_group(target_tw)
         self.update_empty_placeholder()
         self.status_bar.showMessage("Групу редактора об'єднано (Unsplit)", 2000)
@@ -24228,7 +24261,7 @@ class MainWindow(QMainWindow):
 
         act_opt_imp = menu.addAction("Optimize Imports")
         act_opt_imp.setShortcut(QKeySequence("Ctrl+Alt+O"))
-        act_opt_imp.triggered.connect(lambda: self.status_bar.showMessage("Імпорти оптимізовано", 2000))
+        act_opt_imp.triggered.connect(lambda _c=False, ed=editor: self.optimize_imports_tree_file(None, editor=ed))
 
         menu.addSeparator()
 
@@ -25060,10 +25093,11 @@ class MainWindow(QMainWindow):
         result = "".join(out_lines)
         return result, removed_count
 
-    def optimize_imports_tree_file(self, index):
+    def optimize_imports_tree_file(self, index=None, editor=None):
         target_path = self.fs_model.filePath(index) if (index is not None and index.isValid()) else None
-        editor = None
-        if target_path and os.path.isfile(target_path) and target_path.endswith(".py"):
+        if editor is not None:
+            target_path = self.file_paths.get(editor)
+        elif target_path and os.path.isfile(target_path) and target_path.endswith(".py"):
             for _, _, w in self._all_open_widgets():
                 if isinstance(w, CodeEditor) and self.file_paths.get(w) == target_path:
                     editor = w
@@ -25256,6 +25290,20 @@ class MainWindow(QMainWindow):
         self.run_finished()
 
     def closeEvent(self, event):
+        if hasattr(self, "stop_python_console"):
+            try:
+                self.stop_python_console()
+            except Exception:
+                pass
+        for proc in self.findChildren(QProcess):
+            try:
+                if proc.state() != QProcess.ProcessState.NotRunning:
+                    proc.terminate()
+                    if not proc.waitForFinished(500):
+                        proc.kill()
+                        proc.waitForFinished(300)
+            except Exception:
+                pass
         if hasattr(self, "_background_threads"):
             for worker in list(self._background_threads):
                 self._safely_terminate_thread(worker)
@@ -25576,7 +25624,7 @@ class MainWindow(QMainWindow):
         word = ed.text_under_cursor()
         if not word:
             return
-        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths, excluded_dirs=self.directory_marks.get("excluded", set()))
         idx = HierarchyEngine.build_project_index(sources)
         if word in idx["classes"]:
             c = idx["classes"][word]
@@ -25696,7 +25744,7 @@ class MainWindow(QMainWindow):
                 except SyntaxError as e:
                     rows.append((fp, e.lineno or 1, f"SyntaxError: {e.msg}"))
         else:
-            sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+            sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths, excluded_dirs=self.directory_marks.get("excluded", set()))
             for fp, src_code in sources.items():
                 try:
                     ast.parse(src_code)
@@ -25722,7 +25770,7 @@ class MainWindow(QMainWindow):
 
     def refresh_todo_tab(self):
         self.todo_table.setRowCount(0)
-        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths, excluded_dirs=self.directory_marks.get("excluded", set()))
         rows = []
         for fp, code in sources.items():
             for idx, line in enumerate(code.splitlines(), 1):
@@ -25805,7 +25853,7 @@ class MainWindow(QMainWindow):
         if not ok or not new_sym.strip() or new_sym.strip() == old_sym:
             return
         new_sym = new_sym.strip()
-        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths, excluded_dirs=self.directory_marks.get("excluded", set()))
         occ = RefactoringEngine.find_symbol_occurrences(sources, old_sym)
         conflicts = RefactoringEngine.check_conflicts(sources, old_sym, new_sym)
         dlg = RefactoringPreviewDialog(f"{old_sym} -> {new_sym}", occ, conflicts, self)
@@ -25868,7 +25916,7 @@ class MainWindow(QMainWindow):
         sym = self._word_at_editor_cursor()
         if not sym:
             return
-        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths)
+        sources = HierarchyEngine.collect_project_sources(self.project_path, self.file_paths, excluded_dirs=self.directory_marks.get("excluded", set()))
         occ = RefactoringEngine.find_symbol_occurrences(sources, sym)
         QMessageBox.information(self, "Safe Delete", f"Символ '{sym}' використовується у {len(occ)} місцях проєкту.")
 
@@ -28116,9 +28164,10 @@ def _install_ide_enhancements():
             _orig_anim_init(self, parent)
             self.setMinimumSize(0, 0)
             self.setMaximumSize(16777215, 16777215)
-            self.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             self.view.setMinimumSize(0, 0)
-            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.view.setMaximumSize(16777215, 16777215)
+            self.view.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
             self.view.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -28129,11 +28178,13 @@ def _install_ide_enhancements():
             # Панель керування масштабом і відкріпленням візуалізатора
             bar = QFrame()
             bar.setFixedHeight(28)
+            bar.setMinimumWidth(0)
+            bar.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Fixed)
             bar.setStyleSheet("background-color: #232529; border-bottom: 1px solid #393b40;")
             bl = QHBoxLayout(bar)
             bl.setContentsMargins(6, 2, 6, 2)
             bl.setSpacing(4)
-            lbl = QLabel("🎨 Візуалізатор")
+            lbl = QLabel("🎨 Анімація")
             lbl.setStyleSheet("color: #cfd3dc; font-size: 8.5pt; font-weight: bold;")
             bl.addWidget(lbl)
             bl.addStretch()
@@ -28369,19 +28420,32 @@ def _install_ide_enhancements():
         # Робимо центральний спліттер і візуалізатор повністю вільно розтягуваними
         if hasattr(self, "file_dock") and self.file_dock:
             self.file_dock.setMinimumWidth(0)
+            self.file_dock.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
         if hasattr(self, "hierarchy_dock") and self.hierarchy_dock:
             self.hierarchy_dock.setMinimumWidth(0)
+            self.hierarchy_dock.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
         if hasattr(self, "center_work_stack") and self.center_work_stack:
             self.center_work_stack.setMinimumWidth(0)
+            self.center_work_stack.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
+        if hasattr(self, "bottom_panel_container") and self.bottom_panel_container:
+            self.bottom_panel_container.setMinimumWidth(0)
+            self.bottom_panel_container.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
         if hasattr(self, "workspace_vertical_splitter") and self.workspace_vertical_splitter:
             self.workspace_vertical_splitter.setMinimumWidth(0)
+            self.workspace_vertical_splitter.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
+            for i in range(self.workspace_vertical_splitter.count()):
+                w = self.workspace_vertical_splitter.widget(i)
+                if w is not None:
+                    w.setMinimumWidth(0)
+                    w.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
         if hasattr(self, "animation_widget") and self.animation_widget:
             self.animation_widget.setMinimumWidth(0)
             self.animation_widget.setMaximumWidth(16777215)
-            self.animation_widget.setSizePolicy(_enh_QSizePolicy.Policy.Expanding, _enh_QSizePolicy.Policy.Expanding)
+            self.animation_widget.setSizePolicy(_enh_QSizePolicy.Policy.Ignored, _enh_QSizePolicy.Policy.Expanding)
             p_split = self.animation_widget.parentWidget()
             if isinstance(p_split, QSplitter):
                 p_split.setChildrenCollapsible(True)
+                p_split.setOpaqueResize(True)
                 p_split.setHandleWidth(6)
                 p_split.setStyleSheet(
                     "QSplitter::handle { background-color: #2b2d30; border-left: 1px solid #393b40; border-right: 1px solid #393b40; } "
