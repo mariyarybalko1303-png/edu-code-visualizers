@@ -12573,7 +12573,7 @@ class AdaptiveAnimationWidget(QWidget):
                         arr_rows_ordered.append((rkey, f"{rkey}:", row_list, "2D", arr_name, (r_i,)))
             else:
                 # 1D лінійна послідовність індексованих комірок
-                array_headers.append((len(arr_rows_ordered), f"Структура 1D: {arr_name} (довжина {len(arr_val)})"))
+                array_headers.append((len(arr_rows_ordered), f"Одновимірний масив: {arr_name} (довжина {len(arr_val)})"))
                 arr_rows_ordered.append((arr_name, f"{arr_name}:", list(arr_val), "1D", arr_name, ()))
 
         curr_y = float(start_y)
