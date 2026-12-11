@@ -5806,7 +5806,7 @@ def is_simple_math_code(code_str: str) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, (ast.For, ast.While, ast.If, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.With, ast.Try)):
             return False
-        if isinstance(node, (ast.List, ast.ListComp, ast.Dict, ast.DictComp, ast.Set, ast.SetComp)):
+        if isinstance(node, (ast.List, ast.ListComp, ast.Tuple, ast.Dict, ast.DictComp, ast.Set, ast.SetComp)):
             return False
         if isinstance(node, ast.Attribute) and node.attr in ('append', 'pop', 'sort', 'extend', 'insert', 'remove', 'reverse', 'clear'):
             return False
@@ -5826,6 +5826,298 @@ def is_simple_math_code(code_str: str) -> bool:
     return True
 
 
+
+def detect_dict_process(tree: ast.AST) -> dict | None:
+    """Визначає один із 4 спеціалізованих процесів над словником (dict):
+    1. safe_get — безпечне отримання значення (if key in d ... else ... або d.get(key, default))
+    2. freq_count — підрахунок частоти елементів (лічильник у словнику через цикл)
+    3. dict_filter — фільтрація словника у новий словник за умовою
+    4. safe_pop — безпечне видалення елемента зі словника з перевіркою ключа
+    """
+    if tree is None:
+        return None
+
+    def _unp(node):
+        try:
+            return ast.unparse(node) if hasattr(ast, "unparse") else ""
+        except Exception:
+            return ""
+
+    # Збираємо імена змінних, які точно ініціалізуються як dict (порожній або літерал/dict())
+    empty_dict_inits = {}
+    all_dict_vars = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tname = node.targets[0].id
+            val = node.value
+            if isinstance(val, ast.Dict):
+                all_dict_vars.add(tname)
+                if len(val.keys) == 0:
+                    empty_dict_inits[tname] = getattr(node, "lineno", 0)
+            elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "dict":
+                all_dict_vars.add(tname)
+                if not val.args and not val.keywords:
+                    empty_dict_inits[tname] = getattr(node, "lineno", 0)
+
+    def _extract_in_check(test_node):
+        """Повертає (is_not_in, key_expr, dict_name) якщо умова має вигляд `k in d` або `k not in d`."""
+        if isinstance(test_node, ast.Compare) and len(test_node.ops) == 1 and len(test_node.comparators) == 1:
+            op = test_node.ops[0]
+            comp = test_node.comparators[0]
+            if isinstance(op, (ast.In, ast.NotIn)) and isinstance(comp, ast.Name):
+                return (isinstance(op, ast.NotIn), _unp(test_node.left), comp.id)
+        return None
+
+    def _is_dict_subscript(node, dict_name, key_expr=None):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == dict_name:
+            if key_expr is None or _unp(node.slice) == key_expr:
+                return True
+        return False
+
+    def _branch_has_inc_one(stmts, dict_name, key_expr):
+        for s in stmts:
+            if isinstance(s, ast.AugAssign) and isinstance(s.op, ast.Add):
+                if _is_dict_subscript(s.target, dict_name, key_expr) and _unp(s.value) == "1":
+                    return getattr(s, "lineno", 0)
+            elif isinstance(s, ast.Assign) and len(s.targets) == 1 and _is_dict_subscript(s.targets[0], dict_name, key_expr):
+                if isinstance(s.value, ast.BinOp) and isinstance(s.value.op, ast.Add):
+                    l_ok = _is_dict_subscript(s.value.left, dict_name, key_expr) and _unp(s.value.right) == "1"
+                    r_ok = _is_dict_subscript(s.value.right, dict_name, key_expr) and _unp(s.value.left) == "1"
+                    if l_ok or r_ok:
+                        return getattr(s, "lineno", 0)
+        return None
+
+    def _branch_has_set_one(stmts, dict_name, key_expr):
+        for s in stmts:
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and _is_dict_subscript(s.targets[0], dict_name, key_expr):
+                if _unp(s.value) == "1":
+                    return getattr(s, "lineno", 0)
+        return None
+
+    # --- 2. Підрахунок частоти елементів (freq_count) ---
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For):
+            loop_var = _unp(node.target)
+            iter_expr = _unp(node.iter)
+            loop_line = getattr(node, "lineno", 0)
+            body_lines = [getattr(s, "lineno", 0) for s in node.body]
+            for stmt in node.body:
+                if isinstance(stmt, ast.If) and stmt.orelse:
+                    chk = _extract_in_check(stmt.test)
+                    if chk:
+                        is_not_in, key_expr, d_name = chk
+                        if d_name in empty_dict_inits and key_expr == loop_var:
+                            yes_branch = stmt.orelse if is_not_in else stmt.body
+                            no_branch = stmt.body if is_not_in else stmt.orelse
+                            inc_ln = _branch_has_inc_one(yes_branch, d_name, key_expr)
+                            set1_ln = _branch_has_set_one(no_branch, d_name, key_expr)
+                            if inc_ln is not None and set1_ln is not None:
+                                return {
+                                    "kind": "freq_count",
+                                    "dict_var": d_name,
+                                    "loop_var": loop_var,
+                                    "iter_expr": iter_expr,
+                                    "init_line": empty_dict_inits[d_name],
+                                    "loop_line": loop_line,
+                                    "if_line": getattr(stmt, "lineno", 0),
+                                    "inc_line": inc_ln,
+                                    "set1_line": set1_ln,
+                                    "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                                    "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                                    "body_lines": body_lines,
+                                }
+
+    # --- 3. Фільтрація словника (dict_filter) ---
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For):
+            # Перевірка ітерації по парах словника: for k, v in src.items()
+            src_dict = None
+            if isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Attribute):
+                if node.iter.func.attr == "items" and isinstance(node.iter.func.value, ast.Name):
+                    src_dict = node.iter.func.value.id
+            if not src_dict:
+                continue
+            tgt = node.target
+            if not isinstance(tgt, (ast.Tuple, ast.List)) or len(tgt.elts) != 2:
+                continue
+            key_var = _unp(tgt.elts[0])
+            val_var = _unp(tgt.elts[1])
+            loop_line = getattr(node, "lineno", 0)
+            body_lines = [getattr(s, "lineno", 0) for s in node.body]
+            for stmt in node.body:
+                if isinstance(stmt, ast.If) and not stmt.orelse:
+                    cond_expr = _unp(stmt.test)
+                    for sub in stmt.body:
+                        if isinstance(sub, ast.Assign) and len(sub.targets) == 1:
+                            t_sub = sub.targets[0]
+                            if isinstance(t_sub, ast.Subscript) and isinstance(t_sub.value, ast.Name):
+                                res_dict = t_sub.value.id
+                                if res_dict in empty_dict_inits and res_dict != src_dict:
+                                    return {
+                                        "kind": "dict_filter",
+                                        "res_dict": res_dict,
+                                        "src_dict": src_dict,
+                                        "key_var": key_var,
+                                        "val_var": val_var,
+                                        "cond_expr": cond_expr,
+                                        "add_expr": _unp(sub),
+                                        "init_line": empty_dict_inits[res_dict],
+                                        "loop_line": loop_line,
+                                        "if_line": getattr(stmt, "lineno", 0),
+                                        "add_line": getattr(sub, "lineno", 0),
+                                        "yes_lines": [getattr(s, "lineno", 0) for s in stmt.body],
+                                        "body_lines": body_lines,
+                                    }
+
+    # --- 4. Безпечне видалення елемента зі словника (safe_pop) ---
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and node.orelse:
+            chk = _extract_in_check(node.test)
+            if not chk:
+                continue
+            is_not_in, key_expr, d_name = chk
+            yes_branch = node.orelse if is_not_in else node.body
+            no_branch = node.body if is_not_in else node.orelse
+
+            pop_expr = None
+            out_var = None
+            yes_print = None
+            no_print = None
+
+            for s in yes_branch:
+                if isinstance(s, ast.Delete):
+                    for t in s.targets:
+                        if _is_dict_subscript(t, d_name):
+                            pop_expr = _unp(s)
+                elif isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.value, ast.Call):
+                    c = s.value
+                    if isinstance(c.func, ast.Attribute) and c.func.attr == "pop" and isinstance(c.func.value, ast.Name) and c.func.value.id == d_name:
+                        pop_expr = _unp(s)
+                        if isinstance(s.targets[0], ast.Name):
+                            out_var = s.targets[0].id
+                elif isinstance(s, ast.Expr) and isinstance(s.value, ast.Call):
+                    c = s.value
+                    if isinstance(c.func, ast.Attribute) and c.func.attr == "pop" and isinstance(c.func.value, ast.Name) and c.func.value.id == d_name:
+                        pop_expr = _unp(s)
+                    elif isinstance(c.func, ast.Name) and c.func.id == "print":
+                        yes_print = _unp(c.args[0]) if c.args else "видалено"
+                        for arg in c.args:
+                            for sub_c in ast.walk(arg):
+                                if isinstance(sub_c, ast.Call) and isinstance(sub_c.func, ast.Attribute) and sub_c.func.attr == "pop":
+                                    if isinstance(sub_c.func.value, ast.Name) and sub_c.func.value.id == d_name:
+                                        pop_expr = _unp(sub_c)
+
+            for s in no_branch:
+                if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Name) and s.value.func.id == "print":
+                    no_print = _unp(s.value.args[0]) if s.value.args else "ключ відсутній"
+
+            if pop_expr and (yes_print is not None or no_print is not None):
+                return {
+                    "kind": "safe_pop",
+                    "dict_var": d_name,
+                    "key_expr": key_expr,
+                    "pop_expr": pop_expr,
+                    "out_var": out_var,
+                    "yes_print": yes_print or (out_var if out_var else "видалено"),
+                    "no_print": no_print or "ключ відсутній",
+                    "if_line": getattr(node, "lineno", 0),
+                    "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                    "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                }
+
+    # --- 1. Безпечне отримання значення (safe_get) ---
+    # Варіант А: if key in d: x = d[key] else: x = default
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and node.orelse:
+            chk = _extract_in_check(node.test)
+            if not chk:
+                continue
+            is_not_in, key_expr, d_name = chk
+            yes_branch = node.orelse if is_not_in else node.body
+            no_branch = node.body if is_not_in else node.orelse
+
+            target_var = None
+            read_expr = None
+            default_expr = None
+
+            for s in yes_branch:
+                if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                    if any(_is_dict_subscript(sub, d_name) for sub in ast.walk(s.value)):
+                        target_var = s.targets[0].id
+                        read_expr = _unp(s.value)
+                        break
+                elif isinstance(s, ast.Return) and s.value is not None:
+                    if any(_is_dict_subscript(sub, d_name) for sub in ast.walk(s.value)):
+                        target_var = "return"
+                        read_expr = _unp(s.value)
+                        break
+
+            for s in no_branch:
+                if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                    if target_var is None or s.targets[0].id == target_var:
+                        default_expr = _unp(s.value)
+                        break
+                elif isinstance(s, ast.Return) and s.value is not None and target_var == "return":
+                    default_expr = _unp(s.value)
+                    break
+
+            if read_expr is not None and default_expr is not None:
+                return {
+                    "kind": "safe_get",
+                    "dict_var": d_name,
+                    "key_expr": key_expr,
+                    "target_var": target_var or "val",
+                    "read_expr": read_expr,
+                    "default_expr": default_expr,
+                    "is_get_call": False,
+                    "if_line": getattr(node, "lineno", 0),
+                    "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                    "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                }
+
+    # Варіант Б: виклик d.get(key, default)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.value, ast.Call):
+            c = node.value
+            if isinstance(c.func, ast.Attribute) and c.func.attr == "get" and isinstance(c.func.value, ast.Name):
+                d_name = c.func.value.id
+                if len(c.args) >= 2 or (d_name in all_dict_vars and len(c.args) >= 1):
+                    key_expr = _unp(c.args[0])
+                    default_expr = _unp(c.args[1]) if len(c.args) >= 2 else "None"
+                    tvar = _unp(node.targets[0])
+                    return {
+                        "kind": "safe_get",
+                        "dict_var": d_name,
+                        "key_expr": key_expr,
+                        "target_var": tvar,
+                        "read_expr": f"{d_name}[{key_expr}]",
+                        "default_expr": default_expr,
+                        "is_get_call": True,
+                        "if_line": getattr(node, "lineno", 0),
+                        "yes_lines": [getattr(node, "lineno", 0)],
+                        "no_lines": [getattr(node, "lineno", 0)],
+                    }
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" and isinstance(node.func.value, ast.Name):
+            d_name = node.func.value.id
+            if len(node.args) >= 2 or (d_name in all_dict_vars and len(node.args) >= 1):
+                key_expr = _unp(node.args[0])
+                default_expr = _unp(node.args[1]) if len(node.args) >= 2 else "None"
+                return {
+                    "kind": "safe_get",
+                    "dict_var": d_name,
+                    "key_expr": key_expr,
+                    "target_var": "значення",
+                    "read_expr": f"{d_name}[{key_expr}]",
+                    "default_expr": default_expr,
+                    "is_get_call": True,
+                    "if_line": getattr(node, "lineno", 0),
+                    "yes_lines": [getattr(node, "lineno", 0)],
+                    "no_lines": [getattr(node, "lineno", 0)],
+                }
+
+    return None
+
+
 def extract_code_meta_info(code_str: str) -> dict:
     """Витягує метаінформацію про наявність циклів, розгалужень, класів та файлових операцій для візуалізатора."""
     meta = {
@@ -5843,6 +6135,7 @@ def extract_code_meta_info(code_str: str) -> dict:
             "file_code_lines": [],
             "code_file_content": []
         },
+        "dict_process": None,
         "is_simple_math": is_simple_math_code(code_str)
     }
     if not code_str or not code_str.strip():
@@ -5869,15 +6162,46 @@ def extract_code_meta_info(code_str: str) -> dict:
             test_str = ast.unparse(node.test) if hasattr(ast, "unparse") else "cond"
             meta["conditionals"].append([test_str])
         elif isinstance(node, ast.ClassDef):
-            meta["classes"][node.name] = [base.id for base in node.bases if isinstance(base, ast.Name)]
+            base_name = "object"
+            if node.bases:
+                if isinstance(node.bases[0], ast.Name):
+                    base_name = node.bases[0].id
+                elif hasattr(ast, "unparse"):
+                    base_name = ast.unparse(node.bases[0])
+            meta["classes"][node.name] = base_name
+            cls_attrs = []
+            cls_methods = []
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    cls_methods.append(item.name)
+                    for sub_stmt in ast.walk(item):
+                        if isinstance(sub_stmt, ast.Assign):
+                            for tgt in sub_stmt.targets:
+                                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                                    if tgt.attr not in cls_attrs and not tgt.attr.startswith("_"):
+                                        cls_attrs.append(tgt.attr)
+                        elif isinstance(sub_stmt, (ast.AnnAssign, ast.AugAssign)):
+                            tgt = sub_stmt.target
+                            if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                                if tgt.attr not in cls_attrs and not tgt.attr.startswith("_"):
+                                    cls_attrs.append(tgt.attr)
+                elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+                    tgts = item.targets if isinstance(item, ast.Assign) else [item.target]
+                    for tgt in tgts:
+                        if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                            if tgt.id not in cls_attrs:
+                                cls_attrs.append(tgt.id)
             meta["class_details"][node.name] = {
-                "methods": [sub.name for sub in node.body if isinstance(sub, ast.FunctionDef)],
-                "fields": []
+                "parent": base_name,
+                "attrs": cls_attrs,
+                "methods": cls_methods,
+                "fields": cls_attrs,
             }
         elif isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "open":
                 meta["file_ops"]["has_files"] = True
 
+    meta["dict_process"] = detect_dict_process(tree)
     return meta
 
 class CodeRunner(QThread):
@@ -5961,6 +6285,20 @@ class CodeRunner(QThread):
 
         self.meta_info["primary_structure"] = primary
         self.meta_info["is_simple_math"] = is_simple_math_code(self.code)
+        self.meta_info["dict_process"] = detect_dict_process(tree)
+
+        import re as _re_zones
+        code_lower_full = (self.code or "").lower()
+        detected_zones = set()
+        if _re_zones.search(r"\b(i\s*==\s*j|j\s*==\s*i|r\s*==\s*c|row\s*==\s*col)\b", code_lower_full) or "головн" in code_lower_full:
+            detected_zones.add("main_diag")
+        if _re_zones.search(r"\b(i\s*\+\s*j\s*==|r\s*\+\s*c\s*==|row\s*\+\s*col\s*==)\b", code_lower_full) or "побічн" in code_lower_full:
+            detected_zones.add("sec_diag")
+        if _re_zones.search(r"\b(i\s*<\s*j|r\s*<\s*c|row\s*<\s*col)\b", code_lower_full) or "над головн" in code_lower_full or "верхн" in code_lower_full:
+            detected_zones.add("above_diag")
+        if _re_zones.search(r"\b(i\s*>\s*j|r\s*>\s*c|row\s*>\s*col)\b", code_lower_full) or "під головн" in code_lower_full or "нижн" in code_lower_full:
+            detected_zones.add("below_diag")
+        self.meta_info["matrix_zones"] = sorted(detected_zones)
 
         for node in ast.walk(tree):
             if isinstance(node, ast.While):
@@ -6013,12 +6351,43 @@ class CodeRunner(QThread):
                     is_range = True
                     range_args = [ast.unparse(a) if hasattr(ast, "unparse") else str(a) for a in node.iter.args]
 
+                body_lines = []
+                for s in node.body:
+                    ln_s = getattr(s, "lineno", -1)
+                    end_ln_s = getattr(s, "end_lineno", ln_s)
+                    if ln_s > 0:
+                        body_lines.extend(range(ln_s, max(ln_s, end_ln_s) + 1))
+
+                nested_loops = []
+                for sub_n in ast.walk(node):
+                    if sub_n is not node and isinstance(sub_n, ast.For):
+                        n_target = ast.unparse(sub_n.target) if hasattr(ast, "unparse") else "j"
+                        n_iter = ast.unparse(sub_n.iter) if hasattr(ast, "unparse") else "seq"
+                        n_is_range = isinstance(sub_n.iter, ast.Call) and getattr(sub_n.iter.func, 'id', '') == 'range'
+                        n_range_args = [ast.unparse(a) if hasattr(ast, "unparse") else str(a) for a in sub_n.iter.args] if n_is_range else []
+                        n_body_lines = []
+                        for sb in sub_n.body:
+                            s_ln = getattr(sb, "lineno", -1)
+                            s_end = getattr(sb, "end_lineno", s_ln)
+                            if s_ln > 0:
+                                n_body_lines.extend(range(s_ln, max(s_ln, s_end) + 1))
+                        nested_loops.append({
+                            "type": "for",
+                            "target": n_target,
+                            "iter": n_iter,
+                            "is_range": n_is_range,
+                            "range_args": n_range_args,
+                            "body_lines": n_body_lines,
+                        })
+
                 self.meta_info["loops"].append({
                     "type": "for",
                     "target": target_str,
                     "iter": iter_str,
                     "test": f"{target_str} in {iter_str}",
                     "body": body_strs,
+                    "body_lines": body_lines,
+                    "nested_loops": nested_loops,
                     "orelse": orelse_strs,
                     "is_range": is_range,
                     "range_args": range_args,
@@ -6129,12 +6498,14 @@ class CodeRunner(QThread):
                 if node.bases:
                     if isinstance(node.bases[0], ast.Name):
                         base_name = node.bases[0].id
+                    elif hasattr(ast, "unparse"):
+                        base_name = ast.unparse(node.bases[0])
                 self.meta_info["classes"][node.name] = base_name
 
                 cls_attrs = []
                 cls_methods = []
                 for item in node.body:
-                    if isinstance(item, ast.FunctionDef):
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         cls_methods.append(item.name)
                         for sub_stmt in ast.walk(item):
                             if isinstance(sub_stmt, ast.Assign):
@@ -6142,10 +6513,11 @@ class CodeRunner(QThread):
                                     if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
                                         if tgt.attr not in cls_attrs and not tgt.attr.startswith("_"):
                                             cls_attrs.append(tgt.attr)
-                            elif isinstance(sub_stmt, ast.AnnAssign):
-                                if isinstance(sub_stmt.target, ast.Attribute) and isinstance(sub_stmt.target.value, ast.Name) and sub_stmt.target.value.id == "self":
-                                    if sub_stmt.target.attr not in cls_attrs and not sub_stmt.target.attr.startswith("_"):
-                                        cls_attrs.append(sub_stmt.target.attr)
+                            elif isinstance(sub_stmt, (ast.AnnAssign, ast.AugAssign)):
+                                tgt = sub_stmt.target
+                                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == "self":
+                                    if tgt.attr not in cls_attrs and not tgt.attr.startswith("_"):
+                                        cls_attrs.append(tgt.attr)
                     elif isinstance(item, (ast.Assign, ast.AnnAssign)):
                         tgts = item.targets if isinstance(item, ast.Assign) else [item.target]
                         for tgt in tgts:
@@ -6176,6 +6548,45 @@ class CodeRunner(QThread):
                             rel = {"type": "aggregation", "from": node.name, "to": type_name}
                             if rel not in self.meta_info["relations"]:
                                 self.meta_info["relations"].append(rel)
+
+        # Додатковий AST-аналіз зв'язків агрегації через передачу екземплярів у конструктор або присвоєння атрибута
+        if known_classes:
+            var_class_map = {}
+            for st in ast.walk(tree):
+                if isinstance(st, ast.Assign) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Name):
+                    if st.value.func.id in known_classes:
+                        for tgt in st.targets:
+                            if isinstance(tgt, ast.Name):
+                                var_class_map[tgt.id] = st.value.func.id
+            for st in ast.walk(tree):
+                if isinstance(st, ast.Call) and isinstance(st.func, ast.Name) and st.func.id in known_classes:
+                    owner_cls = st.func.id
+                    arg_nodes = list(st.args) + [kw.value for kw in st.keywords]
+                    for arg_n in arg_nodes:
+                        if isinstance(arg_n, ast.Call) and isinstance(arg_n.func, ast.Name) and arg_n.func.id in known_classes:
+                            if arg_n.func.id != owner_cls:
+                                rel = {"type": "aggregation", "from": owner_cls, "to": arg_n.func.id}
+                                if rel not in self.meta_info["relations"]:
+                                    self.meta_info["relations"].append(rel)
+                        elif isinstance(arg_n, ast.Name) and arg_n.id in var_class_map:
+                            target_cls = var_class_map[arg_n.id]
+                            if target_cls != owner_cls:
+                                rel = {"type": "aggregation", "from": owner_cls, "to": target_cls}
+                                if rel not in self.meta_info["relations"]:
+                                    self.meta_info["relations"].append(rel)
+                elif isinstance(st, ast.Assign):
+                    for tgt in st.targets:
+                        if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id in var_class_map:
+                            owner_cls = var_class_map[tgt.value.id]
+                            target_cls = None
+                            if isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Name) and st.value.func.id in known_classes:
+                                target_cls = st.value.func.id
+                            elif isinstance(st.value, ast.Name) and st.value.id in var_class_map:
+                                target_cls = var_class_map[st.value.id]
+                            if target_cls and target_cls != owner_cls:
+                                rel = {"type": "aggregation", "from": owner_cls, "to": target_cls}
+                                if rel not in self.meta_info["relations"]:
+                                    self.meta_info["relations"].append(rel)
 
         class UniversalStepInjector(ast.NodeTransformer):
             def _stmt_preview(self, stmt_node):
@@ -6217,18 +6628,67 @@ class CodeRunner(QThread):
                         ctx = "cond_check"
                     elif isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
                         ctx = "assign"
+                    if isinstance(stmt, ast.Raise):
+                        new_body.append(self._create_step_call(ln, txt, "raise_hit"))
                     transformed_stmt = self.visit(stmt)
+                    if isinstance(transformed_stmt, ast.Expr) and not (
+                        isinstance(transformed_stmt.value, ast.Call)
+                        and isinstance(transformed_stmt.value.func, ast.Name)
+                        and transformed_stmt.value.func.id in ("__universal_step_hook__", "__expr_capture__", "__return_capture__")
+                    ):
+                        is_print_call = (
+                            isinstance(transformed_stmt.value, ast.Call)
+                            and isinstance(transformed_stmt.value.func, ast.Name)
+                            and transformed_stmt.value.func.id == "print"
+                            and len(transformed_stmt.value.args) == 1
+                        )
+                        if is_print_call:
+                            arg0 = transformed_stmt.value.args[0]
+                            transformed_stmt.value.args[0] = ast.Call(
+                                func=ast.Name(id="__expr_capture__", ctx=ast.Load()),
+                                args=[arg0, ast.Constant(value=txt)],
+                                keywords=[],
+                            )
+                        elif not isinstance(transformed_stmt.value, ast.Constant):
+                            transformed_stmt = ast.Expr(
+                                value=ast.Call(
+                                    func=ast.Name(id="__expr_capture__", ctx=ast.Load()),
+                                    args=[transformed_stmt.value, ast.Constant(value=txt)],
+                                    keywords=[],
+                                )
+                            )
                     new_body.append(transformed_stmt)
                     if not isinstance(transformed_stmt, (ast.Return, ast.Break, ast.Continue, ast.Raise)):
                         new_body.append(self._create_step_call(ln, txt, ctx))
                 return new_body
+
+            def visit_Return(self, node):
+                ln, txt = self._stmt_preview(node)
+                if node.value is not None:
+                    node.value = ast.Call(
+                        func=ast.Name(id="__return_capture__", ctx=ast.Load()),
+                        args=[self.visit(node.value), ast.Constant(value=int(ln)), ast.Constant(value=txt)],
+                        keywords=[],
+                    )
+                else:
+                    node.value = ast.Call(
+                        func=ast.Name(id="__return_capture__", ctx=ast.Load()),
+                        args=[ast.Constant(value=None), ast.Constant(value=int(ln)), ast.Constant(value=txt)],
+                        keywords=[],
+                    )
+                return node
 
             def visit_Module(self, node):
                 node.body = self._wrap_body(node.body)
                 return node
 
             def visit_FunctionDef(self, node):
-                node.body = self._wrap_body(node.body)
+                ln, _ = self._stmt_preview(node)
+                args_s = ", ".join(a.arg for a in node.args.args)
+                node.body = self._wrap_body(
+                    node.body,
+                    enter_call=self._create_step_call(ln, f"def {node.name}({args_s})", "func_enter")
+                )
                 return node
 
             def visit_For(self, node):
@@ -6253,15 +6713,26 @@ class CodeRunner(QThread):
                 return node
 
             def visit_Try(self, node):
-                node.body = self._wrap_body(node.body)
-                if node.finalbody:
-                    node.finalbody = self._wrap_body(node.finalbody)
+                ln, _ = self._stmt_preview(node)
+                node.body = self._wrap_body(node.body, enter_call=self._create_step_call(ln, "try:", "try_enter"))
+                for h in node.handlers:
+                    h_ln = getattr(h, "lineno", ln) or ln
+                    h_type = ast.unparse(h.type) if h.type and hasattr(ast, "unparse") else "Exception"
+                    h.body = self._wrap_body(h.body, enter_call=self._create_step_call(h_ln, f"except {h_type}:", "except_hit"))
                 if node.orelse:
-                    node.orelse = self._wrap_body(node.orelse)
+                    node.orelse = self._wrap_body(node.orelse, enter_call=self._create_step_call(ln, "else:", "else_hit"))
+                if node.finalbody:
+                    f_ln = getattr(node.finalbody[0], "lineno", ln) if node.finalbody else ln
+                    node.finalbody = self._wrap_body(node.finalbody, enter_call=self._create_step_call(f_ln, "finally:", "finally_hit"))
+                return node
+
+            def visit_Raise(self, node):
+                ln, txt = self._stmt_preview(node)
                 return node
 
             def visit_With(self, node):
-                node.body = self._wrap_body(node.body)
+                ln, txt = self._stmt_preview(node)
+                node.body = self._wrap_body(node.body, enter_call=self._create_step_call(ln, txt, "with_enter"))
                 return node
 
         transformer = UniversalStepInjector()
@@ -6288,6 +6759,19 @@ class CodeRunner(QThread):
         user_vars = {}
         step_counter = 0
         prev_arrays_state = {}
+        prev_dicts_state = {}
+        prev_sets_state = {}
+        prev_scalar_state = {}
+        prev_vars_snapshot = {}
+        exec_events = []
+        accumulated_regions = set()
+        exc_state = {"stage": None, "caught_type": None, "finally_executed": False, "raised": False}
+        func_last_returns = {}
+        last_func_return = None
+        last_expr_val = None
+        last_expr_text = ""
+        accumulated_stdout = ""
+        last_step_stdout = ""
 
         def _snapshot_array_cells(arr_val):
             cells = {}
@@ -6361,17 +6845,19 @@ class CodeRunner(QThread):
                 if len(subscript_hits) >= 2:
                     pair_coords = subscript_hits[:4]
 
-            # Виявлення діагональних/обласних операцій у багатовимірному масиві
-            region_mode = None
+            # Виявлення діагональних/обласних операцій у багатовимірному масиві (підтримка кількох зон одночасно)
+            step_regions = set()
             st_l = (stmt_text or "").lower()
-            if re.search(r"(i\s*==\s*j|j\s*==\s*i|r\s*==\s*c|row\s*==\s*col)", st_l) or "головн" in st_l:
-                region_mode = "main_diag"
-            elif re.search(r"(i\s*\+\s*j\s*==|r\s*\+\s*c\s*==|row\s*\+\s*col\s*==)", st_l) or "побічн" in st_l:
-                region_mode = "sec_diag"
-            elif re.search(r"(i\s*<\s*j|r\s*<\s*c|row\s*<\s*col)", st_l):
-                region_mode = "above_diag"
-            elif re.search(r"(i\s*>\s*j|r\s*>\s*c|row\s*>\s*col)", st_l):
-                region_mode = "below_diag"
+            if re.search(r"\b(i\s*==\s*j|j\s*==\s*i|r\s*==\s*c|row\s*==\s*col)\b", st_l) or "головн" in st_l:
+                step_regions.add("main_diag")
+            if re.search(r"\b(i\s*\+\s*j\s*==|r\s*\+\s*c\s*==|row\s*\+\s*col\s*==)\b", st_l) or "побічн" in st_l:
+                step_regions.add("sec_diag")
+            if re.search(r"\b(i\s*<\s*j|r\s*<\s*c|row\s*<\s*col)\b", st_l) or "над головн" in st_l or "верхн" in st_l:
+                step_regions.add("above_diag")
+            if re.search(r"\b(i\s*>\s*j|r\s*>\s*c|row\s*>\s*col)\b", st_l) or "під головн" in st_l or "нижн" in st_l:
+                step_regions.add("below_diag")
+            if step_regions:
+                accumulated_regions.update(step_regions)
 
             # Буферна змінна
             temp_name = None
@@ -6382,6 +6868,171 @@ class CodeRunner(QThread):
                     temp_val = vars_dict[t_key]
                     break
 
+            # Динамічні зміни для словників (dict)
+            nonlocal prev_dicts_state, prev_sets_state, prev_scalar_state
+            dict_diffs = {}
+            curr_dicts_state = {}
+            for k, v in vars_dict.items():
+                if isinstance(v, dict):
+                    curr_dicts_state[k] = copy.deepcopy(v)
+                    prev_d = prev_dicts_state.get(k, {})
+                    added_k = [dk for dk in v if dk not in prev_d]
+                    updated_k = [dk for dk in v if dk in prev_d and prev_d[dk] != v[dk]]
+                    removed_k = [dk for dk in prev_d if dk not in v]
+                    if added_k or updated_k or removed_k:
+                        dict_diffs[k] = {"added": added_k, "updated": updated_k, "removed": removed_k}
+            prev_dicts_state = curr_dicts_state
+
+            dict_op_info = {"checked_key": None, "accessed_key": None}
+            if stmt_text:
+                m_in = re.search(r"(.+?)\s+in\s+([a-zA-Z_]\w*)", stmt_text)
+                if m_in and m_in.group(2) in curr_dicts_state:
+                    try:
+                        ck = eval(m_in.group(1).strip().lstrip("if ").lstrip("elif "), {"__builtins__": {}}, vars_dict)
+                        dict_op_info["checked_key"] = (m_in.group(2), ck, ck in curr_dicts_state[m_in.group(2)])
+                    except Exception:
+                        pass
+                m_get = re.search(r"([a-zA-Z_]\w*)\s*(?:\.get\(\s*([^,\)]+)|\[\s*([^\]]+)\s*\])", stmt_text)
+                if m_get and m_get.group(1) in curr_dicts_state:
+                    k_expr = (m_get.group(2) or m_get.group(3) or "").strip()
+                    try:
+                        ak = eval(k_expr, {"__builtins__": {}}, vars_dict)
+                        dict_op_info["accessed_key"] = (m_get.group(1), ak)
+                    except Exception:
+                        pass
+
+            # Динамічні зміни для множин (set / frozenset)
+            set_diffs = {}
+            curr_sets_state = {}
+            for k, v in vars_dict.items():
+                if isinstance(v, (set, frozenset)):
+                    curr_sets_state[k] = set(v)
+                    prev_s = prev_sets_state.get(k, set())
+                    added_s = [x for x in v if x not in prev_s]
+                    removed_s = [x for x in prev_s if x not in v]
+                    ignored_dup = None
+                    if stmt_text:
+                        m_add = re.search(rf"\b{re.escape(k)}\.add\(([^\)]+)\)", stmt_text)
+                        if m_add and not added_s:
+                            try:
+                                cand = eval(m_add.group(1), {"__builtins__": {}}, vars_dict)
+                                if cand in prev_s:
+                                    ignored_dup = cand
+                            except Exception:
+                                pass
+                    if added_s or removed_s or ignored_dup is not None:
+                        set_diffs[k] = {"added": added_s, "removed": removed_s, "ignored_dup": ignored_dup}
+            prev_sets_state = curr_sets_state
+
+            set_op_info = None
+            if stmt_text and len(curr_sets_state) >= 1:
+                m_bin = re.search(r"([a-zA-Z_]\w*)\s*(\|\s*|&|\-|\^|\.(?:union|intersection|difference|symmetric_difference)\()\s*([a-zA-Z_]\w*)", stmt_text)
+                if m_bin and m_bin.group(1) in curr_sets_state and m_bin.group(3) in curr_sets_state:
+                    s1_n, op_raw, s2_n = m_bin.group(1), m_bin.group(2).strip(), m_bin.group(3)
+                    s1_v, s2_v = curr_sets_state[s1_n], curr_sets_state[s2_n]
+                    if "|" in op_raw or "union" in op_raw:
+                        op_sym, res_v = "∪ (об’єднання)", s1_v | s2_v
+                    elif "&" in op_raw or "intersection" in op_raw:
+                        op_sym, res_v = "∩ (перетин)", s1_v & s2_v
+                    elif "^" in op_raw or "symmetric" in op_raw:
+                        op_sym, res_v = "△ (симетрична різниця)", s1_v ^ s2_v
+                    else:
+                        op_sym, res_v = "∖ (різниця)", s1_v - s2_v
+                    set_op_info = {"left": s1_n, "right": s2_n, "op": op_sym, "result": list(res_v)[:8]}
+                else:
+                    m_mem = re.search(r"(.+?)\s+in\s+([a-zA-Z_]\w*)", stmt_text)
+                    if m_mem and m_mem.group(2) in curr_sets_state:
+                        try:
+                            el = eval(m_mem.group(1).strip().lstrip("if ").lstrip("elif "), {"__builtins__": {}}, vars_dict)
+                            set_op_info = {"membership": (m_mem.group(2), el, el in curr_sets_state[m_mem.group(2)])}
+                        except Exception:
+                            pass
+
+            # Стан винятків (try / except / else / finally / raise)
+            if ctx_kind == "try_enter":
+                exc_state["stage"] = "try"
+            elif ctx_kind == "except_hit":
+                exc_state["stage"] = "except"
+                m_ex = re.search(r"except\s+([^:]+)", stmt_text or "")
+                exc_state["caught_type"] = m_ex.group(1).strip() if m_ex else "Exception"
+            elif ctx_kind == "else_hit":
+                exc_state["stage"] = "else"
+            elif ctx_kind == "finally_hit":
+                exc_state["stage"] = "finally"
+                exc_state["finally_executed"] = True
+            elif ctx_kind == "raise_hit":
+                exc_state["stage"] = "raise"
+                exc_state["raised"] = True
+
+            # Живий стек викликів функцій (<animated_code>)
+            call_stack = []
+            try:
+                fr = sys._getframe(1)
+                frames_tmp = []
+                while fr is not None:
+                    co = fr.f_code
+                    if co.co_filename == "<animated_code>" and co.co_name not in ("<module>", "universal_step_hook"):
+                        arg_names = co.co_varnames[:co.co_argcount]
+                        arg_vals = {an: fr.f_locals.get(an) for an in arg_names if an in fr.f_locals}
+                        frames_tmp.append({"func": co.co_name, "args": arg_vals, "line": fr.f_lineno})
+                    fr = fr.f_back
+                call_stack = list(reversed(frames_tmp))
+            except Exception:
+                call_stack = []
+
+            # Стан файлових операцій
+            file_mode = None
+            if stmt_text and "open(" in stmt_text:
+                m_mode = re.search(r"open\([^,]+,\s*['\"]([^'\"]+)['\"]", stmt_text)
+                file_mode = m_mode.group(1) if m_mode else "r"
+            file_ctx = {
+                "mode": file_mode,
+                "is_with": ctx_kind == "with_enter" or ("with " in (stmt_text or "")),
+                "descriptor": "відкрито" if ctx_kind == "with_enter" or ("open(" in (stmt_text or "")) else ("закрито" if "close(" in (stmt_text or "") else None),
+            }
+
+            # Різниця змін у пам'яті ("було -> стало") та журнал подій процесу
+            nonlocal prev_vars_snapshot
+            changed_vars = []
+            var_diffs = {}
+            for k, v in vars_dict.items():
+                if k.startswith("_"):
+                    continue
+                if k not in prev_vars_snapshot:
+                    var_diffs[k] = {"kind": "added", "old": None, "new": copy.deepcopy(v) if isinstance(v, (list, dict, set, frozenset, tuple)) else v}
+                    v_s = repr(v)
+                    if len(v_s) > 22:
+                        v_s = v_s[:19] + "..."
+                    changed_vars.append(f"+{k}={v_s}")
+                elif prev_vars_snapshot[k] != v:
+                    old_v = prev_vars_snapshot[k]
+                    var_diffs[k] = {"kind": "changed", "old": old_v, "new": copy.deepcopy(v) if isinstance(v, (list, dict, set, frozenset, tuple)) else v}
+                    o_s = repr(old_v)
+                    n_s = repr(v)
+                    if len(o_s) > 12:
+                        o_s = o_s[:9] + "..."
+                    if len(n_s) > 14:
+                        n_s = n_s[:11] + "..."
+                    changed_vars.append(f"{k}: {o_s}→{n_s}")
+            prev_vars_snapshot = {
+                k: copy.deepcopy(v) if isinstance(v, (list, dict, set, frozenset, tuple)) else v
+                for k, v in vars_dict.items() if not k.startswith("_")
+            }
+            prev_scalar_state = dict(prev_vars_snapshot)
+
+            expr_info = last_expr_val
+            exec_events.append({
+                "step": step_counter,
+                "lineno": lineno,
+                "ctx_kind": ctx_kind,
+                "stmt": stmt_text or "",
+                "changes": changed_vars[:3],
+                "expr_val": expr_info,
+                "stdout": last_step_stdout,
+            })
+            if len(exec_events) > 14:
+                del exec_events[0]
+
             return {
                 "step_num": step_counter,
                 "lineno": lineno,
@@ -6391,13 +7042,50 @@ class CodeRunner(QThread):
                 "active_indices": active_indices,
                 "subscript_hits": subscript_hits,
                 "pair_coords": pair_coords,
-                "region_mode": region_mode,
+                "step_regions": sorted(step_regions),
+                "active_regions": sorted(accumulated_regions),
                 "temp_name": temp_name,
                 "temp_val": temp_val,
+                "dict_diffs": dict_diffs,
+                "dict_op_info": dict_op_info,
+                "set_diffs": set_diffs,
+                "set_op_info": set_op_info,
+                "exc_state": dict(exc_state),
+                "call_stack": call_stack,
+                "file_ctx": file_ctx,
+                "var_diffs": var_diffs,
+                "expr_val": last_expr_val,
+                "expr_text": last_expr_text,
+                "func_last_returns": dict(func_last_returns),
+                "last_func_return": last_func_return,
+                "step_stdout": last_step_stdout,
+                "accumulated_stdout": accumulated_stdout,
             }
 
+        def expr_capture(val, expr_txt=""):
+            nonlocal last_expr_val, last_expr_text
+            last_expr_val = val
+            last_expr_text = expr_txt or ""
+            return val
+
+        def return_capture(val, lineno=0, stmt_txt=""):
+            nonlocal last_func_return, last_expr_val, last_expr_text
+            fname = None
+            try:
+                fr = sys._getframe(1)
+                if fr is not None:
+                    fname = fr.f_code.co_name
+            except Exception:
+                fname = None
+            if fname:
+                func_last_returns[fname] = val
+            last_func_return = {"func": fname or "func", "value": val, "lineno": lineno, "stmt": stmt_txt}
+            last_expr_val = val
+            last_expr_text = stmt_txt or f"return {repr(val)}"
+            return val
+
         def universal_step_hook(lineno=0, stmt_text="", ctx_kind="step"):
-            nonlocal user_vars, step_counter
+            nonlocal user_vars, step_counter, accumulated_stdout, last_step_stdout
             if not self.running:
                 raise KeyboardInterrupt("Execution stopped")
 
@@ -6407,24 +7095,47 @@ class CodeRunner(QThread):
             step_counter += 1
             user_vars = {}
             combined = {**glob, **loc}
+            if self.meta_info.get("classes"):
+                try:
+                    fr = sys._getframe(1)
+                    if fr and fr.f_code.co_filename == "<animated_code>":
+                        for lk, lv in fr.f_locals.items():
+                            if not lk.startswith("__") and lk not in combined:
+                                combined[lk] = lv
+                except Exception:
+                    pass
             for k, v in combined.items():
-                if not k.startswith("__") and k not in ("universal_step_hook", "custom_input", "input"):
-                    if isinstance(v, list):
+                if not k.startswith("__") and k not in ("universal_step_hook", "custom_input", "input", "__expr_capture__", "__return_capture__"):
+                    if isinstance(v, (list, dict, set, frozenset, tuple)):
                         user_vars[k] = copy.deepcopy(v)
                     else:
                         user_vars[k] = v
 
+            output = sys.stdout.getvalue()
+            if output:
+                last_step_stdout = output.strip()
+                accumulated_stdout = (accumulated_stdout + "\n" + last_step_stdout).strip() if accumulated_stdout else last_step_stdout
+                self.output_signal.emit(output)
+                sys.stdout.seek(0)
+                sys.stdout.truncate(0)
+            else:
+                last_step_stdout = ""
+
+            self.meta_info["last_executed_line"] = lineno
             self.meta_info["step_delay_ms"] = int(self.step_delay * 1000)
             self.meta_info["array_exec_state"] = _build_array_exec_state(lineno, stmt_text, ctx_kind, user_vars)
+            self.meta_info["exec_events"] = list(exec_events)
 
-            if user_vars or self.meta_info["classes"]:
+            if (
+                user_vars
+                or self.meta_info["classes"]
+                or self.meta_info.get("adv_vis", {}).get("kind")
+                or self.meta_info.get("file_ops", {}).get("has_files")
+                or last_expr_val is not None
+                or last_step_stdout
+                or exec_events
+            ):
                 self.variable_update_signal.emit(user_vars, self.meta_info)
-
-                output = sys.stdout.getvalue()
-                if output:
-                    self.output_signal.emit(output)
-                    sys.stdout.seek(0)
-                    sys.stdout.truncate(0)
 
                 sleep_steps = int(max(1, self.step_delay / 0.05))
                 for _ in range(sleep_steps):
@@ -6462,6 +7173,8 @@ class CodeRunner(QThread):
             return ""
 
         glob["__universal_step_hook__"] = universal_step_hook
+        glob["__expr_capture__"] = expr_capture
+        glob["__return_capture__"] = return_capture
         glob["input"] = custom_input
 
         try:
@@ -6740,7 +7453,7 @@ class AdaptiveAnimationWidget(QWidget):
             and self.view.viewport().height() > 20
         ):
             self.view.fitInView(
-                self.scene.itemsBoundingRect().adjusted(-20, -20, 20, 20),
+                self.scene.itemsBoundingRect().adjusted(-55, -35, 55, 35),
                 Qt.AspectRatioMode.KeepAspectRatio
             )
 
@@ -6910,31 +7623,48 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(text)
         self.static_items.append(text)
 
-    def _draw_class_card(self, x: float, y: float, w: float, cls_name: str, cls_info: dict, live_instance_attrs: dict = None, is_base: bool = False, is_standalone: bool = False, parent_attrs: list = None) -> float:
-        """Малює красиву UML-картку класу з назвою, властивостями (атрибутами) та методами."""
+    @staticmethod
+    def _format_oop_live_value(val, known_classes: set = None) -> str:
+        """Форматує живе значення атрибута екземпляра з коректним скороченням надто довгих значень."""
+        if known_classes and hasattr(val, "__class__") and val.__class__.__name__ in known_classes:
+            return f"<{val.__class__.__name__}>"
+        try:
+            if isinstance(val, str):
+                s = repr(val)
+            elif isinstance(val, (int, float, bool)) or val is None:
+                s = repr(val)
+            elif isinstance(val, (list, tuple, set, dict)):
+                s = repr(val)
+            else:
+                s = str(val)
+        except Exception:
+            s = "<obj>"
+        if len(s) > 16:
+            s = s[:13] + "..."
+        return s
+
+    def _draw_class_card(self, x: float, y: float, w: float, cls_name: str, cls_info: dict, live_instance_attrs: dict = None, is_base: bool = False, is_standalone: bool = False, parent_attrs: list = None, known_classes: set = None) -> float:
+        """Малює плоску академічну UML-картку класу з назвою, атрибутами (основні/додаткові) та методами."""
         attrs = list(cls_info.get("attrs", [])) if cls_info else []
         methods = list(cls_info.get("methods", [])) if cls_info else []
         parent_name = cls_info.get("parent", "object") if cls_info else "object"
 
-        prop_lines = []
-        
-        if is_standalone or parent_name.lower() == "object" or not parent_attrs:
-            # Standalone or Base class
+        # (text, role) де role in ("main", "extra")
+        prop_entries = []
+
+        if is_standalone or not parent_name or parent_name.lower() == "object" or not parent_attrs:
             all_attrs = list(attrs)
             if live_instance_attrs:
                 for k in live_instance_attrs.keys():
                     if k not in all_attrs:
                         all_attrs.append(k)
-            for a in all_attrs[:6]:
+            for a in all_attrs[:8]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = str(live_instance_attrs[a])
-                    if len(val_str) > 14:
-                        val_str = val_str[:12] + ".."
-                    prop_lines.append(f"🔹 [основна] {a} = {val_str}")
+                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
+                    prop_entries.append((f"🔹 [основна] {a} = {val_str}", "main"))
                 else:
-                    prop_lines.append(f"🔹 [основна] {a}")
+                    prop_entries.append((f"🔹 [основна] {a}", "main"))
         else:
-            # Derived subclass
             main_attrs = list(parent_attrs)
             add_attrs = [a for a in attrs if a not in main_attrs]
             if live_instance_attrs:
@@ -6942,32 +7672,29 @@ class AdaptiveAnimationWidget(QWidget):
                     if k not in main_attrs and k not in add_attrs:
                         add_attrs.append(k)
 
-            for a in main_attrs[:4]:
+            for a in main_attrs[:5]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = str(live_instance_attrs[a])
-                    if len(val_str) > 14:
-                        val_str = val_str[:12] + ".."
-                    prop_lines.append(f"🔹 [основна] {a} = {val_str}")
+                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
+                    prop_entries.append((f"🔹 [основна] {a} = {val_str}", "main"))
                 else:
-                    prop_lines.append(f"🔹 [основна] {a}")
+                    prop_entries.append((f"🔹 [основна] {a}", "main"))
 
-            for a in add_attrs[:4]:
+            for a in add_attrs[:5]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = str(live_instance_attrs[a])
-                    if len(val_str) > 14:
-                        val_str = val_str[:12] + ".."
-                    prop_lines.append(f"🔸 [додаткова] {a} = {val_str}")
+                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
+                    prop_entries.append((f"🔴 [додаткова] {a} = {val_str}", "extra"))
                 else:
-                    prop_lines.append(f"🔸 [додаткова] {a}")
+                    prop_entries.append((f"🔴 [додаткова] {a}", "extra"))
 
-        if not prop_lines:
-            prop_lines = ["🔹 (властивості)"]
+        if not prop_entries:
+            prop_entries = [("🔹 (без атрибутів)", "main")]
 
-        method_lines = [f"⚙️ {m}()" for m in methods if not m.startswith("__") or m == "__init__"][:4]
+        method_lines = [f"⚙️ {m}()" for m in methods if not m.startswith("__") or m == "__init__"][:6]
 
-        header_h = 32 if is_standalone else 28
-        props_h = len(prop_lines[:6]) * 18 + 8
-        methods_h = (len(method_lines) * 18 + 8) if method_lines else 0
+        header_h = 30
+        visible_props = prop_entries[:8]
+        props_h = len(visible_props) * 18 + 8
+        methods_h = (len(method_lines) * 18 + 10) if method_lines else 0
         total_h = header_h + props_h + methods_h
 
         if is_standalone:
@@ -6981,10 +7708,10 @@ class AdaptiveAnimationWidget(QWidget):
             hdr_pen_col = "#3182CE"
             title_col = "#2B6CB0"
         else:
-            border_col = "#4A5568"
+            border_col = "#2D3748"
             hdr_bg_col = "#EDF2F7"
-            hdr_pen_col = "#CBD5E0"
-            title_col = "#2D3748"
+            hdr_pen_col = "#4A5568"
+            title_col = "#1A202C"
 
         card_rect = QGraphicsRectItem(x, y, w, total_h)
         card_rect.setBrush(QBrush(QColor("#FFFFFF")))
@@ -7005,35 +7732,50 @@ class AdaptiveAnimationWidget(QWidget):
         else:
             title_str = f"Class {cls_name}" if cls_name.lower() != "object" else "Object"
 
+        title_font = QFont("Consolas", 10 if (is_standalone or len(title_str) > 20) else 11, QFont.Weight.Bold)
         t_title = QGraphicsTextItem(title_str)
         t_title.setDefaultTextColor(QColor(title_col))
-        t_title.setFont(QFont("Consolas", 10 if is_standalone else 11, QFont.Weight.Bold))
+        t_title.setFont(title_font)
         t_title.setPos(x + (w - t_title.boundingRect().width()) / 2, y + 4)
         self.scene.addItem(t_title)
         self.static_items.append(t_title)
 
         curr_y = y + header_h + 4
+        prop_font = QFont("Consolas", 8, QFont.Weight.Bold)
+        fm_prop = QFontMetrics(prop_font)
+        max_px_w = w - 16
 
-        for pl in prop_lines[:6]:
-            if len(pl) > 32:
-                pl = pl[:30] + "..."
-            t_prop = QGraphicsTextItem(pl)
-            t_prop.setDefaultTextColor(QColor("#22543D" if is_standalone else "#2C5282"))
-            t_prop.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        for pl, role in visible_props:
+            disp_pl = pl
+            while fm_prop.horizontalAdvance(disp_pl) > max_px_w and len(disp_pl) > 10:
+                disp_pl = disp_pl[:-4] + "..."
+            t_prop = QGraphicsTextItem(disp_pl)
+            if role == "extra":
+                t_prop.setDefaultTextColor(QColor("#C53030"))
+            elif is_standalone:
+                t_prop.setDefaultTextColor(QColor("#22543D"))
+            else:
+                t_prop.setDefaultTextColor(QColor("#2B6CB0"))
+            t_prop.setFont(prop_font)
             t_prop.setPos(x + 6, curr_y)
             self.scene.addItem(t_prop)
             self.static_items.append(t_prop)
             curr_y += 18
 
         if method_lines:
-            div_line = self.scene.addLine(x, curr_y, x + w, curr_y, QPen(QColor("#E2E8F0"), 1))
+            div_line = self.scene.addLine(x, curr_y + 1, x + w, curr_y + 1, QPen(QColor("#E2E8F0"), 1))
             self.static_items.append(div_line)
-            curr_y += 4
+            curr_y += 5
 
+            meth_font = QFont("Consolas", 8)
+            fm_meth = QFontMetrics(meth_font)
             for ml in method_lines:
-                t_meth = QGraphicsTextItem(ml)
+                disp_ml = ml
+                while fm_meth.horizontalAdvance(disp_ml) > max_px_w and len(disp_ml) > 8:
+                    disp_ml = disp_ml[:-4] + "..."
+                t_meth = QGraphicsTextItem(disp_ml)
                 t_meth.setDefaultTextColor(QColor("#4A5568"))
-                t_meth.setFont(QFont("Consolas", 8))
+                t_meth.setFont(meth_font)
                 t_meth.setPos(x + 6, curr_y)
                 self.scene.addItem(t_meth)
                 self.static_items.append(t_meth)
@@ -7047,19 +7789,44 @@ class AdaptiveAnimationWidget(QWidget):
         if variables is None:
             variables = {}
 
+        # Нормалізуємо classes_dict на випадок, якщо хтось передав список батьківських класів
+        norm_classes = {}
+        for cls_k, par_v in classes_dict.items():
+            if isinstance(par_v, list):
+                norm_classes[cls_k] = par_v[0] if par_v else "object"
+            elif isinstance(par_v, str) and par_v.strip():
+                norm_classes[cls_k] = par_v
+            else:
+                norm_classes[cls_k] = "object"
+        classes_dict = norm_classes
+
+        known_classes = set(classes_dict.keys())
+        all_relations = list(relations or [])
+
+        # Збираємо живі атрибути екземплярів та динамічну агрегацію з локальних змінних
         live_class_attrs = {}
         for v_k, v_val in variables.items():
             if not v_k.startswith("_") and hasattr(v_val, "__class__"):
                 c_type = v_val.__class__.__name__
-                if c_type in classes_dict or c_type in class_details:
+                if c_type in known_classes or c_type in class_details:
                     if c_type not in live_class_attrs:
                         live_class_attrs[c_type] = {}
                     if hasattr(v_val, "__dict__"):
                         for attr_k, attr_v in getattr(v_val, "__dict__", {}).items():
                             if not attr_k.startswith("_"):
                                 live_class_attrs[c_type][attr_k] = attr_v
+                                # Перевіряємо агрегацію у живому екземплярі
+                                if hasattr(attr_v, "__class__") and attr_v.__class__.__name__ in known_classes and attr_v.__class__.__name__ != c_type:
+                                    rel = {"type": "aggregation", "from": c_type, "to": attr_v.__class__.__name__}
+                                    if rel not in all_relations:
+                                        all_relations.append(rel)
+                                elif isinstance(attr_v, (list, tuple, set)):
+                                    for item_v in attr_v:
+                                        if hasattr(item_v, "__class__") and item_v.__class__.__name__ in known_classes and item_v.__class__.__name__ != c_type:
+                                            rel = {"type": "aggregation", "from": c_type, "to": item_v.__class__.__name__}
+                                            if rel not in all_relations:
+                                                all_relations.append(rel)
 
-        known_classes = set(classes_dict.keys())
         parents = set()
         children = set()
         for cls, parent in classes_dict.items():
@@ -7067,34 +7834,64 @@ class AdaptiveAnimationWidget(QWidget):
                 parents.add(parent)
                 children.add(cls)
 
-        hierarchy_classes = list(parents.union(children))
-        standalone_classes = [c for c in known_classes if c not in hierarchy_classes]
+        hierarchy_classes = [c for c in classes_dict.keys() if c in parents or c in children]
+        standalone_classes = [c for c in classes_dict.keys() if c not in hierarchy_classes]
 
         rect_map = {}
-        card_w = 210
-        level_gap = 50
+        card_w = 230
+        h_gap = 28
+        level_gap = 46
+
+        # Розподіляємо ієрархію по рівнях (рівень 1: базові класи, рівень 2+: спадкоємці)
+        levels = []
+        if hierarchy_classes:
+            user_bases = [c for c in hierarchy_classes if classes_dict.get(c, "object") not in known_classes]
+            if not user_bases:
+                user_bases = [hierarchy_classes[0]]
+            levels.append(user_bases)
+            placed = set(user_bases)
+            while len(placed) < len(hierarchy_classes):
+                next_lvl = [
+                    c for c in hierarchy_classes
+                    if c not in placed and classes_dict.get(c) in placed
+                ]
+                if not next_lvl:
+                    next_lvl = [c for c in hierarchy_classes if c not in placed]
+                levels.append(next_lvl)
+                placed.update(next_lvl)
+
+        max_lvl_count = max((len(lvl) for lvl in levels), default=1)
+        hier_width = max_lvl_count * card_w + max(0, max_lvl_count - 1) * h_gap
 
         if hierarchy_classes and standalone_classes:
-            cx_hier = cx - 130
-            cx_stand = cx + 160
+            sep_gap = 64
+            total_scene_w = hier_width + sep_gap + card_w
+            left_edge = cx - total_scene_w / 2
+            cx_hier = left_edge + hier_width / 2
+            cx_stand = left_edge + hier_width + sep_gap + card_w / 2
         else:
             cx_hier = cx
             cx_stand = cx
 
         max_y_reached = start_y
 
-        # Draw Hierarchy if present
+        def _collect_ancestor_attrs(cls_name: str) -> list:
+            anc_attrs = []
+            seen_anc = {cls_name}
+            cur = classes_dict.get(cls_name, "object")
+            chain = []
+            while cur and cur.lower() != "object" and cur in known_classes and cur not in seen_anc:
+                seen_anc.add(cur)
+                chain.append(cur)
+                cur = classes_dict.get(cur, "object")
+            for anc in reversed(chain):
+                for a in class_details.get(anc, {}).get("attrs", []):
+                    if a not in anc_attrs:
+                        anc_attrs.append(a)
+            return anc_attrs
+
+        # Малюємо основну гілку успадкування
         if hierarchy_classes:
-            tree = {}
-            for child, parent in classes_dict.items():
-                if child in hierarchy_classes:
-                    tree.setdefault(parent, []).append(child)
-
-            roots = [p for p in tree.keys() if p not in classes_dict or classes_dict[p] == "object"]
-            if not roots:
-                roots = ["object"]
-
-            root_name = "Object"
             obj_w, obj_h = 130, 34
             obj_x = cx_hier - obj_w / 2
             obj_rect = QGraphicsRectItem(obj_x, start_y, obj_w, obj_h)
@@ -7105,72 +7902,76 @@ class AdaptiveAnimationWidget(QWidget):
             rect_map["object"] = (obj_x, start_y, obj_w, obj_h)
             rect_map["Object"] = (obj_x, start_y, obj_w, obj_h)
 
-            t_obj = QGraphicsTextItem(root_name)
+            t_obj = QGraphicsTextItem("Object")
             t_obj.setDefaultTextColor(QColor("#2D3748"))
             t_obj.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
             t_obj.setPos(obj_x + (obj_w - t_obj.boundingRect().width()) / 2, start_y + 5)
             self.scene.addItem(t_obj)
             self.static_items.append(t_obj)
 
-            user_bases = [cls for cls in hierarchy_classes if classes_dict[cls].lower() == "object" or cls in roots]
-            if not user_bases:
-                user_bases = [hierarchy_classes[0]]
+            curr_y = start_y + obj_h + level_gap
+            inh_pen = QPen(QColor("#2D3748"), 1.8)
 
-            y_lvl1 = start_y + obj_h + level_gap
-            l1 = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, y_lvl1, QPen(QColor("#4A5568"), 1.8))
-            self.static_items.append(l1)
+            for lvl_idx, lvl_classes in enumerate(levels):
+                n_cls = len(lvl_classes)
+                lvl_total_w = n_cls * card_w + (n_cls - 1) * h_gap
+                lvl_start_x = cx_hier - lvl_total_w / 2
+                lvl_max_h = 0
 
-            base_name = user_bases[0]
-            base_x = cx_hier - card_w / 2
-            base_info = class_details.get(base_name, {})
-            base_live = live_class_attrs.get(base_name, {})
-            base_parent = base_info.get("parent")
-            base_parent_attrs = class_details.get(base_parent, {}).get("attrs") if (base_parent and base_parent.lower() != "object") else None
+                if lvl_idx == 0:
+                    # З'єднуємо Object з усіма базовими класами рівня 1
+                    if n_cls == 1:
+                        l_top = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, curr_y, inh_pen)
+                        self.static_items.append(l_top)
+                    else:
+                        branch_y = start_y + obj_h + level_gap / 2
+                        l_stem = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, branch_y, inh_pen)
+                        self.static_items.append(l_stem)
+                        first_cx = lvl_start_x + card_w / 2
+                        last_cx = lvl_start_x + (n_cls - 1) * (card_w + h_gap) + card_w / 2
+                        l_horiz = self.scene.addLine(first_cx, branch_y, last_cx, branch_y, inh_pen)
+                        self.static_items.append(l_horiz)
+                        for i in range(n_cls):
+                            c_cx = lvl_start_x + i * (card_w + h_gap) + card_w / 2
+                            l_drop = self.scene.addLine(c_cx, branch_y, c_cx, curr_y, inh_pen)
+                            self.static_items.append(l_drop)
 
-            base_h = self._draw_class_card(base_x, y_lvl1, card_w, base_name, base_info, base_live, is_base=True, parent_attrs=base_parent_attrs)
-            rect_map[base_name] = (base_x, y_lvl1, card_w, base_h)
+                for i, cls_name in enumerate(lvl_classes):
+                    c_x = lvl_start_x + i * (card_w + h_gap)
+                    c_cx = c_x + card_w / 2
+                    c_info = class_details.get(cls_name, {})
+                    c_live = live_class_attrs.get(cls_name, {})
+                    is_base_cls = (lvl_idx == 0)
+                    p_attrs = None if is_base_cls else _collect_ancestor_attrs(cls_name)
 
-            subclasses = [cls for cls in hierarchy_classes if classes_dict.get(cls) == base_name or (cls != base_name and classes_dict.get(cls, "").lower() != "object")]
+                    # З'єднуємо похідний клас з його батьківським класом
+                    if lvl_idx > 0:
+                        p_name = classes_dict.get(cls_name)
+                        if p_name in rect_map:
+                            px, py, pw, ph = rect_map[p_name]
+                            p_cx = px + pw / 2
+                            p_bot = py + ph
+                            mid_y = (p_bot + curr_y) / 2
+                            l1 = self.scene.addLine(p_cx, p_bot, p_cx, mid_y, inh_pen)
+                            l2 = self.scene.addLine(p_cx, mid_y, c_cx, mid_y, inh_pen)
+                            l3 = self.scene.addLine(c_cx, mid_y, c_cx, curr_y, inh_pen)
+                            self.static_items.extend([l1, l2, l3])
 
-            y_lvl2 = y_lvl1 + base_h + level_gap
-            max_y_reached = max(max_y_reached, y_lvl2)
+                    c_h = self._draw_class_card(
+                        c_x, curr_y, card_w, cls_name, c_info, c_live,
+                        is_base=is_base_cls, is_standalone=False,
+                        parent_attrs=p_attrs, known_classes=known_classes
+                    )
+                    rect_map[cls_name] = (c_x, curr_y, card_w, c_h)
+                    lvl_max_h = max(lvl_max_h, c_h)
+                    max_y_reached = max(max_y_reached, curr_y + c_h)
 
-            if subclasses:
-                num_subs = len(subclasses)
-                gap = 25
-                total_w = num_subs * card_w + (num_subs - 1) * gap
-                start_sub_x = cx_hier - total_w / 2
+                curr_y += lvl_max_h + level_gap
 
-                branch_y = y_lvl1 + base_h + level_gap / 2
-                l2 = self.scene.addLine(cx_hier, y_lvl1 + base_h, cx_hier, branch_y, QPen(QColor("#4A5568"), 1.8))
-                self.static_items.append(l2)
-
-                first_cx = start_sub_x + card_w / 2
-                last_cx = start_sub_x + (num_subs - 1) * (card_w + gap) + card_w / 2
-                l3 = self.scene.addLine(first_cx, branch_y, last_cx, branch_y, QPen(QColor("#4A5568"), 1.8))
-                self.static_items.append(l3)
-
-                for i, sub_name in enumerate(subclasses):
-                    sub_cx = start_sub_x + i * (card_w + gap) + card_w / 2
-                    sub_x = sub_cx - card_w / 2
-
-                    l_sub = self.scene.addLine(sub_cx, branch_y, sub_cx, y_lvl2, QPen(QColor("#4A5568"), 1.8))
-                    self.static_items.append(l_sub)
-
-                    sub_info = class_details.get(sub_name, {})
-                    sub_live = live_class_attrs.get(sub_name, {})
-                    sub_parent = sub_info.get("parent", base_name)
-                    sub_parent_attrs = class_details.get(sub_parent, {}).get("attrs", []) if (sub_parent and sub_parent.lower() != "object") else base_info.get("attrs", [])
-
-                    sub_h = self._draw_class_card(sub_x, y_lvl2, card_w, sub_name, sub_info, sub_live, is_base=False, parent_attrs=sub_parent_attrs)
-                    rect_map[sub_name] = (sub_x, y_lvl2, card_w, sub_h)
-                    max_y_reached = max(max_y_reached, y_lvl2 + sub_h)
-
-        # Draw Standalone Classes if present
+        # Малюємо окремі (незалежні) класи праворуч
         if standalone_classes:
             stand_y = start_y
             if not hierarchy_classes:
-                root_name = "Object"
                 obj_w, obj_h = 130, 34
                 obj_x = cx_stand - obj_w / 2
                 obj_rect = QGraphicsRectItem(obj_x, start_y, obj_w, obj_h)
@@ -7178,8 +7979,10 @@ class AdaptiveAnimationWidget(QWidget):
                 obj_rect.setPen(QPen(QColor("#718096"), 1.8))
                 self.scene.addItem(obj_rect)
                 self.static_items.append(obj_rect)
+                rect_map["object"] = (obj_x, start_y, obj_w, obj_h)
+                rect_map["Object"] = (obj_x, start_y, obj_w, obj_h)
 
-                t_obj = QGraphicsTextItem(root_name)
+                t_obj = QGraphicsTextItem("Object")
                 t_obj.setDefaultTextColor(QColor("#2D3748"))
                 t_obj.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 t_obj.setPos(obj_x + (obj_w - t_obj.boundingRect().width()) / 2, start_y + 5)
@@ -7188,54 +7991,74 @@ class AdaptiveAnimationWidget(QWidget):
 
                 stand_y = start_y + obj_h + level_gap
 
-            for i, st_name in enumerate(standalone_classes):
+            for st_name in standalone_classes:
                 st_x = cx_stand - card_w / 2
                 st_info = class_details.get(st_name, {})
                 st_live = live_class_attrs.get(st_name, {})
 
                 if not hierarchy_classes:
-                    l_st = self.scene.addLine(cx_stand, start_y + obj_h, cx_stand, stand_y, QPen(QColor("#A0AEC0"), 1.5, Qt.PenStyle.DashLine))
+                    l_st = self.scene.addLine(cx_stand, start_y + 34, cx_stand, stand_y, QPen(QColor("#A0AEC0"), 1.5, Qt.PenStyle.DashLine))
                     self.static_items.append(l_st)
 
-                st_h = self._draw_class_card(st_x, stand_y, card_w, st_name, st_info, st_live, is_standalone=True)
+                st_h = self._draw_class_card(
+                    st_x, stand_y, card_w, st_name, st_info, st_live,
+                    is_standalone=True, known_classes=known_classes
+                )
                 rect_map[st_name] = (st_x, stand_y, card_w, st_h)
                 max_y_reached = max(max_y_reached, stand_y + st_h)
-                stand_y += st_h + 30
+                stand_y += st_h + 28
 
-        for rel in relations:
+        # Агрегація (has-a): пунктирна помаранчева лінія з порожнім ромбом біля класу-власника
+        for rel in all_relations:
             src = rel.get("from")
             dst = rel.get("to")
-            if src in rect_map and dst in rect_map:
+            if src in rect_map and dst in rect_map and src != dst:
                 self._draw_aggregation_between_rects(rect_map[src], rect_map[dst], color="#DD6B20", width=2)
 
-        leg_y = max_y_reached + 35
-        leg_rect = QGraphicsRectItem(cx - 230, leg_y, 460, 40)
+        # Компактна плоска горизонтальна панель легенди знизу
+        leg_y = max_y_reached + 34
+        leg_w = 470
+        leg_rect = QGraphicsRectItem(cx - leg_w / 2, leg_y, leg_w, 38)
         leg_rect.setBrush(QBrush(QColor("#F7FAFC")))
         leg_rect.setPen(QPen(QColor("#CBD5E0"), 1))
         self.scene.addItem(leg_rect)
         self.static_items.append(leg_rect)
 
-        l_leg = self.scene.addLine(cx - 215, leg_y + 20, cx - 180, leg_y + 20, QPen(QColor("#4A5568"), 1.8))
+        # 1. Суцільна лінія — «Успадкування (is-a)»
+        l_leg = self.scene.addLine(cx - 218, leg_y + 19, cx - 186, leg_y + 19, QPen(QColor("#2D3748"), 1.8))
         self.static_items.append(l_leg)
         t_leg1 = QGraphicsTextItem("Успадкування (is-a)")
         t_leg1.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         t_leg1.setDefaultTextColor(QColor("#2D3748"))
-        t_leg1.setPos(cx - 175, leg_y + 11)
+        t_leg1.setPos(cx - 182, leg_y + 10)
         self.scene.addItem(t_leg1)
         self.static_items.append(t_leg1)
 
-        sample_r1 = (cx - 40, leg_y + 12, 16, 16)
-        sample_r2 = (cx - 5, leg_y + 12, 16, 16)
-        self._draw_aggregation_between_rects(sample_r1, sample_r2, color="#DD6B20", width=2)
+        # 2. Помаранчева лінія з порожнім ромбом — «Агрегація (has-a)»
+        dx0 = cx - 44
+        dy0 = leg_y + 19
+        l_agg_leg = self.scene.addLine(dx0 + 10, dy0, dx0 + 34, dy0, QPen(QColor("#DD6B20"), 1.8, Qt.PenStyle.DashLine))
+        self.static_items.append(l_agg_leg)
+        leg_diamond = QGraphicsPolygonItem(QPolygonF([
+            QPointF(dx0, dy0),
+            QPointF(dx0 + 6, dy0 - 5),
+            QPointF(dx0 + 12, dy0),
+            QPointF(dx0 + 6, dy0 + 5),
+        ]))
+        leg_diamond.setBrush(QBrush(QColor("#FFFFFF")))
+        leg_diamond.setPen(QPen(QColor("#DD6B20"), 1.6))
+        self.scene.addItem(leg_diamond)
+        self.static_items.append(leg_diamond)
 
         t_leg2 = QGraphicsTextItem("Агрегація (has-a)")
         t_leg2.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         t_leg2.setDefaultTextColor(QColor("#DD6B20"))
-        t_leg2.setPos(cx + 15, leg_y + 11)
+        t_leg2.setPos(cx - 6, leg_y + 10)
         self.scene.addItem(t_leg2)
         self.static_items.append(t_leg2)
 
-        leg_st_rect = QGraphicsRectItem(cx + 125, leg_y + 12, 16, 16)
+        # 3. Зелений квадрат — «Окремий клас»
+        leg_st_rect = QGraphicsRectItem(cx + 114, leg_y + 12, 14, 14)
         leg_st_rect.setBrush(QBrush(QColor("#F0FFF4")))
         leg_st_rect.setPen(QPen(QColor("#2F855A"), 1.5))
         self.scene.addItem(leg_st_rect)
@@ -7244,7 +8067,7 @@ class AdaptiveAnimationWidget(QWidget):
         t_leg3 = QGraphicsTextItem("Окремий клас")
         t_leg3.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         t_leg3.setDefaultTextColor(QColor("#22543D"))
-        t_leg3.setPos(cx + 145, leg_y + 11)
+        t_leg3.setPos(cx + 132, leg_y + 10)
         self.scene.addItem(t_leg3)
         self.static_items.append(t_leg3)
 
@@ -7457,13 +8280,27 @@ class AdaptiveAnimationWidget(QWidget):
                 total_val = "(очікування результату...)"
 
         # 5. Побудова графічної сцени PyQt6 (3 класичні блоки)
-        title = QGraphicsTextItem("📄 Візуалізація файлових операцій та процесів")
+        exec_state = (getattr(self, "_last_meta_info", None) or {}).get("array_exec_state") or {}
+        file_ctx = exec_state.get("file_ctx") or {}
+        f_mode = file_ctx.get("mode") or ("a" if any("'a'" in l or '"a"' in l for l in code_lines) else ("w" if any("'w'" in l or '"w"' in l or "write_text" in l for l in code_lines) else "r"))
+        mode_lbl = "дописування ('a': збереження старого + у кінець)" if "a" in f_mode else ("перезапис ('w': очищення старого → новий вміст)" if "w" in f_mode else "читання ('r')")
+        desc_state = file_ctx.get("descriptor") or ("контекстний менеджер: відкрито → операція → закрито" if file_ctx.get("is_with") or any("with " in l for l in code_lines) else "дескриптор: відкрито → операція → закрито")
+
+        title = QGraphicsTextItem(f"Файлові процеси • Режим: {mode_lbl}")
         title.setDefaultTextColor(QColor("#004085"))
-        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
         title.setPos(cx - title.boundingRect().width() / 2, y)
         self.scene.addItem(title)
         self.static_items.append(title)
-        y += 35
+        y += 24
+
+        desc_item = QGraphicsTextItem(f"Стан дескриптора: {desc_state}")
+        desc_item.setDefaultTextColor(QColor("#2F855A"))
+        desc_item.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        desc_item.setPos(cx - desc_item.boundingRect().width() / 2, y)
+        self.scene.addItem(desc_item)
+        self.static_items.append(desc_item)
+        y += 26
 
 
         col_w = 250
@@ -7712,6 +8549,673 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(out_lbl)
         self.static_items.append(out_lbl)
 
+
+    def _draw_flat_rect_box(self, x: float, y: float, w: float, h: float, text: str,
+                            bg: str = "#BEE3F8", border: str = "#2B6CB0",
+                            border_w: float = 1.8, text_color: str = "#000000",
+                            font_family: str = "Consolas", font_size: int = 10):
+        rect = QGraphicsRectItem(x, y, w, h)
+        rect.setBrush(QBrush(QColor(bg)))
+        rect.setPen(QPen(QColor(border), border_w))
+        self.scene.addItem(rect)
+        self.static_items.append(rect)
+
+        t = QGraphicsTextItem(text)
+        t.setDefaultTextColor(QColor(text_color))
+        t.setFont(QFont(font_family, font_size, QFont.Weight.Bold))
+        t.setPos(x + (w - t.boundingRect().width()) / 2.0, y + (h - t.boundingRect().height()) / 2.0)
+        self.scene.addItem(t)
+        self.static_items.append(t)
+        return rect
+
+    def _draw_dict_process_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        kind = proc.get("kind")
+        if kind == "safe_get":
+            self._draw_dict_safe_get_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "freq_count":
+            self._draw_dict_freq_count_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "dict_filter":
+            self._draw_dict_filter_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "safe_pop":
+            self._draw_dict_safe_pop_flowchart(proc, variables, cx, y, meta_info)
+
+    def _draw_dict_safe_get_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема словника 1: Безпечне отримання значення (перевірка ключа або .get)."""
+        d_var = proc.get("dict_var", "d")
+        k_expr = proc.get("key_expr", "key")
+        t_var = proc.get("target_var", "val")
+        read_expr = proc.get("read_expr", f"{d_var}[{k_expr}]")
+        def_expr = proc.get("default_expr", "None")
+        is_get_call = proc.get("is_get_call", False)
+
+        d_val = variables.get(d_var)
+        key_val = self._safe_eval(k_expr, variables, default=None)
+        if isinstance(d_val, dict) and key_val is not None:
+            has_key = key_val in d_val
+        else:
+            has_key = None
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        yes_lines = proc.get("yes_lines", [])
+        no_lines = proc.get("no_lines", [])
+
+        if is_get_call:
+            yes_active = (has_key is True)
+            no_active = (has_key is False)
+        else:
+            yes_active = (last_line in yes_lines) or (is_finished and has_key is True)
+            no_active = (last_line in no_lines) or (is_finished and has_key is False)
+
+        title = QGraphicsTextItem("🔑 Блок-схема словника: Безпечне отримання значення")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # Початок (синій)
+        start_txt = f"Початок: {d_var}.get({k_expr}, {def_expr})" if is_get_call else f"Початок: пошук {k_expr} у {d_var}"
+        b1_w = max(220.0, float(fm.horizontalAdvance(start_txt)) + 40.0)
+        b1_h = 40.0
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, b1_h, start_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + b1_h, cx, y + b1_h + 28.0, color="#2B6CB0", width=2)
+        y += b1_h + 28.0
+
+        # Ромб перевірки ключа (жовтий)
+        d_txt = f"{k_expr} in {d_var} ?"
+        d_w, d_h = self._draw_diamond(cx, y + 34.0, 190, 68, d_txt,
+                                      bg_color="#FEFCBF" if has_key is not None else "#FFFFFF",
+                                      border_color="#B7791F")
+        d_cy = y + 34.0
+
+        # Текст блоків Так і Ні
+        live_val = d_val.get(key_val) if (isinstance(d_val, dict) and has_key) else None
+        yes_txt = f"{t_var} = {read_expr}" + (f" ({repr(live_val)})" if live_val is not None else "")
+        if len(yes_txt) > 34:
+            yes_txt = yes_txt[:31] + "..."
+        no_txt = f"{t_var} = {def_expr}"
+        if len(no_txt) > 32:
+            no_txt = no_txt[:29] + "..."
+
+        yes_w = max(210.0, float(fm.horizontalAdvance(yes_txt)) + 36.0)
+        yes_h = 42.0
+        no_w = max(185.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        no_h = 42.0
+
+        # Гілка ТАК (зелена, строго вниз)
+        yes_y = d_cy + d_h / 2.0 + 34.0
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cy + d_h / 2.0, cx, yes_y, color=y_col, width=2.4 if yes_active else 1.6)
+        lbl_yes = QGraphicsTextItem("так")
+        lbl_yes.setDefaultTextColor(QColor("#276749"))
+        lbl_yes.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_yes.setPos(cx + 8, d_cy + d_h / 2.0 + 4)
+        self.scene.addItem(lbl_yes)
+        self.static_items.append(lbl_yes)
+
+        self._draw_flat_rect_box(
+            cx - yes_w / 2.0, yes_y, yes_w, yes_h, yes_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            tag_y = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tag_y.setDefaultTextColor(QColor("#276749"))
+            tag_y.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tag_y.setPos(cx + yes_w / 2.0 + 8, yes_y + 11)
+            self.scene.addItem(tag_y)
+            self.static_items.append(tag_y)
+
+        # Гілка НІ (червона, праворуч)
+        right_cx = max(cx + d_w / 2.0 + 55.0 + no_w / 2.0, cx + yes_w / 2.0 + 135.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_w / 2.0, d_cy, right_cx, d_cy, QPen(QColor(n_col), 2.4 if no_active else 1.6))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cy, right_cx, yes_y, color=n_col, width=2.4 if no_active else 1.6)
+
+        lbl_no = QGraphicsTextItem("ні")
+        lbl_no.setDefaultTextColor(QColor("#C53030"))
+        lbl_no.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_no.setPos((cx + d_w / 2.0 + right_cx) / 2.0 - 8, d_cy - 22)
+        self.scene.addItem(lbl_no)
+        self.static_items.append(lbl_no)
+
+        self._draw_flat_rect_box(
+            right_cx - no_w / 2.0, yes_y, no_w, no_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+        )
+        if no_active:
+            tag_n = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tag_n.setDefaultTextColor(QColor("#C53030"))
+            tag_n.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tag_n.setPos(right_cx - tag_n.boundingRect().width() / 2.0, yes_y + no_h + 4)
+            self.scene.addItem(tag_n)
+            self.static_items.append(tag_n)
+
+        # Злиття обох гілок -> Кінець (сірий)
+        merge_y = yes_y + yes_h + 32.0
+        end_y = merge_y + 26.0
+        l_my = self.scene.addLine(cx, yes_y + yes_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, yes_y + no_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        self._draw_arrow(cx, merge_y, cx, end_y, color="#4A5568", width=1.8)
+        res_v = variables.get(t_var)
+        end_txt = f"Кінець: {t_var} = {repr(res_v)}" if (t_var in variables and t_var != "return") else "Кінець"
+        if len(end_txt) > 34:
+            end_txt = end_txt[:31] + "..."
+        end_w = max(170.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_dict_freq_count_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема словника 2: Підрахунок частоти елементів (групування / лічильник)."""
+        d_var = proc.get("dict_var", "counts")
+        loop_var = proc.get("loop_var", "item")
+        iter_expr = proc.get("iter_expr", "items")
+        body_lines = proc.get("body_lines", [])
+        yes_lines = proc.get("yes_lines", [])
+        no_lines = proc.get("no_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_iterating = False
+        elif last_line in body_lines or last_line == proc.get("loop_line"):
+            is_iterating = True
+        else:
+            is_iterating = (loop_var in variables)
+
+        yes_active = is_iterating and (last_line in yes_lines)
+        no_active = is_iterating and (last_line in no_lines)
+
+        title = QGraphicsTextItem("📊 Блок-схема словника: Підрахунок частоти елементів")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        b0_w = 150.0
+        self._draw_flat_rect_box(cx - b0_w / 2.0, y, b0_w, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація порожнього словника (синій)
+        init_txt = f"{d_var} = {{}} (порожній словник)"
+        b1_w = max(230.0, float(fm.horizontalAdvance(init_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Блок циклу по колекції (ромб циклу)
+        cur_item = variables.get(loop_var)
+        loop_lbl = f"Є {loop_var} у {iter_expr} ?"
+        if is_iterating and cur_item is not None:
+            loop_lbl = f"Є {loop_var} ({repr(cur_item)}) у {iter_expr} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 210, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Стрілка «Є елемент» вниз до ромба перевірки ключа
+        d_key_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_key_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_el = QGraphicsTextItem("є елемент")
+        lbl_el.setDefaultTextColor(QColor("#276749"))
+        lbl_el.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_el.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_el)
+        self.static_items.append(lbl_el)
+
+        # 4. Ромб перевірки ключа (жовтий)
+        key_chk_txt = f"{loop_var} in {d_var} ?"
+        d_key_w, d_key_h = self._draw_diamond(
+            cx, d_key_cy, 190, 68, key_chk_txt,
+            bg_color="#FEFCBF" if (yes_active or no_active) else "#FFFFFF",
+            border_color="#B7791F" if (yes_active or no_active) else "#718096",
+        )
+
+        # Тексти гілок Так / Ні
+        yes_txt = f"{d_var}[{loop_var}] += 1"
+        no_txt = f"{d_var}[{loop_var}] = 1"
+        yes_w = max(190.0, float(fm.horizontalAdvance(yes_txt)) + 36.0)
+        no_w = max(180.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        act_h = 40.0
+        act_y = d_key_cy + d_key_h / 2.0 + 32.0
+
+        # Гілка ТАК (зелена вниз)
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_key_cy + d_key_h / 2.0, cx, act_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_key_cy + d_key_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - yes_w / 2.0, act_y, yes_w, act_h, yes_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + yes_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        # Гілка НІ (червона праворуч)
+        right_cx = max(cx + d_key_w / 2.0 + 50.0 + no_w / 2.0, cx + yes_w / 2.0 + 130.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_key_w / 2.0, d_key_cy, right_cx, d_key_cy, QPen(QColor(n_col), 2.2 if no_active else 1.5))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_key_cy, right_cx, act_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_key_w / 2.0 + right_cx) / 2.0 - 8, d_key_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            right_cx - no_w / 2.0, act_y, no_w, act_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, act_y + act_h + 4)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок + синя ортогональна петля повернення циклу зліва
+        merge_y = act_y + act_h + 30.0
+        l_my = self.scene.addLine(cx, act_y + act_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, act_y + act_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        loop_left_x = min(cx - d_loop_w / 2.0, cx - d_key_w / 2.0, cx - yes_w / 2.0) - 42.0
+        loop_col = "#2B6CB0" if is_iterating else "#CBD5E0"
+        pen_lp = QPen(QColor(loop_col), 2.0 if is_iterating else 1.3)
+        l_lp1 = self.scene.addLine(cx, merge_y, loop_left_x, merge_y, pen_lp)
+        l_lp2 = self.scene.addLine(loop_left_x, merge_y, loop_left_x, d_loop_cy, pen_lp)
+        self.static_items.extend([l_lp1, l_lp2])
+        self._draw_arrow(loop_left_x, d_loop_cy, cx - d_loop_w / 2.0, d_loop_cy, color=loop_col, width=2.0 if is_iterating else 1.3)
+
+        # Гілка завершення колекції (праворуч від ромба циклу -> вниз до Кінець)
+        exit_x = right_cx + no_w / 2.0 + 60.0
+        exit_col = "#C53030" if not is_iterating else "#718096"
+        end_y = merge_y + 24.0
+        l_ex1 = self.scene.addLine(cx + d_loop_w / 2.0, d_loop_cy, exit_x, d_loop_cy, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        l_ex2 = self.scene.addLine(exit_x, d_loop_cy, exit_x, end_y + 19.0, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+
+        lbl_done = QGraphicsTextItem("кінець колекції")
+        lbl_done.setDefaultTextColor(QColor("#C53030"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(cx + d_loop_w / 2.0 + 18, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        d_live = variables.get(d_var)
+        end_txt = f"Кінець: {d_var} ({len(d_live)} ключів)" if isinstance(d_live, dict) else "Кінець"
+        end_w = max(180.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_arrow(exit_x, end_y + 19.0, cx + end_w / 2.0, end_y + 19.0, color=exit_col, width=2.2 if not is_iterating else 1.4)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if not is_iterating else "#EDF2F7",
+            border="#4A5568" if not is_iterating else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_dict_filter_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема словника 3: Фільтрація словника (новий словник за умовою)."""
+        res_d = proc.get("res_dict", "filtered")
+        src_d = proc.get("src_dict", "data")
+        k_var = proc.get("key_var", "k")
+        v_var = proc.get("val_var", "v")
+        cond_expr = proc.get("cond_expr", "cond")
+        add_expr = proc.get("add_expr", f"{res_d}[{k_var}] = {v_var}")
+        body_lines = proc.get("body_lines", [])
+        yes_lines = proc.get("yes_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_iterating = False
+        elif last_line in body_lines or last_line == proc.get("loop_line"):
+            is_iterating = True
+        else:
+            is_iterating = (k_var in variables or v_var in variables)
+
+        cond_ok = self._safe_eval(cond_expr, variables, default=None)
+        yes_active = is_iterating and ((last_line in yes_lines) or (cond_ok is True))
+        no_active = is_iterating and not yes_active and (cond_ok is False)
+
+        title = QGraphicsTextItem("🔍 Блок-схема словника: Фільтрація пар за умовою")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        self._draw_flat_rect_box(cx - 75.0, y, 150.0, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація порожнього результуючого словника (синій)
+        init_txt = f"{res_d} = {{}} (результат)"
+        b1_w = max(230.0, float(fm.horizontalAdvance(init_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Ромб циклу по парах вихідного словника
+        loop_lbl = f"Є пара ({k_var}, {v_var}) у {src_d}.items() ?"
+        if is_iterating and k_var in variables and v_var in variables:
+            loop_lbl = f"Пара ({repr(variables[k_var])}, {repr(variables[v_var])}) у {src_d} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 220, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Гілка «є пара» вниз до ромба умови відбору
+        d_cond_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_cond_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_pair = QGraphicsTextItem("є пара")
+        lbl_pair.setDefaultTextColor(QColor("#276749"))
+        lbl_pair.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_pair.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_pair)
+        self.static_items.append(lbl_pair)
+
+        # 4. Ромб умови відбору (жовтий)
+        d_cond_w, d_cond_h = self._draw_diamond(
+            cx, d_cond_cy, 190, 68, f"{cond_expr} ?",
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        yes_txt = add_expr if len(add_expr) <= 32 else add_expr[:29] + "..."
+        no_txt = "Пропустити пару"
+        yes_w = max(195.0, float(fm.horizontalAdvance(yes_txt)) + 36.0)
+        no_w = max(175.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        act_h = 40.0
+        act_y = d_cond_cy + d_cond_h / 2.0 + 32.0
+
+        # Гілка ТАК (зелена вниз)
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cond_cy + d_cond_h / 2.0, cx, act_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cond_cy + d_cond_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - yes_w / 2.0, act_y, yes_w, act_h, yes_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + yes_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        # Гілка НІ (червона праворуч)
+        right_cx = max(cx + d_cond_w / 2.0 + 50.0 + no_w / 2.0, cx + yes_w / 2.0 + 130.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_cond_w / 2.0, d_cond_cy, right_cx, d_cond_cy, QPen(QColor(n_col), 2.2 if no_active else 1.5))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cond_cy, right_cx, act_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_cond_w / 2.0 + right_cx) / 2.0 - 8, d_cond_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            right_cx - no_w / 2.0, act_y, no_w, act_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+            font_family="Segoe UI",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ПРОПУЩЕНО")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, act_y + act_h + 4)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок + синя петля повернення зліва
+        merge_y = act_y + act_h + 30.0
+        l_my = self.scene.addLine(cx, act_y + act_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, act_y + act_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        loop_left_x = min(cx - d_loop_w / 2.0, cx - d_cond_w / 2.0, cx - yes_w / 2.0) - 42.0
+        loop_col = "#2B6CB0" if is_iterating else "#CBD5E0"
+        pen_lp = QPen(QColor(loop_col), 2.0 if is_iterating else 1.3)
+        l_lp1 = self.scene.addLine(cx, merge_y, loop_left_x, merge_y, pen_lp)
+        l_lp2 = self.scene.addLine(loop_left_x, merge_y, loop_left_x, d_loop_cy, pen_lp)
+        self.static_items.extend([l_lp1, l_lp2])
+        self._draw_arrow(loop_left_x, d_loop_cy, cx - d_loop_w / 2.0, d_loop_cy, color=loop_col, width=2.0 if is_iterating else 1.3)
+
+        # Гілка завершення словника (праворуч від ромба циклу -> вниз до Кінець)
+        exit_x = right_cx + no_w / 2.0 + 60.0
+        exit_col = "#C53030" if not is_iterating else "#718096"
+        end_y = merge_y + 24.0
+        l_ex1 = self.scene.addLine(cx + d_loop_w / 2.0, d_loop_cy, exit_x, d_loop_cy, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        l_ex2 = self.scene.addLine(exit_x, d_loop_cy, exit_x, end_y + 19.0, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+
+        lbl_done = QGraphicsTextItem("кінець словника")
+        lbl_done.setDefaultTextColor(QColor("#C53030"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(cx + d_loop_w / 2.0 + 18, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        res_live = variables.get(res_d)
+        end_txt = f"Кінець: {res_d} ({len(res_live)} пар)" if isinstance(res_live, dict) else "Кінець"
+        end_w = max(180.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_arrow(exit_x, end_y + 19.0, cx + end_w / 2.0, end_y + 19.0, color=exit_col, width=2.2 if not is_iterating else 1.4)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if not is_iterating else "#EDF2F7",
+            border="#4A5568" if not is_iterating else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_dict_safe_pop_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема словника 4: Безпечне видалення елемента зі словника."""
+        d_var = proc.get("dict_var", "d")
+        k_expr = proc.get("key_expr", "key")
+        pop_expr = proc.get("pop_expr", f"{d_var}.pop({k_expr})")
+        out_var = proc.get("out_var")
+        yes_print = proc.get("yes_print", "видалено")
+        no_print = proc.get("no_print", "ключ відсутній")
+        yes_lines = proc.get("yes_lines", [])
+        no_lines = proc.get("no_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+
+        yes_active = (last_line in yes_lines) or (is_finished and out_var and out_var in variables)
+        no_active = (last_line in no_lines) or (is_finished and not yes_active and last_line >= proc.get("if_line", 0))
+
+        title = QGraphicsTextItem("🗑 Блок-схема словника: Безпечне видалення елемента")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        start_txt = f"Початок: видалення {k_expr} із {d_var}"
+        b1_w = max(220.0, float(fm.horizontalAdvance(start_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, start_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 2. Ромб перевірки наявності ключа (жовтий)
+        d_cy = y + 34.0
+        d_w, d_h = self._draw_diamond(cx, d_cy, 190, 68, f"{k_expr} in {d_var} ?",
+                                      bg_color="#FEFCBF", border_color="#B7791F")
+
+        pop_txt = pop_expr if len(pop_expr) <= 30 else pop_expr[:27] + "..."
+        pop_w = max(195.0, float(fm.horizontalAdvance(pop_txt)) + 36.0)
+        pop_h = 40.0
+
+        out_y_txt = f"Вивід: {yes_print}"
+        if out_var and out_var in variables:
+            out_y_txt = f"Вивід: {out_var} = {repr(variables[out_var])}"
+        if len(out_y_txt) > 30:
+            out_y_txt = out_y_txt[:27] + "..."
+        para_y_w = max(195.0, float(fm.horizontalAdvance(out_y_txt)) + 44.0)
+        para_h = 40.0
+
+        out_n_txt = f"Вивід: {no_print}"
+        if len(out_n_txt) > 30:
+            out_n_txt = out_n_txt[:27] + "..."
+        para_n_w = max(205.0, float(fm.horizontalAdvance(out_n_txt)) + 44.0)
+
+        # Гілка ТАК (зелена, строго вниз: видалення -> паралелограм виводу)
+        pop_y = d_cy + d_h / 2.0 + 32.0
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cy + d_h / 2.0, cx, pop_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cy + d_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - pop_w / 2.0, pop_y, pop_w, pop_h, pop_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + pop_w / 2.0 + 8, pop_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        para_y_top = pop_y + pop_h + 24.0
+        self._draw_arrow(cx, pop_y + pop_h, cx, para_y_top, color=y_col, width=2.0 if yes_active else 1.4)
+        self._draw_parallelogram(
+            cx - para_y_w / 2.0, para_y_top, para_y_w, para_h, out_y_txt,
+            bg_color="#C6F6D5" if yes_active else "#EDF2F7",
+            border_color="#2F855A" if yes_active else "#718096",
+        )
+
+        # Гілка НІ (червона праворуч -> паралелограм виводу повідомлення про відсутність ключа)
+        right_cx = max(cx + d_w / 2.0 + 55.0 + para_n_w / 2.0, cx + max(pop_w, para_y_w) / 2.0 + 135.0 + para_n_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_w / 2.0, d_cy, right_cx, d_cy, QPen(QColor(n_col), 2.2 if no_active else 1.5))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cy, right_cx, pop_y, color=n_col, width=2.2 if no_active else 1.5)
+
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_w / 2.0 + right_cx) / 2.0 - 8, d_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_parallelogram(
+            right_cx - para_n_w / 2.0, pop_y, para_n_w, para_h, out_n_txt,
+            bg_color="#FED7D7" if no_active else "#EDF2F7",
+            border_color="#C53030" if no_active else "#718096",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, pop_y + para_h + 6)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття обох гілок -> Кінець (сірий)
+        merge_y = para_y_top + para_h + 28.0
+        end_y = merge_y + 26.0
+        l_my = self.scene.addLine(cx, para_y_top + para_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, pop_y + para_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        self._draw_arrow(cx, merge_y, cx, end_y, color="#4A5568", width=1.8)
+        d_live = variables.get(d_var)
+        end_txt = f"Кінець: {d_var} ({len(d_live)} пар)" if isinstance(d_live, dict) else "Кінець"
+        end_w = max(175.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
     def _draw_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 1: Загальний цикл for по колекції."""
         title = QGraphicsTextItem("🔄 Блок-схема: Цикл for (по колекції)")
@@ -7724,7 +9228,13 @@ class AdaptiveAnimationWidget(QWidget):
 
         loop_var = loop_info.get("target", "item")
         iter_expr = loop_info.get("iter", "sequence")
-        loop_val = variables.get(loop_var, "")
+        loop_vars_list = [v.strip() for v in loop_var.strip("()[] ").split(",") if v.strip()]
+        is_unpacked = len(loop_vars_list) > 1
+        if is_unpacked:
+            unpacked_vals = [repr(variables[lv]) for lv in loop_vars_list if lv in variables]
+            loop_val_display = "(" + ", ".join(unpacked_vals) + ")" if unpacked_vals else repr(variables.get(loop_var, ""))
+        else:
+            loop_val_display = repr(variables.get(loop_var, ""))
 
         last_line = meta_info.get("last_executed_line", -1) if meta_info else -1
         is_finished = meta_info.get("is_finished", False) if meta_info else False
@@ -7736,10 +9246,13 @@ class AdaptiveAnimationWidget(QWidget):
         elif last_line in body_lines:
             is_iterating = True
         else:
-            is_iterating = (loop_var in variables)
+            is_iterating = any(lv in variables for lv in loop_vars_list) if loop_vars_list else (loop_var in variables)
 
-        # 1. Блок ініціалізації / початку
-        b1_w, b1_h = 220, 42
+        # 1. Блок ініціалізації / початку з динамічною шириною за фактичною шириною тексту
+        t1_text = f"Початок: for {loop_var} in {iter_expr}"
+        fm_t1 = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        b1_w = max(220, fm_t1.horizontalAdvance(t1_text) + 40)
+        b1_h = 42
         b1_x = cx - b1_w / 2
         rect1 = QGraphicsRectItem(b1_x, y, b1_w, b1_h)
         rect1.setBrush(QBrush(QColor("#BEE3F8")))
@@ -7747,7 +9260,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(rect1)
         self.static_items.append(rect1)
 
-        t1 = QGraphicsTextItem(f"Початок: for {loop_var} in {iter_expr}")
+        t1 = QGraphicsTextItem(t1_text)
         t1.setDefaultTextColor(QColor("#000000"))
         t1.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
         t1.setPos(b1_x + (b1_w - t1.boundingRect().width()) / 2, y + 10)
@@ -7775,10 +9288,33 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        nested_loops = loop_info.get("nested_loops", []) if loop_info else []
+        inner_loop = nested_loops[0] if nested_loops else None
+        val_repr = loop_val_display
+        max_val_len = 34 if is_unpacked else 18
+        if len(val_repr) > max_val_len:
+            val_repr = val_repr[:max_val_len - 3] + "..."
+        t3_str = f"Тіло: {loop_var} = {val_repr}"
+        fm_b3 = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        b3_w = max(220, fm_b3.horizontalAdvance(t3_str) + 40)
+        b3_h = 42
+        inner_str = ""
+        if inner_loop:
+            in_var = inner_loop.get("target", "j")
+            in_val = variables.get(in_var, "—")
+            in_lines = inner_loop.get("body_lines", [])
+            in_active = is_iterating and (last_line in in_lines or in_var in variables)
+            in_status = "виконується" if in_active else ("завершено" if is_finished else "очікування")
+            inner_str = f"Внутрішній цикл (стовпець): {in_var} = {in_val} ({in_status})"
+            fm_in = QFontMetrics(QFont("Consolas", 9, QFont.Weight.Bold))
+            b3_w = max(b3_w, fm_in.horizontalAdvance(inner_str) + 46)
+            b3_h = 84
+        b4_w_est = 240
+
+        # Гілка НІ (праворуч вихід) — гарантовано правіше центральних прямокутників та мітки виконання
         para_w, para_h = 160, 42
-        exit_x = cx + d_w / 2 + 90
-        para_x = exit_x - para_w / 2
+        para_x = max(cx + d_w / 2 + 45, cx + max(b1_w, b3_w, b4_w_est) / 2 + 125)
+        exit_x = para_x + para_w / 2
         para_y = d_cy + 30
         exit_pen_w = 2.5 if not is_iterating else 1.8
 
@@ -7800,7 +9336,7 @@ class AdaptiveAnimationWidget(QWidget):
                                 bg_color="#FED7D7" if not is_iterating else "#EDF2F7",
                                 border_color="#C53030" if not is_iterating else "#718096")
 
-        if not is_iterating and loop_var in variables:
+        if not is_iterating and (loop_var in variables or any(lv in variables for lv in loop_vars_list)):
             exit_tag = QGraphicsTextItem("✓ ЗАВЕРШЕНО")
             exit_tag.setDefaultTextColor(QColor("#C53030"))
             exit_tag.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
@@ -7814,7 +9350,6 @@ class AdaptiveAnimationWidget(QWidget):
                          color="#2F855A" if is_iterating else "#CBD5E0",
                          width=2.5 if is_iterating else 1.4)
 
-        b3_w, b3_h = 220, 42
         b3_x = cx - b3_w / 2
         rect3 = QGraphicsRectItem(b3_x, body_y, b3_w, b3_h)
         rect3.setBrush(QBrush(QColor("#C6F6D5" if is_iterating else "#F7FAFC")))
@@ -7822,15 +9357,30 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(rect3)
         self.static_items.append(rect3)
 
-        val_repr = repr(loop_val)
-        if len(val_repr) > 15:
-            val_repr = val_repr[:13] + "..."
-        t3 = QGraphicsTextItem(f"Тіло: {loop_var} = {val_repr}")
+        t3 = QGraphicsTextItem(t3_str)
         t3.setDefaultTextColor(QColor("#22543D" if is_iterating else "#1A202C"))
         t3.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
         t3.setPos(b3_x + (b3_w - t3.boundingRect().width()) / 2, body_y + 9)
         self.scene.addItem(t3)
         self.static_items.append(t3)
+
+        if inner_loop:
+            in_box_w = b3_w - 20
+            in_box_h = 30
+            in_box_x = b3_x + 10
+            in_box_y = body_y + 42
+            in_rect = QGraphicsRectItem(in_box_x, in_box_y, in_box_w, in_box_h)
+            in_rect.setBrush(QBrush(QColor("#FEFCBF" if is_iterating else "#EDF2F7")))
+            in_rect.setPen(QPen(QColor("#B7791F" if is_iterating else "#A0AEC0"), 1.5))
+            self.scene.addItem(in_rect)
+            self.static_items.append(in_rect)
+
+            t_in = QGraphicsTextItem(inner_str)
+            t_in.setDefaultTextColor(QColor("#744210" if is_iterating else "#4A5568"))
+            t_in.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            t_in.setPos(in_box_x + (in_box_w - t_in.boundingRect().width()) / 2, in_box_y + 5)
+            self.scene.addItem(t_in)
+            self.static_items.append(t_in)
 
         if is_iterating:
             tag = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
@@ -7853,7 +9403,8 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(rect4)
         self.static_items.append(rect4)
 
-        other_vars = [f"{k}={repr(v)}" for k, v in variables.items() if k != loop_var and not k.startswith("_") and not isinstance(v, (list, dict))]
+        _excluded_loop_vars = set(loop_vars_list) | {loop_var}
+        other_vars = [f"{k}={repr(v)}" for k, v in variables.items() if k not in _excluded_loop_vars and not k.startswith("_") and not isinstance(v, (list, dict, tuple, set, frozenset))]
         sub_text = ", ".join(other_vars) if other_vars else f"Елемент: {val_repr}"
         if len(sub_text) > 28:
             sub_text = sub_text[:26] + "..."
@@ -7866,7 +9417,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.static_items.append(t4)
 
         # 5. Зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
-        loop_left_x = cx - 170
+        loop_left_x = min(cx - 170, cx - max(b3_w, b4_w) / 2 - 45)
         pen_loop = QPen(QColor("#2B6CB0" if is_iterating else "#CBD5E0"), 2 if is_iterating else 1.2)
         loop_color = "#2B6CB0" if is_iterating else "#CBD5E0"
 
@@ -7877,19 +9428,22 @@ class AdaptiveAnimationWidget(QWidget):
         self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color=loop_color, width=2 if is_iterating else 1.2)
 
         if not is_iterating and loop_var in variables:
-            info_w, info_h = 280, 28
-            info_x = cx - info_w / 2
             info_y = b4_y + b4_h + 14
+            t_info = QGraphicsTextItem("ℹ️ Елементи вичерпано ➔ перехід до завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_br = t_info.boundingRect()
+            info_w = max(240.0, t_br.width() + 36.0)
+            info_h = max(28.0, t_br.height() + 10.0)
+            info_x = cx - info_w / 2.0
+
             r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
             r_info.setBrush(QBrush(QColor("#FEFCBF")))
             r_info.setPen(QPen(QColor("#B7791F"), 1.2))
             self.scene.addItem(r_info)
             self.static_items.append(r_info)
 
-            t_info = QGraphicsTextItem("ℹ️ Елементи вичерпано ➔ перехід до завершення")
-            t_info.setDefaultTextColor(QColor("#744210"))
-            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            t_info.setPos(info_x + (info_w - t_br.width()) / 2.0, info_y + (info_h - t_br.height()) / 2.0)
             self.scene.addItem(t_info)
             self.static_items.append(t_info)
             return info_y + info_h + 30
@@ -8183,10 +9737,10 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        # Гілка НІ (праворуч вихід) — гарантовано правіше центральних прямокутників та мітки виконання
         para_w, para_h = 160, 42
-        exit_x = cx + d_w / 2 + 90
-        para_x = exit_x - para_w / 2
+        para_x = max(cx + d_w / 2 + 45, cx + 240 / 2 + 125)
+        exit_x = para_x + para_w / 2
         para_y = d_cy + 30
         exit_pen_w = 2.5 if not is_cond_true else 1.8
 
@@ -8272,7 +9826,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.static_items.append(t4)
 
         # 5. Зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
-        loop_left_x = cx - 170
+        loop_left_x = min(cx - 170, cx - max(b3_w, b4_w) / 2 - 45)
         pen_loop = QPen(QColor("#2B6CB0" if is_cond_true else "#CBD5E0"), 2 if is_cond_true else 1.2)
         loop_color = "#2B6CB0" if is_cond_true else "#CBD5E0"
 
@@ -8283,19 +9837,22 @@ class AdaptiveAnimationWidget(QWidget):
         self._draw_arrow(loop_left_x, d_cy, cx - d_w / 2, d_cy, color=loop_color, width=2 if is_cond_true else 1.2)
 
         if not is_cond_true:
-            info_w, info_h = 280, 28
-            info_x = cx - info_w / 2
             info_y = b4_y + b4_h + 14
+            t_info = QGraphicsTextItem(f"ℹ️ Умова while {test_expr} є False ➔ завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_br = t_info.boundingRect()
+            info_w = max(240.0, t_br.width() + 36.0)
+            info_h = max(28.0, t_br.height() + 10.0)
+            info_x = cx - info_w / 2.0
+
             r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
             r_info.setBrush(QBrush(QColor("#FEFCBF")))
             r_info.setPen(QPen(QColor("#B7791F"), 1.2))
             self.scene.addItem(r_info)
             self.static_items.append(r_info)
 
-            t_info = QGraphicsTextItem(f"ℹ️ Умова while {test_expr} є False ➔ завершення")
-            t_info.setDefaultTextColor(QColor("#744210"))
-            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            t_info.setPos(info_x + (info_w - t_br.width()) / 2.0, info_y + (info_h - t_br.height()) / 2.0)
             self.scene.addItem(t_info)
             self.static_items.append(t_info)
             return info_y + info_h + 30
@@ -8400,10 +9957,10 @@ class AdaptiveAnimationWidget(QWidget):
                            bg_color="#FEFCBF" if is_break_active else "#FFFFFF",
                            border_color="#B7791F" if is_break_active else "#CBD5E0")
 
-        # Гілка виходу (праворуч): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        # Гілка виходу (праворуч) — гарантовано правіше центрального стовпця
         para_w, para_h = 160, 40
-        exit_x = cx + d1_w / 2 + 100
-        para_x = exit_x - para_w / 2
+        para_x = max(cx + d1_w / 2 + 45, cx + 220 / 2 + 125)
+        exit_x = para_x + para_w / 2
         para_y = d1_cy + 30
         br_color = "#C53030" if is_break_active else "#718096"
         br_pen_w = 2.5 if is_break_active else 1.8
@@ -8507,7 +10064,7 @@ class AdaptiveAnimationWidget(QWidget):
         self.static_items.append(t5)
 
         # Вихід з лівого боку b5, щоб під блоком не було зайвих ліній
-        loop_left_x = cx - 170
+        loop_left_x = min(cx - 170, cx - max(b3_w, b4_w) / 2 - 45)
         pen_loop = QPen(QColor("#2B6CB0" if is_normal_active else "#CBD5E0"), 2 if is_normal_active else 1.2)
         loop_color = "#2B6CB0" if is_normal_active else "#CBD5E0"
         l_lp1 = self.scene.addLine(b5_x, y_next + b5_h / 2, loop_left_x, y_next + b5_h / 2, pen_loop)
@@ -8606,10 +10163,29 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(lbl_yes)
         self.static_items.append(lbl_yes)
 
-        # Гілка НІ (праворуч вихід): ламана лінія (горизонтально вбік без стрілки, потім вниз під прямим кутом зі стрілкою)
+        nested_loops = loop_info.get("nested_loops", []) if loop_info else []
+        inner_loop = nested_loops[0] if nested_loops else None
+        t3_str = f"Тіло: {var_name} = {var_val}"
+        fm_b3 = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        b3_w = max(220, fm_b3.horizontalAdvance(t3_str) + 40)
+        b3_h = 42
+        inner_str = ""
+        if inner_loop:
+            in_var = inner_loop.get("target", "j")
+            in_val = variables.get(in_var, "—")
+            in_lines = inner_loop.get("body_lines", [])
+            in_active = is_active_iter and (last_line in in_lines or in_var in variables)
+            in_status = "виконується" if in_active else ("завершено" if is_finished else "очікування")
+            inner_str = f"Внутрішній цикл (стовпець): {in_var} = {in_val} ({in_status})"
+            fm_in = QFontMetrics(QFont("Consolas", 9, QFont.Weight.Bold))
+            b3_w = max(b3_w, fm_in.horizontalAdvance(inner_str) + 46)
+            b3_h = 84
+        b4_w_est = 240
+
+        # Гілка НІ (праворуч вихід) — гарантовано правіше центральних прямокутників та мітки виконання
         para_w, para_h = 160, 42
-        exit_x = cx + d_w / 2 + 90
-        para_x = exit_x - para_w / 2
+        para_x = max(cx + d_w / 2 + 45, cx + max(b3_w, b4_w_est) / 2 + 125)
+        exit_x = para_x + para_w / 2
         para_y = d_cy + 30
         exit_pen_w = 2.5 if not is_active_iter else 1.8
 
@@ -8646,7 +10222,6 @@ class AdaptiveAnimationWidget(QWidget):
                          color="#2F855A" if is_active_iter else "#CBD5E0",
                          width=2.5 if is_active_iter else 1.4)
 
-        b3_w, b3_h = 220, 42
         b3_x = cx - b3_w / 2
         rect3 = QGraphicsRectItem(b3_x, body_y, b3_w, b3_h)
         rect3.setBrush(QBrush(QColor("#C6F6D5" if is_active_iter else "#F7FAFC")))
@@ -8654,12 +10229,30 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(rect3)
         self.static_items.append(rect3)
 
-        t3 = QGraphicsTextItem(f"Тіло: {var_name} = {var_val}")
+        t3 = QGraphicsTextItem(t3_str)
         t3.setDefaultTextColor(QColor("#22543D" if is_active_iter else "#1A202C"))
         t3.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
         t3.setPos(b3_x + (b3_w - t3.boundingRect().width()) / 2, body_y + 9)
         self.scene.addItem(t3)
         self.static_items.append(t3)
+
+        if inner_loop:
+            in_box_w = b3_w - 20
+            in_box_h = 30
+            in_box_x = b3_x + 10
+            in_box_y = body_y + 42
+            in_rect = QGraphicsRectItem(in_box_x, in_box_y, in_box_w, in_box_h)
+            in_rect.setBrush(QBrush(QColor("#FEFCBF" if is_active_iter else "#EDF2F7")))
+            in_rect.setPen(QPen(QColor("#B7791F" if is_active_iter else "#A0AEC0"), 1.5))
+            self.scene.addItem(in_rect)
+            self.static_items.append(in_rect)
+
+            t_in = QGraphicsTextItem(inner_str)
+            t_in.setDefaultTextColor(QColor("#744210" if is_active_iter else "#4A5568"))
+            t_in.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            t_in.setPos(in_box_x + (in_box_w - t_in.boundingRect().width()) / 2, in_box_y + 5)
+            self.scene.addItem(t_in)
+            self.static_items.append(t_in)
 
         if is_active_iter:
             tag3 = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
@@ -8697,7 +10290,7 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 5. Акуратна зворотна дуга зліва: виходить з ЛІВОГО краю блоку b4
         # БЕЗ виходу під блок b4, що усуває будь-які недомальовані хвости в зоні фінішного стану
-        loop_left_x = cx - 170
+        loop_left_x = min(cx - 170, cx - max(b3_w, b4_w) / 2 - 45)
         pen_loop = QPen(QColor("#2B6CB0" if is_active_iter else "#CBD5E0"), 2 if is_active_iter else 1.2)
         loop_color = "#2B6CB0" if is_active_iter else "#CBD5E0"
 
@@ -8711,19 +10304,22 @@ class AdaptiveAnimationWidget(QWidget):
 
         # 6. Зона пояснення / фінішного стану під блоком (чиста, без сторонніх ліній чи кутів)
         if not is_active_iter and var_name in variables:
-            info_w, info_h = 280, 28
-            info_x = cx - info_w / 2
             info_y = b4_y + b4_h + 14
+            t_info = QGraphicsTextItem(f"ℹ️ Умова {var_name} {comp_sym} {end_str} є False ➔ перехід до завершення")
+            t_info.setDefaultTextColor(QColor("#744210"))
+            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            t_br = t_info.boundingRect()
+            info_w = max(240.0, t_br.width() + 36.0)
+            info_h = max(28.0, t_br.height() + 10.0)
+            info_x = cx - info_w / 2.0
+
             r_info = QGraphicsRectItem(info_x, info_y, info_w, info_h)
             r_info.setBrush(QBrush(QColor("#FEFCBF")))
             r_info.setPen(QPen(QColor("#B7791F"), 1.2))
             self.scene.addItem(r_info)
             self.static_items.append(r_info)
 
-            t_info = QGraphicsTextItem(f"ℹ️ Умова {var_name} {comp_sym} {end_str} є False ➔ перехід до завершення")
-            t_info.setDefaultTextColor(QColor("#744210"))
-            t_info.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            t_info.setPos(info_x + (info_w - t_info.boundingRect().width()) / 2, info_y + 4)
+            t_info.setPos(info_x + (info_w - t_br.width()) / 2.0, info_y + (info_h - t_br.height()) / 2.0)
             self.scene.addItem(t_info)
             self.static_items.append(t_info)
             return info_y + info_h + 30
@@ -8972,7 +10568,11 @@ class AdaptiveAnimationWidget(QWidget):
         active_indices = exec_state.get("active_indices") or {}
         subscript_hits = exec_state.get("subscript_hits") or []
         pair_coords = exec_state.get("pair_coords") or []
-        region_mode = exec_state.get("region_mode")
+        is_finished = bool(meta_info.get("is_finished", False))
+        step_regions = set(exec_state.get("step_regions") or [])
+        active_regions = set(exec_state.get("active_regions") or [])
+        matrix_zones = set(meta_info.get("matrix_zones") or [])
+        effective_regions = (active_regions | matrix_zones) if is_finished else (step_regions | active_regions)
         temp_name = exec_state.get("temp_name")
         temp_val = exec_state.get("temp_val")
 
@@ -9006,7 +10606,7 @@ class AdaptiveAnimationWidget(QWidget):
                         arr_rows_ordered.append((rkey, f"{rkey}:", row_list, "2D", arr_name, (r_i,)))
             else:
                 # 1D лінійна послідовність індексованих комірок
-                array_headers.append((len(arr_rows_ordered), f"Одновимірний масив: {arr_name} (довжина {len(arr_val)})"))
+                array_headers.append((len(arr_rows_ordered), f"Структура 1D: {arr_name} (довжина {len(arr_val)})"))
                 arr_rows_ordered.append((arr_name, f"{arr_name}:", list(arr_val), "1D", arr_name, ()))
 
         curr_y = float(start_y)
@@ -9046,61 +10646,8 @@ class AdaptiveAnimationWidget(QWidget):
         banner_h = max(24.0, float(self.step_banner_item.boundingRect().height()))
         curr_y += banner_h + 6.0
 
-        # 2. Метрики процесу: накопичувачі, лічильники, екстремуми, діапазони, індекси
-        metrics_parts = []
-        idx_summary = []
-        for k in ("i", "j", "k", "r", "c", "row", "col", "low", "mid", "high", "pivot"):
-            if k in active_indices:
-                idx_summary.append(f"{k}={active_indices[k]}")
-        if idx_summary:
-            metrics_parts.append(f"Активні індекси: {', '.join(idx_summary)}")
-
-        for k, v in variables.items():
-            if k.startswith("_") or isinstance(v, (list, dict)):
-                continue
-            kl = k.lower()
-            if any(w in kl for w in ("sum", "total", "acc")):
-                metrics_parts.append(f"Накопичувач суми ({k}): {v}")
-            elif any(w in kl for w in ("avg", "mean", "average")):
-                v_str = f"{v:.2f}" if isinstance(v, float) else str(v)
-                metrics_parts.append(f"Середнє ({k}): {v_str}")
-            elif any(w in kl for w in ("count", "counter", "matched", "swaps", "comparisons")):
-                metrics_parts.append(f"Лічильник ({k}): {v}")
-            elif kl in ("min_val", "min_value", "minimum", "current_min"):
-                metrics_parts.append(f"Мінімум ({k}): {v}")
-            elif kl in ("max_val", "max_value", "maximum", "current_max"):
-                metrics_parts.append(f"Максимум ({k}): {v}")
-            elif kl in ("found_idx", "found_index", "result_idx"):
-                metrics_parts.append(f"Знайдена позиція ({k}): {v}")
-
-        if "low" in active_indices and "high" in active_indices:
-            rng_txt = f"Діапазон пошуку: [{active_indices['low']}...{active_indices['high']}]"
-            if "mid" in active_indices:
-                rng_txt += f" | середина: {active_indices['mid']}"
-            metrics_parts.append(rng_txt)
-
-        if len(raw_arrays) == 1:
-            aname0, aval0 = raw_arrays[0]
-            if aval0 and isinstance(aval0[0], list):
-                total_cells = sum(len(r) if isinstance(r, list) else 1 for r in aval0)
-                metrics_parts.append(f"Кількість комірок: {total_cells}")
-            else:
-                metrics_parts.append(f"Кількість елементів: {len(aval0)}")
-
-        if metrics_parts:
-            metrics_str = " | ".join(metrics_parts)
-            if not self.metrics_item:
-                self.metrics_item = self.scene.addText(metrics_str)
-                self.metrics_item.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
-                self.metrics_item.setDefaultTextColor(QColor("#16A085"))
-                self.metrics_item.setTextWidth(banner_w)
-            else:
-                self.metrics_item.setPlainText(metrics_str)
-                self.metrics_item.setTextWidth(banner_w)
-            self.metrics_item.setPos(banner_x, curr_y)
-            self.metrics_item.setVisible(True)
-            curr_y += max(22.0, float(self.metrics_item.boundingRect().height())) + 8.0
-        elif self.metrics_item:
+        # Спільна смуга метрик малюється централізовано для всіх тем; прибираємо застарілий окремий item
+        if self.metrics_item:
             self.metrics_item.setVisible(False)
 
         # 3. Буферний блок (проміжний стан / буфер обміну)
@@ -9189,23 +10736,23 @@ class AdaptiveAnimationWidget(QWidget):
             # 2. Пара порівняння / обміну
             if (base_name, full_coord) in pair_set:
                 return "selected"
-            # 3. Діагональні та обласні виділення у 2D сітці
+            # 3. 2D сітка: активна комірка -> головна діагональ -> побічна діагональ -> верхня/нижня зони -> базовий стан
             if dim_type == "2D" and len(coord_prefix) == 1:
                 r_i = coord_prefix[0]
-                if region_mode == "main_diag" and r_i == col_i:
+                if not is_finished:
+                    if row_idx_var is not None and col_idx_var is not None and r_i == row_idx_var and col_i == col_idx_var:
+                        return "active"
+                    if (base_name, full_coord) in sub_set:
+                        return "active"
+                if "main_diag" in effective_regions and r_i == col_i:
                     return "diag_main"
-                if region_mode == "sec_diag" and (r_i + col_i == n_rows_in_arr - 1):
+                if "sec_diag" in effective_regions and (r_i + col_i == n_rows_in_arr - 1):
                     return "diag_sec"
-                if region_mode == "above_diag" and r_i < col_i:
+                if "above_diag" in effective_regions and r_i < col_i:
                     return "above_diag"
-                if region_mode == "below_diag" and r_i > col_i:
+                if "below_diag" in effective_regions and r_i > col_i:
                     return "below_diag"
-                # Поточна координата (r_i, col_i)
-                if row_idx_var is not None and col_idx_var is not None and r_i == row_idx_var and col_i == col_idx_var:
-                    return "active"
-                if (base_name, full_coord) in sub_set:
-                    return "active"
-                if row_idx_var is not None and col_idx_var is None and r_i == row_idx_var:
+                if not is_finished and row_idx_var is not None and col_idx_var is None and r_i == row_idx_var:
                     return "range"
             # 4. 3D координата
             if dim_type == "3D" and (base_name, full_coord) in sub_set:
@@ -9227,6 +10774,10 @@ class AdaptiveAnimationWidget(QWidget):
         arr_row_counts = {}
         for r in arr_rows_ordered:
             arr_row_counts[r[4]] = arr_row_counts.get(r[4], 0) + 1
+
+        used_themes = set()
+        if temp_val is not None:
+            used_themes.add("buffer")
 
         for idx_r, (row_key, disp_lbl, vals, dim_type, base_name, coord_prefix) in enumerate(arr_rows_ordered):
             if idx_r in header_map:
@@ -9273,6 +10824,7 @@ class AdaptiveAnimationWidget(QWidget):
                 bitem = bdata["item"]
                 new_val = vals[i]
                 theme_key = _compute_cell_theme(base_name, dim_type, coord_prefix, i, new_count, n_rows_arr)
+                used_themes.add(theme_key)
                 coord_str = "".join(f"[{x}]" for x in (coord_prefix + (i,))) if dim_type != "1D" else f"[{i}]"
                 bitem.set_coord_label(coord_str)
                 bitem.set_theme(theme_key)
@@ -9289,6 +10841,7 @@ class AdaptiveAnimationWidget(QWidget):
                 for i in range(old_count, new_count):
                     val = vals[i]
                     theme_key = _compute_cell_theme(base_name, dim_type, coord_prefix, i, new_count, n_rows_arr)
+                    used_themes.add(theme_key)
                     coord_str = "".join(f"[{x}]" for x in (coord_prefix + (i,))) if dim_type != "1D" else f"[{i}]"
                     new_block = AnimatedArrayBlock(value=val, index=i, width=block_w, height=block_h, coord_label=coord_str)
                     new_block.set_theme(theme_key)
@@ -9301,6 +10854,7 @@ class AdaptiveAnimationWidget(QWidget):
                 self.array_rows[row_key]["blocks"] = blocks_list[:new_count]
                 for bdata in to_remove:
                     bdata["item"].set_theme("pivot")
+                    used_themes.add("pivot")
                     anim_group.addAnimation(CartoonAnimationHandler.animate_pop(bdata["item"], self.scene, duration=self.anim_duration))
 
             curr_y += block_h + (26.0 if dim_type == "1D" else 22.0)
@@ -9308,34 +10862,884 @@ class AdaptiveAnimationWidget(QWidget):
         self.active_animation_group = anim_group
         anim_group.start()
 
-        # 5. Компактна легенда станів (без інтерактивних елементів)
-        legend_entries = [
-            ("#33CCFF", "Елемент"),
-            ("#F1C40F", "Активний індекс"),
-            ("#E056FD", "Пара / обмін"),
-            ("#2ECC71", "Оновлено / збіг"),
-            ("#1ABC9C", "Діагональ"),
+        # 5. Динамічна контекстна легенда станів (лише фактично призначені теми)
+        theme_catalog = [
+            ("normal", "Базовий елемент"),
+            ("active", "Активний індекс"),
+            ("extremum", "Екстремум"),
+            ("selected", "Пара обміну"),
+            ("match", "Збіг / оновлення"),
+            ("pivot", "Опорний елемент"),
+            ("mid", "Середина діапазону"),
+            ("range", "Діапазон пошуку"),
+            ("out_range", "Поза діапазоном"),
+            ("diag_main", "Головна діагональ"),
+            ("diag_sec", "Побічна діагональ"),
+            ("above_diag", "Над головною діагоналлю"),
+            ("below_diag", "Під головною діагоналлю"),
+            ("buffer", "Буфер обміну"),
         ]
-        leg_x = label_x
+        legend_entries = [
+            (AnimatedArrayBlock.THEMES[t_key]["bg"], t_lbl)
+            for t_key, t_lbl in theme_catalog
+            if t_key in used_themes and t_key in AnimatedArrayBlock.THEMES
+        ]
+        leg_start_x = min(label_x, banner_x)
+        leg_x = leg_start_x
         leg_y = curr_y + 6.0
+        leg_max_x = leg_start_x + max(720.0, total_visual_w)
         for col_hex, leg_text in legend_entries:
+            lt = QGraphicsTextItem(leg_text)
+            lt.setDefaultTextColor(QColor("#2D3748"))
+            lt.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            item_w = 22.0 + lt.boundingRect().width() + 14.0
+            if leg_x > leg_start_x and (leg_x + item_w) > leg_max_x:
+                leg_x = leg_start_x
+                leg_y += 22.0
+
             sq = QGraphicsRectItem(leg_x, leg_y + 3.0, 12.0, 12.0)
             sq.setBrush(QBrush(QColor(col_hex)))
             sq.setPen(QPen(QColor("#2D3748"), 1.0))
             self.scene.addItem(sq)
             self.static_items.append(sq)
 
-            lt = QGraphicsTextItem(leg_text)
-            lt.setDefaultTextColor(QColor("#2D3748"))
-            lt.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
             lt.setPos(leg_x + 16.0, leg_y - 1.0)
             self.scene.addItem(lt)
             self.static_items.append(lt)
-            leg_x += 22.0 + lt.boundingRect().width() + 12.0
+            leg_x += item_w
 
         return int(leg_y + 28.0)
 
+
+    def _is_algorithmic_array(self, arr_name: str, arr_val, variables: dict, meta_info: dict) -> bool:
+        """Розрізняє 1D/2D/3D масиви для алгоритмічної сітки від звичайних Python-колекцій (list/tuple/dict/set)."""
+        if not isinstance(arr_val, list):
+            return False
+        if arr_val and isinstance(arr_val[0], list):
+            return True
+        name_l = (arr_name or "").lower()
+        if any(tok in name_l for tok in ("arr", "nums", "matrix", "grid", "vec", "mas", "data", "heap", "stack", "queue")):
+            return True
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        if exec_state.get("step_regions") or exec_state.get("active_regions") or exec_state.get("temp_val") is not None:
+            return True
+        if exec_state.get("pair_coords"):
+            return True
+        idx_keys = {"i", "j", "k", "r", "c", "row", "col", "low", "mid", "high", "pivot", "min_idx", "min_index", "max_idx", "max_index", "found_idx"}
+        if any(ik in variables for ik in idx_keys):
+            return True
+        return False
+
+    def _render_collections(self, variables: dict, meta_info: dict, cx: int, start_y: int) -> int:
+        """Візуалізація стандартних колекцій Python (list, tuple, dict, set/frozenset) із симетричним центруванням."""
+        curr_y = float(start_y)
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        active_indices = exec_state.get("active_indices") or {}
+        stmt_text = exec_state.get("stmt_text", "") or ""
+        step_num = exec_state.get("step_num", 0)
+
+        if step_num:
+            banner_txt = f"Крок {step_num}" + (f" | {stmt_text}" if stmt_text else "")
+            b_item = QGraphicsTextItem(banner_txt)
+            b_item.setDefaultTextColor(QColor("#1A202C"))
+            b_item.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            b_item.setPos(cx - b_item.boundingRect().width() / 2.0, curr_y)
+            self.scene.addItem(b_item)
+            self.static_items.append(b_item)
+            curr_y += max(26.0, float(b_item.boundingRect().height())) + 8.0
+
+        fm_val = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+        fm_title = QFontMetrics(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        fm_badge = QFontMetrics(QFont("Segoe UI", 8, QFont.Weight.Bold))
+
+        for name, val in variables.items():
+            if name.startswith("_"):
+                continue
+            if isinstance(val, list) and self._is_algorithmic_array(name, val, variables, meta_info):
+                continue
+            if not isinstance(val, (list, tuple, dict, set, frozenset)):
+                continue
+
+            # --- СЛОВНИК (dict): центрування контейнера, заголовка, фігурних дужок і бейджа відносно cx ---
+            if isinstance(val, dict):
+                title_str = f"Словник: {name} (пари ключ→значення: {len(val)})"
+                badge_str = "ключ ──▶ значення"
+                title_w = fm_title.horizontalAdvance(title_str)
+                badge_w = fm_badge.horizontalAdvance(badge_str) + 18.0
+
+                entries = list(val.items())
+                row_strs = []
+                max_key_w = 60.0
+                max_val_w = 60.0
+                for dk, dv in entries[:10]:
+                    ks = repr(dk)
+                    vs = repr(dv)
+                    if len(ks) > 18:
+                        ks = ks[:15] + "..."
+                    if len(vs) > 22:
+                        vs = vs[:19] + "..."
+                    row_strs.append((dk, ks, vs))
+                    max_key_w = max(max_key_w, float(fm_val.horizontalAdvance(ks)) + 28.0)
+                    max_val_w = max(max_val_w, float(fm_val.horizontalAdvance(vs)) + 24.0)
+
+                pair_row_w = max_key_w + 46.0 + max_val_w if row_strs else 180.0
+                inner_w = max(pair_row_w, title_w + 24.0, badge_w + 24.0, 260.0)
+                box_w = inner_w + 64.0
+                box_x = cx - box_w / 2.0
+
+                # Центрований заголовок над контейнером відносно cx
+                t_hdr = QGraphicsTextItem(title_str)
+                t_hdr.setDefaultTextColor(QColor("#C05621"))
+                t_hdr.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                t_hdr.setPos(cx - t_hdr.boundingRect().width() / 2.0, curr_y)
+                self.scene.addItem(t_hdr)
+                self.static_items.append(t_hdr)
+                curr_y += 24.0
+
+                # Центрований бейдж під заголовком відносно cx
+                b_rect = QGraphicsRectItem(cx - badge_w / 2.0, curr_y, badge_w, 20.0)
+                b_rect.setBrush(QBrush(QColor("#FEEBC8")))
+                b_rect.setPen(QPen(QColor("#DD6B20"), 1.2))
+                self.scene.addItem(b_rect)
+                self.static_items.append(b_rect)
+
+                b_txt = QGraphicsTextItem(badge_str)
+                b_txt.setDefaultTextColor(QColor("#9C4221"))
+                b_txt.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                b_txt.setPos(cx - b_txt.boundingRect().width() / 2.0, curr_y + 1.0)
+                self.scene.addItem(b_txt)
+                self.static_items.append(b_txt)
+                curr_y += 32.0
+
+                row_h = 32.0
+                rows_cnt = max(1, len(row_strs))
+                box_h = rows_cnt * row_h + 24.0
+
+                box_rect = QGraphicsRectItem(box_x, curr_y, box_w, box_h)
+                box_rect.setBrush(QBrush(QColor("#FFFAF0")))
+                box_rect.setPen(QPen(QColor("#DD6B20"), 2.0))
+                self.scene.addItem(box_rect)
+                self.static_items.append(box_rect)
+
+                # Симетричні фігурні дужки { та } зліва і справа всередині контейнера
+                brace_font = QFont("Consolas", 18, QFont.Weight.Bold)
+                lb = QGraphicsTextItem("{")
+                lb.setDefaultTextColor(QColor("#C05621"))
+                lb.setFont(brace_font)
+                lb.setPos(box_x + 8.0, curr_y + box_h / 2.0 - lb.boundingRect().height() / 2.0)
+                self.scene.addItem(lb)
+                self.static_items.append(lb)
+
+                rb = QGraphicsTextItem("}")
+                rb.setDefaultTextColor(QColor("#C05621"))
+                rb.setFont(brace_font)
+                rb.setPos(box_x + box_w - rb.boundingRect().width() - 8.0, curr_y + box_h / 2.0 - rb.boundingRect().height() / 2.0)
+                self.scene.addItem(rb)
+                self.static_items.append(rb)
+
+                active_key_val = None
+                for ak_name in ("k", "key", "cur_key"):
+                    if ak_name in variables:
+                        active_key_val = variables[ak_name]
+                        break
+
+                d_diff = (exec_state.get("dict_diffs") or {}).get(name, {})
+                d_added = set(d_diff.get("added", []))
+                d_updated = set(d_diff.get("updated", []))
+                d_removed = d_diff.get("removed", [])
+                d_op = exec_state.get("dict_op_info") or {}
+                checked_k = d_op.get("checked_key")
+                accessed_k = d_op.get("accessed_key")
+
+                if not row_strs:
+                    empty_t = QGraphicsTextItem("(порожній словник)")
+                    empty_t.setDefaultTextColor(QColor("#718096"))
+                    empty_t.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    empty_t.setPos(cx - empty_t.boundingRect().width() / 2.0, curr_y + box_h / 2.0 - 10.0)
+                    self.scene.addItem(empty_t)
+                    self.static_items.append(empty_t)
+                else:
+                    pairs_start_x = cx - pair_row_w / 2.0
+                    py = curr_y + 12.0
+                    for raw_k, ks, vs in row_strs:
+                        is_added = raw_k in d_added
+                        is_updated = raw_k in d_updated
+                        is_accessed = (accessed_k and accessed_k[0] == name and accessed_k[1] == raw_k)
+                        is_checked = (checked_k and checked_k[0] == name and checked_k[1] == raw_k)
+                        is_active_k = (active_key_val is not None and raw_k == active_key_val) or is_accessed or is_checked
+
+                        if is_added:
+                            k_bg, k_bd, v_bg, v_bd = "#C6F6D5", "#2F855A", "#C6F6D5", "#2F855A"
+                        elif is_updated:
+                            k_bg, k_bd, v_bg, v_bd = "#FEFCBF", "#B7791F", "#ECC94B", "#B7791F"
+                        elif is_active_k:
+                            k_bg, k_bd, v_bg, v_bd = "#FEFCBF", "#B7791F", "#C6F6D5", "#2F855A"
+                        else:
+                            k_bg, k_bd, v_bg, v_bd = "#FBD38D", "#C05621", "#FFFFFF", "#ED8936"
+
+                        k_rect = QGraphicsRectItem(pairs_start_x, py, max_key_w, 26.0)
+                        k_rect.setBrush(QBrush(QColor(k_bg)))
+                        k_rect.setPen(QPen(QColor(k_bd), 2.0 if (is_added or is_updated or is_active_k) else 1.6))
+                        self.scene.addItem(k_rect)
+                        self.static_items.append(k_rect)
+
+                        kt = QGraphicsTextItem(f"🔑 {ks}")
+                        kt.setDefaultTextColor(QColor("#1A202C"))
+                        kt.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                        kt.setPos(pairs_start_x + (max_key_w - kt.boundingRect().width()) / 2.0, py + 3.0)
+                        self.scene.addItem(kt)
+                        self.static_items.append(kt)
+
+                        arr_x1 = pairs_start_x + max_key_w + 4.0
+                        arr_x2 = arr_x1 + 38.0
+                        self._draw_arrow(arr_x1, py + 13.0, arr_x2, py + 13.0, color="#C05621", width=1.8)
+
+                        vx = arr_x2 + 4.0
+                        v_rect = QGraphicsRectItem(vx, py, max_val_w, 26.0)
+                        v_rect.setBrush(QBrush(QColor(v_bg)))
+                        v_rect.setPen(QPen(QColor(v_bd), 2.0 if (is_added or is_updated or is_active_k) else 1.6))
+                        self.scene.addItem(v_rect)
+                        self.static_items.append(v_rect)
+
+                        vt = QGraphicsTextItem(vs)
+                        vt.setDefaultTextColor(QColor("#1A202C"))
+                        vt.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                        vt.setPos(vx + (max_val_w - vt.boundingRect().width()) / 2.0, py + 3.0)
+                        self.scene.addItem(vt)
+                        self.static_items.append(vt)
+
+                        if is_added or is_updated or is_checked:
+                            op_lbl = "+ поява пари" if is_added else ("↻ оновлення" if is_updated else ("✓ ключ знайдено" if checked_k[2] else "✕ ключа немає"))
+                            ot = QGraphicsTextItem(op_lbl)
+                            ot.setDefaultTextColor(QColor("#276749" if is_added else ("#B7791F" if is_updated else "#2B6CB0")))
+                            ot.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                            ot.setPos(box_x + box_w + 8.0, py + 4.0)
+                            self.scene.addItem(ot)
+                            self.static_items.append(ot)
+
+                        py += row_h
+
+                curr_y += box_h + 6.0
+                if d_removed:
+                    rem_s = "✕ Видалено пару (стискання): " + ", ".join(repr(rk) for rk in d_removed[:3])
+                    rt = QGraphicsTextItem(rem_s)
+                    rt.setDefaultTextColor(QColor("#C53030"))
+                    rt.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                    rt.setPos(cx - rt.boundingRect().width() / 2.0, curr_y)
+                    self.scene.addItem(rt)
+                    self.static_items.append(rt)
+                    curr_y += 20.0
+                elif checked_k and checked_k[0] == name and not checked_k[2]:
+                    chk_t = QGraphicsTextItem(f"🔍 Перевірка ключа {repr(checked_k[1])}: відсутній (False)")
+                    chk_t.setDefaultTextColor(QColor("#C53030"))
+                    chk_t.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                    chk_t.setPos(cx - chk_t.boundingRect().width() / 2.0, curr_y)
+                    self.scene.addItem(chk_t)
+                    self.static_items.append(chk_t)
+                    curr_y += 20.0
+                curr_y += 18.0
+
+            # --- КОРТЕЖ (tuple): монолітна нерозривна фіолетова капсула ( ... ) 🔒 ---
+            elif isinstance(val, tuple):
+                items_list = list(val)
+                title_str = f"Кортеж: {name} (незмінний 🔒, довжина {len(items_list)})"
+                cell_w = max(62.0, max((float(fm_val.horizontalAdvance(repr(x))) + 20.0 for x in items_list[:12]), default=62.0))
+                cell_w = min(cell_w, 120.0)
+                total_cells_w = max(120.0, len(items_list[:12]) * cell_w)
+                box_w = max(total_cells_w + 76.0, float(fm_title.horizontalAdvance(title_str)) + 40.0)
+                box_x = cx - box_w / 2.0
+
+                t_hdr = QGraphicsTextItem(title_str)
+                t_hdr.setDefaultTextColor(QColor("#553C9A"))
+                t_hdr.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                t_hdr.setPos(cx - t_hdr.boundingRect().width() / 2.0, curr_y)
+                self.scene.addItem(t_hdr)
+                self.static_items.append(t_hdr)
+                curr_y += 24.0
+
+                box_h = 68.0
+                cap_rect = QGraphicsRectItem(box_x, curr_y, box_w, box_h)
+                cap_rect.setBrush(QBrush(QColor("#FAF5FF")))
+                cap_rect.setPen(QPen(QColor("#6B46C1"), 2.2))
+                self.scene.addItem(cap_rect)
+                self.static_items.append(cap_rect)
+
+                pfont = QFont("Consolas", 16, QFont.Weight.Bold)
+                lp = QGraphicsTextItem("(")
+                lp.setDefaultTextColor(QColor("#553C9A"))
+                lp.setFont(pfont)
+                lp.setPos(box_x + 10.0, curr_y + 8.0)
+                self.scene.addItem(lp)
+                self.static_items.append(lp)
+
+                rp = QGraphicsTextItem(") 🔒")
+                rp.setDefaultTextColor(QColor("#553C9A"))
+                rp.setFont(QFont("Consolas", 13, QFont.Weight.Bold))
+                rp.setPos(box_x + box_w - rp.boundingRect().width() - 8.0, curr_y + 12.0)
+                self.scene.addItem(rp)
+                self.static_items.append(rp)
+
+                cells_x0 = cx - total_cells_w / 2.0
+                for idx, elem in enumerate(items_list[:12]):
+                    ex = cells_x0 + idx * cell_w
+                    c_rect = QGraphicsRectItem(ex, curr_y + 10.0, cell_w, 34.0)
+                    c_rect.setBrush(QBrush(QColor("#E9D8FD")))
+                    c_rect.setPen(QPen(QColor("#6B46C1"), 1.6))
+                    self.scene.addItem(c_rect)
+                    self.static_items.append(c_rect)
+
+                    es = repr(elem)
+                    if len(es) > 12:
+                        es = es[:9] + "..."
+                    et = QGraphicsTextItem(es)
+                    et.setDefaultTextColor(QColor("#1A202C"))
+                    et.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    et.setPos(ex + (cell_w - et.boundingRect().width()) / 2.0, curr_y + 16.0)
+                    self.scene.addItem(et)
+                    self.static_items.append(et)
+
+                    it = QGraphicsTextItem(f"[{idx}]")
+                    it.setDefaultTextColor(QColor("#553C9A"))
+                    it.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                    it.setPos(ex + (cell_w - it.boundingRect().width()) / 2.0, curr_y + 45.0)
+                    self.scene.addItem(it)
+                    self.static_items.append(it)
+
+                curr_y += box_h + 24.0
+
+            # --- МНОЖИНА (set / frozenset): фішки без індексів у бірюзовому контейнері { ... } ---
+            elif isinstance(val, (set, frozenset)):
+                items_list = list(val)
+                kind_lbl = "Незмінна множина" if isinstance(val, frozenset) else "Множина"
+                title_str = f"{kind_lbl}: {name} (без індексів, унікальні: {len(items_list)})"
+                chip_gap = 10.0
+                chips_w = sum(max(48.0, float(fm_val.horizontalAdvance(repr(x))) + 22.0) for x in items_list[:12]) + max(0, len(items_list[:12]) - 1) * chip_gap
+                box_w = max(chips_w + 76.0, float(fm_title.horizontalAdvance(title_str)) + 40.0, 240.0)
+                box_x = cx - box_w / 2.0
+
+                t_hdr = QGraphicsTextItem(title_str)
+                t_hdr.setDefaultTextColor(QColor("#0F766E"))
+                t_hdr.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                t_hdr.setPos(cx - t_hdr.boundingRect().width() / 2.0, curr_y)
+                self.scene.addItem(t_hdr)
+                self.static_items.append(t_hdr)
+                curr_y += 24.0
+
+                box_h = 56.0
+                s_rect = QGraphicsRectItem(box_x, curr_y, box_w, box_h)
+                s_rect.setBrush(QBrush(QColor("#F0FDFA")))
+                s_pen = QPen(QColor("#0D9488"), 2.0)
+                s_pen.setStyle(Qt.PenStyle.DashLine)
+                s_rect.setPen(s_pen)
+                self.scene.addItem(s_rect)
+                self.static_items.append(s_rect)
+
+                bf = QFont("Consolas", 16, QFont.Weight.Bold)
+                lb = QGraphicsTextItem("{")
+                lb.setDefaultTextColor(QColor("#0F766E"))
+                lb.setFont(bf)
+                lb.setPos(box_x + 10.0, curr_y + 8.0)
+                self.scene.addItem(lb)
+                self.static_items.append(lb)
+
+                rb = QGraphicsTextItem("}")
+                rb.setDefaultTextColor(QColor("#0F766E"))
+                rb.setFont(bf)
+                rb.setPos(box_x + box_w - rb.boundingRect().width() - 10.0, curr_y + 8.0)
+                self.scene.addItem(rb)
+                self.static_items.append(rb)
+
+                cur_cx = cx - chips_w / 2.0
+                for elem in items_list[:12]:
+                    es = repr(elem)
+                    if len(es) > 14:
+                        es = es[:11] + "..."
+                    cw = max(48.0, float(fm_val.horizontalAdvance(es)) + 22.0)
+                    el_item = QGraphicsEllipseItem(cur_cx, curr_y + 11.0, cw, 34.0)
+                    el_item.setBrush(QBrush(QColor("#99F6E4")))
+                    el_item.setPen(QPen(QColor("#0F766E"), 1.6))
+                    self.scene.addItem(el_item)
+                    self.static_items.append(el_item)
+
+                    et = QGraphicsTextItem(es)
+                    et.setDefaultTextColor(QColor("#134E4A"))
+                    et.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    et.setPos(cur_cx + (cw - et.boundingRect().width()) / 2.0, curr_y + 18.0)
+                    self.scene.addItem(et)
+                    self.static_items.append(et)
+                    cur_cx += cw + chip_gap
+
+                s_diff = (exec_state.get("set_diffs") or {}).get(name, {})
+                s_added = set(s_diff.get("added", []))
+                s_removed = s_diff.get("removed", [])
+                s_dup = s_diff.get("ignored_dup")
+                s_op = exec_state.get("set_op_info") or {}
+
+                note_parts = ["Унікальні елементи без індексів"]
+                if s_added:
+                    note_parts.append(f"+ додано (поява): {', '.join(repr(x) for x in list(s_added)[:3])}")
+                if s_dup is not None:
+                    note_parts.append(f"⊘ дублікат ігноровано: {repr(s_dup)}")
+                if s_removed:
+                    note_parts.append(f"✕ видалено (стискання): {', '.join(repr(x) for x in s_removed[:3])}")
+                if s_op.get("membership") and s_op["membership"][0] == name:
+                    _, mel, mres = s_op["membership"]
+                    note_parts.append(f"🔍 належність {repr(mel)}: {'Так (True)' if mres else 'Ні (False)'}")
+
+                note_t = QGraphicsTextItem(" | ".join(note_parts))
+                note_t.setDefaultTextColor(QColor("#C53030" if s_removed else ("#B7791F" if s_dup is not None else "#285E61")))
+                note_t.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                note_t.setPos(cx - note_t.boundingRect().width() / 2.0, curr_y + box_h + 3.0)
+                self.scene.addItem(note_t)
+                self.static_items.append(note_t)
+                curr_y += box_h + 26.0
+
+                if s_op.get("op") and s_op.get("left") == name:
+                    op_txt = f"Операція над множинами: {s_op['left']}  {s_op['op']}  {s_op['right']}  ➔  {{{', '.join(repr(x) for x in s_op['result'])}}}"
+                    op_fm = QFontMetrics(QFont("Consolas", 9, QFont.Weight.Bold))
+                    op_w = max(300.0, float(op_fm.horizontalAdvance(op_txt)) + 28.0)
+                    op_rect = QGraphicsRectItem(cx - op_w / 2.0, curr_y, op_w, 28.0)
+                    op_rect.setBrush(QBrush(QColor("#E6FFFA")))
+                    op_rect.setPen(QPen(QColor("#285E61"), 1.6))
+                    self.scene.addItem(op_rect)
+                    self.static_items.append(op_rect)
+
+                    op_it = QGraphicsTextItem(op_txt)
+                    op_it.setDefaultTextColor(QColor("#1D4044"))
+                    op_it.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    op_it.setPos(cx - op_it.boundingRect().width() / 2.0, curr_y + 4.0)
+                    self.scene.addItem(op_it)
+                    self.static_items.append(op_it)
+                    curr_y += 36.0
+                else:
+                    curr_y += 10.0
+
+            # --- СПИСОК (list, не алгоритмічний масив): пунктирний зелений контейнер [ ... ] ---
+            elif isinstance(val, list):
+                items_list = list(val)
+                title_str = f"Список: {name} (змінний, елементів: {len(items_list)})"
+                cell_w = 64.0
+                gap = 8.0
+                total_cells_w = max(120.0, len(items_list[:12]) * (cell_w + gap) - gap)
+                box_w = max(total_cells_w + 76.0, float(fm_title.horizontalAdvance(title_str)) + 40.0)
+                box_x = cx - box_w / 2.0
+
+                t_hdr = QGraphicsTextItem(title_str)
+                t_hdr.setDefaultTextColor(QColor("#276749"))
+                t_hdr.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+                t_hdr.setPos(cx - t_hdr.boundingRect().width() / 2.0, curr_y)
+                self.scene.addItem(t_hdr)
+                self.static_items.append(t_hdr)
+                curr_y += 24.0
+
+                box_h = 68.0
+                l_rect = QGraphicsRectItem(box_x, curr_y, box_w, box_h)
+                l_rect.setBrush(QBrush(QColor("#F0FFF4")))
+                l_pen = QPen(QColor("#2F855A"), 2.0)
+                l_pen.setStyle(Qt.PenStyle.DashLine)
+                l_rect.setPen(l_pen)
+                self.scene.addItem(l_rect)
+                self.static_items.append(l_rect)
+
+                bf = QFont("Consolas", 16, QFont.Weight.Bold)
+                lb = QGraphicsTextItem("[")
+                lb.setDefaultTextColor(QColor("#276749"))
+                lb.setFont(bf)
+                lb.setPos(box_x + 10.0, curr_y + 8.0)
+                self.scene.addItem(lb)
+                self.static_items.append(lb)
+
+                rb = QGraphicsTextItem("]")
+                rb.setDefaultTextColor(QColor("#276749"))
+                rb.setFont(bf)
+                rb.setPos(box_x + box_w - rb.boundingRect().width() - 10.0, curr_y + 8.0)
+                self.scene.addItem(rb)
+                self.static_items.append(rb)
+
+                active_idx = active_indices.get("i", active_indices.get("idx", active_indices.get("pos")))
+                cells_x0 = cx - total_cells_w / 2.0
+                for idx, elem in enumerate(items_list[:12]):
+                    ex = cells_x0 + idx * (cell_w + gap)
+                    is_act = (active_idx == idx)
+                    c_rect = QGraphicsRectItem(ex, curr_y + 10.0, cell_w, 34.0)
+                    c_rect.setBrush(QBrush(QColor("#FEFCBF" if is_act else "#C6F6D5")))
+                    c_rect.setPen(QPen(QColor("#B7791F" if is_act else "#2F855A"), 2.0 if is_act else 1.6))
+                    self.scene.addItem(c_rect)
+                    self.static_items.append(c_rect)
+
+                    es = repr(elem)
+                    if len(es) > 10:
+                        es = es[:7] + "..."
+                    et = QGraphicsTextItem(es)
+                    et.setDefaultTextColor(QColor("#1A202C"))
+                    et.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+                    et.setPos(ex + (cell_w - et.boundingRect().width()) / 2.0, curr_y + 16.0)
+                    self.scene.addItem(et)
+                    self.static_items.append(et)
+
+                    it = QGraphicsTextItem(f"[{idx}]" + (" ▲" if is_act else ""))
+                    it.setDefaultTextColor(QColor("#B7791F" if is_act else "#276749"))
+                    it.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                    it.setPos(ex + (cell_w - it.boundingRect().width()) / 2.0, curr_y + 45.0)
+                    self.scene.addItem(it)
+                    self.static_items.append(it)
+
+                curr_y += box_h + 24.0
+
+        return int(curr_y)
+
+    def _compute_live_metrics(self, variables: dict, meta_info: dict) -> list:
+        """Спільна жива смуга обчислених метрик для всіх тем: зчитує лише реально виконувані обчислення."""
+        parts = []
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        active_indices = exec_state.get("active_indices") or {}
+        events = (meta_info or {}).get("exec_events") or []
+        stmt_text = (exec_state.get("stmt_text") or "").lower()
+        all_stmts = " ".join(
+            [stmt_text] + [str(ev.get("stmt", "")).lower() for ev in events]
+        )
+
+        # 1. Активні індекси
+        idx_summary = []
+        for k in ("i", "j", "k", "r", "c", "row", "col", "low", "mid", "high", "pivot"):
+            if k in active_indices:
+                idx_summary.append(f"{k}={active_indices[k]}")
+        if idx_summary:
+            parts.append(f"Індекси: {', '.join(idx_summary)}")
+
+        # 2. Реальні числові/накопичувальні змінні з пам'яті
+        seen_keys = set()
+        for k, v in (variables or {}).items():
+            if k.startswith("_") or isinstance(v, (list, tuple, dict, set, frozenset)) or isinstance(v, bool):
+                continue
+            kl = k.lower()
+            if isinstance(v, (int, float)):
+                v_str = f"{v:.2f}" if isinstance(v, float) and not v.is_integer() else str(v)
+                if any(w in kl for w in ("sum", "total", "acc", "suma")) or kl == "s":
+                    parts.append(f"Сума ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif any(w in kl for w in ("avg", "mean", "average", "ser")):
+                    parts.append(f"Середнє ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif any(w in kl for w in ("prod", "product", "dob", "fact")):
+                    parts.append(f"Добуток ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif any(w in kl for w in ("count", "counter", "cnt", "matched", "swaps", "comparisons")):
+                    parts.append(f"Лічильник ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif kl in ("min_val", "min_value", "minimum", "current_min", "mn"):
+                    parts.append(f"Мінімум ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif kl in ("max_val", "max_value", "maximum", "current_max", "mx"):
+                    parts.append(f"Максимум ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif kl in ("found_idx", "found_index", "result_idx"):
+                    parts.append(f"Позиція ({k}): {v_str}")
+                    seen_keys.add(k)
+                elif kl in ("res", "result", "ans", "answer", "val", "value", "temp", "tmp"):
+                    parts.append(f"Значення ({k}): {v_str}")
+                    seen_keys.add(k)
+
+        # 3. Діапазон пошуку або інтервал
+        if "low" in active_indices and "high" in active_indices:
+            rng_txt = f"Діапазон: [{active_indices['low']}...{active_indices['high']}]"
+            if "mid" in active_indices:
+                rng_txt += f" | середина: {active_indices['mid']}"
+            parts.append(rng_txt)
+
+        # 4. Кількість елементів та фактичні агрегати колекцій (якщо в коді є відповідні операції)
+        colls = [
+            (k, v) for k, v in (variables or {}).items()
+            if not k.startswith("_") and isinstance(v, (list, tuple, dict, set, frozenset))
+        ]
+        if colls:
+            cname, cval = colls[0]
+            if isinstance(cval, list) and cval and isinstance(cval[0], list):
+                total_cells = sum(len(r) if isinstance(r, list) else 1 for r in cval)
+                parts.append(f"Комірок ({cname}): {total_cells}")
+            else:
+                parts.append(f"Елементів ({cname}): {len(cval)}")
+
+            flat_nums = []
+            if isinstance(cval, (list, tuple, set, frozenset)):
+                for item in cval:
+                    if isinstance(item, (int, float)) and not isinstance(item, bool):
+                        flat_nums.append(item)
+                    elif isinstance(item, list):
+                        for sub in item:
+                            if isinstance(sub, (int, float)) and not isinstance(sub, bool):
+                                flat_nums.append(sub)
+            if flat_nums:
+                if "sum(" in all_stmts and not any("Сума" in p for p in parts):
+                    parts.append(f"Сума: {sum(flat_nums)}")
+                if ("min(" in all_stmts or "max(" in all_stmts) and not any("Мінімум" in p for p in parts):
+                    parts.append(f"Діапазон: [{min(flat_nums)}..{max(flat_nums)}]")
+
+        # 5. Проміжне / підсумкове обчислене значення виразу або повернення функції
+        lret = exec_state.get("last_func_return")
+        if lret and lret.get("value") is not None:
+            rv = repr(lret["value"])
+            if len(rv) > 20:
+                rv = rv[:17] + "..."
+            parts.append(f"Повернення {lret.get('func', 'func')}(): {rv}")
+        elif exec_state.get("expr_val") is not None:
+            ev = repr(exec_state["expr_val"])
+            if len(ev) > 20:
+                ev = ev[:17] + "..."
+            parts.append(f"Обчислено: {ev}")
+
+        return parts
+
+    def _draw_shared_metrics_bar(self, variables: dict, meta_info: dict, cx: int, y: int) -> int:
+        """Малює спільну плоску живу смугу обчислених метрик у верхній частині сцени."""
+        parts = self._compute_live_metrics(variables, meta_info)
+        if not parts:
+            return y
+        metrics_str = " | ".join(parts)
+        bar_w = 720.0
+        fm = QFontMetrics(QFont("Consolas", 9, QFont.Weight.Bold))
+        txt_w = float(fm.horizontalAdvance(metrics_str))
+        box_w = min(820.0, max(360.0, txt_w + 32.0))
+        bx = cx - box_w / 2.0
+
+        t_item = QGraphicsTextItem(metrics_str)
+        t_item.setDefaultTextColor(QColor("#0F766E"))
+        t_item.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        if txt_w > box_w - 24.0:
+            t_item.setTextWidth(box_w - 24.0)
+        th = max(24.0, float(t_item.boundingRect().height()) + 8.0)
+
+        rect = QGraphicsRectItem(bx, y, box_w, th)
+        rect.setBrush(QBrush(QColor("#F0FDFA")))
+        rect.setPen(QPen(QColor("#0D9488"), 1.3))
+        self.scene.addItem(rect)
+        self.static_items.append(rect)
+
+        t_item.setPos(cx - min(txt_w, box_w - 24.0) / 2.0, y + 4.0)
+        self.scene.addItem(t_item)
+        self.static_items.append(t_item)
+        return int(y + th + 12.0)
+
+    def _draw_universal_live_pipeline(self, variables: dict, meta_info: dict, cx: int, y: int) -> int:
+        """Універсальний плоский живий конвеєр для будь-якого процесу в коді:
+        Активний рядок -> Пам'ять (було -> стало) -> Результат обчислення й виводу -> Історія виконання.
+        """
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        events = (meta_info or {}).get("exec_events") or []
+        var_diffs = exec_state.get("var_diffs") or {}
+        step_num = exec_state.get("step_num", 0)
+        lineno = exec_state.get("lineno", 0)
+        stmt = exec_state.get("stmt_text", "") or ""
+        ctx_kind = exec_state.get("ctx_kind", "step")
+        ctx_labels = {
+            "assign": "Оновлення пам’яті",
+            "func_enter": "Вхід у функцію",
+            "loop_enter": "Вхід у цикл",
+            "loop_iter": "Ітерація циклу",
+            "cond_true": "Умова: Так",
+            "cond_false": "Умова: Ні",
+            "cond_check": "Перевірка умови",
+            "step": "Виконання інструкції",
+        }
+        ctx_lbl = ctx_labels.get(ctx_kind, "Виконання коду")
+
+        # 1. Активний рядок коду
+        pw = 640.0
+        px = cx - pw / 2.0
+        hdr_title = QGraphicsTextItem("⚙️ Живий конвеєр виконання коду")
+        hdr_title.setDefaultTextColor(QColor("#1A365D"))
+        hdr_title.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+        hdr_title.setPos(cx - hdr_title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(hdr_title)
+        self.static_items.append(hdr_title)
+        y += 28
+
+        step_str = f"Крок {step_num} | Рядок {lineno} | {ctx_lbl}" + (f" | {stmt}" if stmt else "")
+        if len(step_str) > 84:
+            step_str = step_str[:81] + "..."
+        r_step = QGraphicsRectItem(px, y, pw, 34)
+        r_step.setBrush(QBrush(QColor("#EBF8FF")))
+        r_step.setPen(QPen(QColor("#2B6CB0"), 1.6))
+        self.scene.addItem(r_step)
+        self.static_items.append(r_step)
+
+        t_step = QGraphicsTextItem(step_str)
+        t_step.setDefaultTextColor(QColor("#1A202C"))
+        t_step.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        t_step.setPos(cx - t_step.boundingRect().width() / 2.0, y + 7)
+        self.scene.addItem(t_step)
+        self.static_items.append(t_step)
+        y += 34
+
+        self._draw_arrow(cx, y, cx, y + 20, color="#2B6CB0", width=1.8)
+        y += 22
+
+        # 2. Картки змін у пам'яті ("було -> стало")
+        vis_vars = [(k, v) for k, v in (variables or {}).items() if not k.startswith("_") and not isinstance(v, (list, tuple, dict, set, frozenset))]
+        if vis_vars:
+            mem_lbl = QGraphicsTextItem("Пам’ять (стан та перехід «було → стало»)")
+            mem_lbl.setDefaultTextColor(QColor("#2D3748"))
+            mem_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            mem_lbl.setPos(cx - mem_lbl.boundingRect().width() / 2.0, y)
+            self.scene.addItem(mem_lbl)
+            self.static_items.append(mem_lbl)
+            y += 22
+
+            cols = 3
+            cw, ch, gap = 200.0, 52.0, 14.0
+            shown = vis_vars[:9]
+            rows = (len(shown) + cols - 1) // cols
+            for r_i in range(rows):
+                row_items = shown[r_i * cols:(r_i + 1) * cols]
+                row_w = len(row_items) * cw + (len(row_items) - 1) * gap
+                rx0 = cx - row_w / 2.0
+                for c_i, (vn, vv) in enumerate(row_items):
+                    cx_card = rx0 + c_i * (cw + gap)
+                    diff = var_diffs.get(vn)
+                    if diff and diff.get("kind") == "added":
+                        bg, bd, tag = "#C6F6D5", "#2F855A", "створено"
+                        val_txt = repr(vv)
+                    elif diff and diff.get("kind") == "changed":
+                        bg, bd, tag = "#FEFCBF", "#B7791F", "було → стало"
+                        old_s = repr(diff.get("old"))
+                        new_s = repr(vv)
+                        if len(old_s) > 10:
+                            old_s = old_s[:7] + "..."
+                        if len(new_s) > 12:
+                            new_s = new_s[:9] + "..."
+                        val_txt = f"{old_s} → {new_s}"
+                    else:
+                        bg, bd, tag = "#FFFFFF", "#CBD5E0", "без змін"
+                        val_txt = repr(vv)
+                    if len(val_txt) > 24:
+                        val_txt = val_txt[:21] + "..."
+
+                    card = QGraphicsRectItem(cx_card, y, cw, ch)
+                    card.setBrush(QBrush(QColor(bg)))
+                    card.setPen(QPen(QColor(bd), 2.0 if diff else 1.4))
+                    self.scene.addItem(card)
+                    self.static_items.append(card)
+
+                    tn = QGraphicsTextItem(f"{vn}  [{tag}]")
+                    tn.setDefaultTextColor(QColor("#2D3748"))
+                    tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                    tn.setPos(cx_card + 8, y + 4)
+                    self.scene.addItem(tn)
+                    self.static_items.append(tn)
+
+                    tv = QGraphicsTextItem(val_txt)
+                    tv.setDefaultTextColor(QColor("#000000"))
+                    tv.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+                    tv.setPos(cx_card + 8, y + 24)
+                    self.scene.addItem(tv)
+                    self.static_items.append(tv)
+                y += int(ch + 10.0)
+
+            self._draw_arrow(cx, y, cx, y + 20, color="#2F855A", width=1.8)
+            y += 22
+
+        # 3. Фактичний результат обчислення й консольного виводу
+        half_w = 312.0
+        gap_b = 16.0
+        bx_left = cx - half_w - gap_b / 2.0
+        bx_right = cx + gap_b / 2.0
+
+        lret = exec_state.get("last_func_return")
+        expr_v = exec_state.get("expr_val")
+        expr_t = exec_state.get("expr_text", "")
+        if lret is not None:
+            comp_str = f"{lret.get('func', 'func')}() ➔ {repr(lret.get('value'))}"
+        elif expr_v is not None:
+            comp_str = f"{expr_t[:20]} ➔ {repr(expr_v)}" if expr_t else repr(expr_v)
+        elif vis_vars:
+            last_k, last_v = vis_vars[-1]
+            comp_str = f"{last_k} = {repr(last_v)}"
+        else:
+            comp_str = "(очікування обчислення)"
+        if len(comp_str) > 36:
+            comp_str = comp_str[:33] + "..."
+
+        r_comp = QGraphicsRectItem(bx_left, y, half_w, 54)
+        r_comp.setBrush(QBrush(QColor("#F0FFF4")))
+        r_comp.setPen(QPen(QColor("#2F855A"), 1.6))
+        self.scene.addItem(r_comp)
+        self.static_items.append(r_comp)
+
+        tc1 = QGraphicsTextItem("Результат обчислення:")
+        tc1.setDefaultTextColor(QColor("#276749"))
+        tc1.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        tc1.setPos(bx_left + 10, y + 5)
+        self.scene.addItem(tc1)
+        self.static_items.append(tc1)
+
+        tc2 = QGraphicsTextItem(comp_str)
+        tc2.setDefaultTextColor(QColor("#1A202C"))
+        tc2.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        tc2.setPos(bx_left + 10, y + 25)
+        self.scene.addItem(tc2)
+        self.static_items.append(tc2)
+
+        out_s = exec_state.get("step_stdout") or exec_state.get("accumulated_stdout") or "(виводу ще немає)"
+        out_s = out_s.splitlines()[-1] if out_s else "(виводу ще немає)"
+        if len(out_s) > 36:
+            out_s = out_s[:33] + "..."
+
+        r_out = QGraphicsRectItem(bx_right, y, half_w, 54)
+        r_out.setBrush(QBrush(QColor("#F7FAFC")))
+        r_out.setPen(QPen(QColor("#4A5568"), 1.6))
+        self.scene.addItem(r_out)
+        self.static_items.append(r_out)
+
+        to1 = QGraphicsTextItem("Вивід у консоль (stdout):")
+        to1.setDefaultTextColor(QColor("#2D3748"))
+        to1.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        to1.setPos(bx_right + 10, y + 5)
+        self.scene.addItem(to1)
+        self.static_items.append(to1)
+
+        to2 = QGraphicsTextItem(out_s)
+        to2.setDefaultTextColor(QColor("#1A202C"))
+        to2.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        to2.setPos(bx_right + 10, y + 25)
+        self.scene.addItem(to2)
+        self.static_items.append(to2)
+        y += 68
+
+        # 4. Жива покрокова історія виконання знизу
+        if events:
+            hist_lbl = QGraphicsTextItem("Покрокова історія виконання")
+            hist_lbl.setDefaultTextColor(QColor("#4A5568"))
+            hist_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            hist_lbl.setPos(px, y)
+            self.scene.addItem(hist_lbl)
+            self.static_items.append(hist_lbl)
+            y += 18
+            for ev in events[-5:]:
+                ev_s = f"#{ev.get('step', '')} L{ev.get('lineno', '')}: {ev.get('stmt', '')}"
+                if ev.get("changes"):
+                    ev_s += "  |  " + ", ".join(ev["changes"])
+                elif ev.get("stdout"):
+                    ev_s += "  |  out: " + ev["stdout"]
+                if len(ev_s) > 86:
+                    ev_s = ev_s[:83] + "..."
+                is_cur = (ev.get("step") == step_num)
+                r_ev = QGraphicsRectItem(px, y, pw, 22)
+                r_ev.setBrush(QBrush(QColor("#FEFCBF" if is_cur else "#FFFFFF")))
+                r_ev.setPen(QPen(QColor("#B7791F" if is_cur else "#E2E8F0"), 1.0))
+                self.scene.addItem(r_ev)
+                self.static_items.append(r_ev)
+
+                t_ev = QGraphicsTextItem(ev_s)
+                t_ev.setDefaultTextColor(QColor("#1A202C"))
+                t_ev.setFont(QFont("Consolas", 8, QFont.Weight.Bold if is_cur else QFont.Weight.Normal))
+                t_ev.setPos(px + 8, y + 2)
+                self.scene.addItem(t_ev)
+                self.static_items.append(t_ev)
+                y += 24
+        return y
+
     def update_variables(self, variables: dict, meta_info: dict):
+        self._last_meta_info = meta_info
         self._clear_static_items()
 
         has_classes = bool(meta_info.get("classes"))
@@ -9346,10 +11750,24 @@ class AdaptiveAnimationWidget(QWidget):
         primary = meta_info.get("primary_structure")
 
         cx = max(380, self.view.width() // 2)
-        y = 30
+        y = 26
 
-        has_any_array = any(isinstance(v, list) and not k.startswith("_") for k, v in variables.items())
-        if has_any_array and not meta_info.get("is_simple_math"):
+        # Спільна жива смуга обчислених метрик для всіх тем
+        y = self._draw_shared_metrics_bar(variables, meta_info, cx, y)
+
+        has_algo_array = any(
+            isinstance(v, list) and not k.startswith("_") and self._is_algorithmic_array(k, v, variables, meta_info)
+            for k, v in variables.items()
+        )
+        has_collection = any(
+            not k.startswith("_") and (
+                isinstance(v, (tuple, dict, set, frozenset)) or
+                (isinstance(v, list) and not self._is_algorithmic_array(k, v, variables, meta_info))
+            )
+            for k, v in variables.items()
+        )
+
+        if has_algo_array:
             y = self._render_multidim_arrays(variables, meta_info, cx, y)
             list_entry = True
         else:
@@ -9364,14 +11782,26 @@ class AdaptiveAnimationWidget(QWidget):
                 self.scene.removeItem(self.array_title_item)
                 self.array_title_item = None
 
-        # Якщо це проста математична дія або відсутні підтримувані структури (масиви, цикли, умови, класи, файли),
-        # залишаємо візуалізатор у нейтральному неактивному стані без хибних повідомлень про масив
-        if meta_info.get("is_simple_math") or not (has_files or has_classes or has_loops or has_conditionals or list_entry):
-            return
+        if has_collection:
+            y = self._render_collections(variables, meta_info, cx, y)
+            list_entry = True
 
         if has_files:
             self._draw_file_pipeline(file_info, variables, cx, y)
         elif has_classes:
+            self._clear_static_items()
+            self._clear_multidim_array_layer()
+            if self.current_array_blocks:
+                for b in self.current_array_blocks:
+                    if b.scene() == self.scene:
+                        self.scene.removeItem(b)
+                self.current_array_blocks.clear()
+            if self.array_title_item and self.array_title_item.scene() == self.scene:
+                self.scene.removeItem(self.array_title_item)
+                self.array_title_item = None
+
+            y = self._draw_shared_metrics_bar(variables, meta_info, cx, 26)
+
             title = QGraphicsTextItem("Ієрархія класів (ООП)")
             title.setDefaultTextColor(QColor("#004085"))
             title.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
@@ -9380,6 +11810,9 @@ class AdaptiveAnimationWidget(QWidget):
             self.static_items.append(title)
 
             self._draw_class_tree(meta_info["classes"], meta_info.get("relations", []), y + 20, cx, meta_info.get("class_details", {}), variables)
+
+        elif (meta_info or {}).get("dict_process") and (meta_info["dict_process"].get("kind") in ("safe_get", "freq_count", "dict_filter", "safe_pop")):
+            self._draw_dict_process_flowchart(meta_info["dict_process"], variables, cx, y, meta_info)
 
         elif primary == "conditional" or (has_conditionals and not has_loops):
             cond_chains = meta_info.get("conditionals", [])
@@ -9411,54 +11844,19 @@ class AdaptiveAnimationWidget(QWidget):
                 else:
                     self._draw_conditional_flowchart(cond_chains[0], variables, cx, y)
 
-        else:
-            var_w, var_h = 140, 42
-            spacing = 35
-            prev_center = None
-
-            non_list_vars = {k: v for k, v in variables.items() if not isinstance(v, list)}
-
-            if not non_list_vars:
+        elif not list_entry:
+            exec_state = (meta_info or {}).get("array_exec_state") or {}
+            events = (meta_info or {}).get("exec_events") or []
+            if not (variables or events or exec_state.get("expr_val") is not None or exec_state.get("step_stdout")):
                 return
-
-            for name, val in non_list_vars.items():
-                vx = cx - var_w / 2
-                rect = QGraphicsRectItem(vx, y, var_w, var_h)
-                rect.setBrush(QBrush(QColor("#BEE3F8")))
-                rect.setPen(QPen(QColor("#2B6CB0"), 1.8))
-                self.scene.addItem(rect)
-                self.static_items.append(rect)
-
-                val_str = str(val)
-                if hasattr(val, '__class__') and val.__class__.__name__ not in ('int', 'float', 'str', 'bool'):
-                    val_str = f"<{val.__class__.__name__}>"
-
-                vt = QGraphicsTextItem(f"{name} = {val_str}")
-                vt.setDefaultTextColor(QColor("#000000"))
-                vt.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
-                vt.setPos(vx + 10, y + 10)
-                self.scene.addItem(vt)
-                self.static_items.append(vt)
-
-                desc = self.VARIABLE_TERMS.get(name, "Локальна змінна")
-                side_lbl = QGraphicsTextItem(f"◀ {desc}")
-                side_lbl.setDefaultTextColor(QColor("#4A5568"))
-                side_lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-                side_lbl.setPos(vx + var_w + 10, y + 10)
-                self.scene.addItem(side_lbl)
-                self.static_items.append(side_lbl)
-
-                if prev_center:
-                    self._draw_arrow(prev_center[0], prev_center[1], vx + var_w / 2, y)
-
-                prev_center = (vx + var_w / 2, y + var_h)
-                y += var_h + spacing
+            self._draw_universal_live_pipeline(variables, meta_info, cx, y)
 
         # Автопідстроювання сцени під всі згенеровані елементи без зрізання
         rect_items = self.scene.itemsBoundingRect()
         if not rect_items.isNull():
-            self.scene.setSceneRect(rect_items.adjusted(-50, -40, 70, 50))
-            self.view.ensureVisible(rect_items, 30, 30)
+            self.scene.setSceneRect(rect_items.adjusted(-80, -40, 80, 50))
+            if self.view.viewport().width() > 20 and self.view.viewport().height() > 20:
+                self.view.fitInView(rect_items.adjusted(-55, -35, 55, 35), Qt.AspectRatioMode.KeepAspectRatio)
 
 class OutputTextEdit(QPlainTextEdit):
     input_submitted = pyqtSignal(str)
@@ -11574,7 +13972,7 @@ class NotebookCellWidget(QWidget):
         if self.notebook.main_window:
             mw = self.notebook.main_window
             if hasattr(mw, "animation_widget") and mw.animation_widget:
-                if is_simple_math_code(code):
+                if not code.strip():
                     mw.animation_widget.set_neutral_idle_state()
                 else:
                     meta_info = extract_code_meta_info(code)
@@ -18481,7 +20879,7 @@ class CodeDiagramDialog(QDialog):
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 QTreeWidgetItem(self.tree, [f"{node.name}()", "Function", str(node.lineno)])
                 self.scene.addRect(x, y, 180, 36, QPen(QColor("#6aab73"), 1.2), QBrush(QColor("#2b2d30")))
-                ft = self.scene.addText(f"def {node.name}()", QFont("Consolas", 8.5))
+                ft = self.scene.addText(f"def {node.name}()", QFont("Consolas", 9))
                 ft.setDefaultTextColor(QColor("#dfe1e5"))
                 ft.setPos(x + 8, y + 7)
                 x += 205
@@ -28312,6 +30710,7 @@ def _install_bookmarks_extension():
                 selected_paths = [p]
 
         # Тимчасово підміняємо QMenu.exec, щоб збагатити меню перед показом
+        orig_exec_descr = QMenu.__dict__.get("exec")
         orig_exec = QMenu.exec
         mw = self
 
@@ -28353,7 +30752,10 @@ def _install_bookmarks_extension():
         try:
             _orig_tree_menu(self, point)
         finally:
-            QMenu.exec = orig_exec
+            if orig_exec_descr is not None:
+                QMenu.exec = orig_exec_descr
+            elif "exec" in QMenu.__dict__:
+                delattr(QMenu, "exec")
 
     # --- Синхронізація контексту закладок при перемиканні Git-гілок ---
     def _bm_refresh_git_branch_status(self):
@@ -28891,7 +31293,7 @@ def _install_ide_enhancements():
             self.view.resetTransform()
             rect = self.scene.itemsBoundingRect()
             if not rect.isEmpty():
-                self.view.fitInView(rect.adjusted(-20, -20, 20, 20), Qt.AspectRatioMode.KeepAspectRatio)
+                self.view.fitInView(rect.adjusted(-55, -35, 55, 35), Qt.AspectRatioMode.KeepAspectRatio)
 
         AdaptiveAnimationWidget.__init__ = _enh_anim_init
         AdaptiveAnimationWidget.eventFilter = _enh_event_filter
@@ -30314,7 +32716,10 @@ def _install_screens_01_13_extension():
 
         # 1. Pygame
         if "pygame" in imports or "pygame." in code_str:
-            pg = {"kind": "pygame", "w": 600, "h": 400, "x": 62, "y": 70, "rw": 46, "rh": 28, "speed": 24, "bg": "200,200", "fps": 30}
+            pg = {"kind": "pygame", "w": 600, "h": 400, "x": 62, "y": 70, "rw": 46, "rh": 28,
+                  "speed": 24, "bg": "(200, 200, 200)", "fps": 30, "shapes": [], "has_collision": False}
+            if "colliderect" in code_str or "collide" in code_str:
+                pg["has_collision"] = True
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name):
                     vn = n.targets[0].id.lower()
@@ -30326,17 +32731,26 @@ def _install_screens_01_13_extension():
                         elif vn in ("h", "height", "rh"): pg["rh"] = int(val)
                         elif vn in ("speed", "vel", "dx", "dy"): pg["speed"] = int(val)
                         elif vn == "fps": pg["fps"] = int(val)
+                    elif isinstance(val, tuple) and len(val) == 3 and "bg" in vn:
+                        pg["bg"] = str(val)
                 elif isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute):
                     if n.func.attr == "set_mode" and n.args:
                         sz = _safe_lit(n.args[0])
                         if isinstance(sz, (tuple, list)) and len(sz) >= 2:
                             pg["w"], pg["h"] = int(sz[0]), int(sz[1])
+                    elif n.func.attr == "fill" and n.args:
+                        fv = _safe_lit(n.args[0])
+                        if fv is not None:
+                            pg["bg"] = str(fv)
+                    elif n.func.attr in ("rect", "circle", "ellipse"):
+                        pg["shapes"].append(n.func.attr)
             return pg
 
         # 2. Matplotlib
         if "matplotlib" in imports or "plt." in code_str:
-            mp = {"kind": "matplotlib", "x": [1, 2, 3, 4, 5], "y": [2, 5, 3, 7, 4],
-                  "color": "'r'", "ls": "'--'", "lw": "3", "marker": "'o'", "grid": "False", "filename": "None", "to_file": False}
+            mp = {"kind": "matplotlib", "chart_type": "plot", "x": [1, 2, 3, 4, 5], "y": [2, 5, 3, 7, 4],
+                  "color": "'r'", "ls": "'--'", "lw": "3", "marker": "'o'", "grid": "False",
+                  "title": "", "xlabel": "", "ylabel": "", "filename": "None", "to_file": False}
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name):
                     vn = n.targets[0].id
@@ -30344,10 +32758,15 @@ def _install_screens_01_13_extension():
                     if vn == "x" and isinstance(val, list) and val: mp["x"] = val
                     elif vn == "y" and isinstance(val, list) and val: mp["y"] = val
                 elif isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute):
-                    if n.func.attr == "plot":
+                    fn = n.func.attr
+                    if fn in ("plot", "bar", "barh", "scatter"):
+                        mp["chart_type"] = "bar" if fn in ("bar", "barh") else ("scatter" if fn == "scatter" else "plot")
                         if len(n.args) >= 2:
                             vx, vy = _safe_lit(n.args[0]), _safe_lit(n.args[1])
                             if isinstance(vx, list): mp["x"] = vx
+                            if isinstance(vy, list): mp["y"] = vy
+                        elif len(n.args) == 1:
+                            vy = _safe_lit(n.args[0])
                             if isinstance(vy, list): mp["y"] = vy
                         for kw in n.keywords:
                             kv = _safe_lit(kw.value)
@@ -30355,10 +32774,19 @@ def _install_screens_01_13_extension():
                             elif kw.arg in ("linestyle", "ls") and kv is not None: mp["ls"] = repr(kv)
                             elif kw.arg in ("linewidth", "lw") and kv is not None: mp["lw"] = str(kv)
                             elif kw.arg == "marker" and kv is not None: mp["marker"] = repr(kv)
-                    elif n.func.attr == "grid" and n.args:
+                    elif fn == "grid" and n.args:
                         gv = _safe_lit(n.args[0])
                         if gv is not None: mp["grid"] = str(bool(gv))
-                    elif n.func.attr == "savefig" and n.args:
+                    elif fn == "title" and n.args:
+                        tv = _safe_lit(n.args[0])
+                        if tv is not None: mp["title"] = str(tv)
+                    elif fn == "xlabel" and n.args:
+                        xv = _safe_lit(n.args[0])
+                        if xv is not None: mp["xlabel"] = str(xv)
+                    elif fn == "ylabel" and n.args:
+                        yv = _safe_lit(n.args[0])
+                        if yv is not None: mp["ylabel"] = str(yv)
+                    elif fn == "savefig" and n.args:
                         fv = _safe_lit(n.args[0])
                         mp["filename"] = repr(fv) if fv is not None else "'plot.png'"
                         mp["to_file"] = True
@@ -30366,21 +32794,29 @@ def _install_screens_01_13_extension():
 
         # 3. Tkinter
         if "tkinter" in imports or "tk." in code_str or "Tk()" in code_str:
-            tk = {"kind": "tkinter", "title": "Привіт", "entry": "1+2+3", "res": "= 6",
-                  "btn_text": "'Привіт'", "bg": "'blue'", "fg": "'white'", "xy": "52, 86", "width": "110", "side": "TOP"}
+            tk = {"kind": "tkinter", "title": "Вікно", "widgets": [], "layout": "pack",
+                  "has_command": "command" in code_str or ".bind(" in code_str,
+                  "btn_text": "'Кнопка'", "bg": "'#3182CE'", "fg": "'#FFFFFF'", "side": "TOP"}
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Call) and isinstance(n.func, _ast.Attribute):
-                    if n.func.attr == "title" and n.args:
+                    fn = n.func.attr
+                    if fn == "title" and n.args:
                         tv = _safe_lit(n.args[0])
                         if isinstance(tv, str): tk["title"] = tv
-                    elif n.func.attr in ("Button", "Label"):
+                    elif fn in ("Button", "Label", "Entry", "Checkbutton", "Frame"):
+                        w_info = {"type": fn, "text": fn, "bg": None, "fg": None}
                         for kw in n.keywords:
                             kv = _safe_lit(kw.value)
-                            if kw.arg == "text" and kv is not None: tk["btn_text"] = repr(kv)
-                            elif kw.arg == "bg" and kv is not None: tk["bg"] = repr(kv)
-                            elif kw.arg == "fg" and kv is not None: tk["fg"] = repr(kv)
-                            elif kw.arg == "width" and kv is not None: tk["width"] = str(kv)
-                    elif n.func.attr == "pack":
+                            if kw.arg == "text" and kv is not None: w_info["text"] = str(kv)
+                            elif kw.arg == "bg" and kv is not None: w_info["bg"] = str(kv)
+                            elif kw.arg == "fg" and kv is not None: w_info["fg"] = str(kv)
+                        tk["widgets"].append(w_info)
+                        if fn == "Button":
+                            tk["btn_text"] = repr(w_info["text"])
+                            if w_info["bg"]: tk["bg"] = repr(w_info["bg"])
+                            if w_info["fg"]: tk["fg"] = repr(w_info["fg"])
+                    elif fn in ("pack", "grid", "place"):
+                        tk["layout"] = fn
                         for kw in n.keywords:
                             if kw.arg == "side":
                                 tk["side"] = _ast.unparse(kw.value).replace("tk.", "")
@@ -30388,46 +32824,103 @@ def _install_screens_01_13_extension():
 
         # 4. Regex (re)
         if "re" in imports or _re.search(r'\bre\.(search|match|fullmatch|findall|finditer|sub|split|compile)\b', code_str):
-            rg = {"kind": "re", "calls": [], "pattern": r"(\d{2})-(\d{2})-(\d{4})", "text": "Сьогодні 12-03-2025, а вчора було 11-03-2025.",
-                  "func": "search", "target_var": "match"}
+            rg = {"kind": "re", "calls": [], "pattern": r"(\d{2})-(\d{2})-(\d{4})",
+                  "text": "Текст", "func": "search", "target_var": "match", "repl": ""}
             str_vars = {}
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name):
                     sv = _safe_lit(n.value)
                     if isinstance(sv, str):
                         str_vars[n.targets[0].id] = sv
+            assign_call_ids = set()
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and isinstance(n.value, _ast.Call) and isinstance(n.value.func, _ast.Attribute):
                     c = n.value
                     if isinstance(c.func.value, _ast.Name) and c.func.value.id == "re":
                         fn = c.func.attr
                         if fn in ("search", "match", "fullmatch", "findall", "finditer", "sub", "split") and len(c.args) >= 2:
+                            assign_call_ids.add(id(c))
                             pat_node = c.args[0]
-                            txt_node = c.args[1] if fn != "sub" else (c.args[2] if len(c.args) >= 3 else c.args[1])
+                            repl_s, repl_var = "", None
+                            if fn == "sub" and len(c.args) >= 3:
+                                rv = _safe_lit(c.args[1])
+                                if isinstance(rv, str):
+                                    repl_s = rv
+                                else:
+                                    repl_var = getattr(c.args[1], "id", None)
+                                    repl_s = str_vars.get(repl_var, _ast.unparse(c.args[1]))
+                                txt_node = c.args[2]
+                            else:
+                                txt_node = c.args[1]
                             pv = _safe_lit(pat_node)
                             tv = _safe_lit(txt_node)
-                            pat_s = pv if isinstance(pv, str) else str_vars.get(getattr(pat_node, "id", ""), rg["pattern"])
-                            txt_s = tv if isinstance(tv, str) else str_vars.get(getattr(txt_node, "id", ""), rg["text"])
+                            pat_var = None if isinstance(pv, str) else getattr(pat_node, "id", None)
+                            txt_var = None if isinstance(tv, str) else getattr(txt_node, "id", None)
+                            pat_s = pv if isinstance(pv, str) else str_vars.get(pat_var or "", rg["pattern"])
+                            txt_s = tv if isinstance(tv, str) else str_vars.get(txt_var or "", rg["text"])
                             tvar = n.targets[0].id if n.targets and isinstance(n.targets[0], _ast.Name) else "match"
-                            rg["calls"].append({"func": fn, "pattern": pat_s, "text": txt_s, "target_var": tvar, "lineno": getattr(n, "lineno", 0)})
+                            rg["calls"].append({
+                                "func": fn, "pattern": pat_s, "text": txt_s, "repl": repl_s,
+                                "pat_var": pat_var, "txt_var": txt_var, "repl_var": repl_var,
+                                "target_var": tvar, "lineno": getattr(n, "lineno", 0),
+                            })
+            for n in _ast.walk(tree):
+                if isinstance(n, _ast.Call) and id(n) not in assign_call_ids and isinstance(n.func, _ast.Attribute):
+                    if isinstance(n.func.value, _ast.Name) and n.func.value.id == "re":
+                        fn = n.func.attr
+                        if fn in ("search", "match", "fullmatch", "findall", "finditer", "sub", "split") and len(n.args) >= 2:
+                            pat_node = n.args[0]
+                            repl_s, repl_var = "", None
+                            if fn == "sub" and len(n.args) >= 3:
+                                rv = _safe_lit(n.args[1])
+                                if isinstance(rv, str):
+                                    repl_s = rv
+                                else:
+                                    repl_var = getattr(n.args[1], "id", None)
+                                    repl_s = str_vars.get(repl_var, _ast.unparse(n.args[1]))
+                                txt_node = n.args[2]
+                            else:
+                                txt_node = n.args[1]
+                            pv = _safe_lit(pat_node)
+                            tv = _safe_lit(txt_node)
+                            pat_var = None if isinstance(pv, str) else getattr(pat_node, "id", None)
+                            txt_var = None if isinstance(tv, str) else getattr(txt_node, "id", None)
+                            pat_s = pv if isinstance(pv, str) else str_vars.get(pat_var or "", rg["pattern"])
+                            txt_s = tv if isinstance(tv, str) else str_vars.get(txt_var or "", rg["text"])
+                            rg["calls"].append({
+                                "func": fn, "pattern": pat_s, "text": txt_s, "repl": repl_s,
+                                "pat_var": pat_var, "txt_var": txt_var, "repl_var": repl_var,
+                                "target_var": None, "lineno": getattr(n, "lineno", 0),
+                            })
+            rg["calls"].sort(key=lambda item: item.get("lineno", 0))
             if rg["calls"]:
                 c0 = rg["calls"][0]
-                rg["pattern"], rg["text"], rg["func"], rg["target_var"] = c0["pattern"], c0["text"], c0["func"], c0["target_var"]
-            else:
-                for vn, sv in str_vars.items():
-                    if "pat" in vn.lower(): rg["pattern"] = sv
-                    elif "txt" in vn.lower() or "text" in vn.lower() or "s" == vn: rg["text"] = sv
+                rg["pattern"], rg["text"], rg["func"], rg["target_var"], rg["repl"] = c0["pattern"], c0["text"], c0["func"], c0["target_var"], c0["repl"]
             return rg
 
-        # 5. Lambda
+        # 5. Exceptions (try / except / finally / raise)
+        tries = [n for n in _ast.walk(tree) if isinstance(n, _ast.Try)]
+        raises = [n for n in _ast.walk(tree) if isinstance(n, _ast.Raise)]
+        if tries or raises:
+            ex = {"kind": "exception", "handlers": [], "has_else": False, "has_finally": False, "has_raise": bool(raises)}
+            if tries:
+                t0 = tries[0]
+                for h in t0.handlers:
+                    ht = _ast.unparse(h.type) if h.type else "Exception"
+                    ex["handlers"].append(ht)
+                ex["has_else"] = bool(t0.orelse)
+                ex["has_finally"] = bool(t0.finalbody)
+            return ex
+
+        # 6. Lambda
         lambdas = [n for n in _ast.walk(tree) if isinstance(n, _ast.Lambda)]
         if lambdas:
             lam = lambdas[0]
             l_params = ", ".join(a.arg for a in lam.args.args) or "x"
             l_body = _ast.unparse(lam.body)
             ho_func = "map"
-            ho_call_str = f"map(lambda {l_params}: {l_body}, numbers)"
-            in_var = "numbers"
+            ho_call_str = f"map(lambda {l_params}: {l_body}, items)"
+            in_var = "items"
             out_var = "result"
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and isinstance(n.value, _ast.Call):
@@ -30440,44 +32933,175 @@ def _install_screens_01_13_extension():
                         for arg in n.value.args:
                             if isinstance(arg, _ast.Name):
                                 in_var = arg.id
+                            elif isinstance(arg, _ast.Call) and arg.args and isinstance(arg.args[0], _ast.Name):
+                                in_var = arg.args[0].id
                         break
             return {"kind": "lambda", "params": l_params, "body": l_body, "ho_func": ho_func,
                     "call_str": ho_call_str, "in_var": in_var, "out_var": out_var,
                     "lambda_fn": f"lambda {l_params}: {l_body}"}
 
-        # 6. Function (def)
-        funcs = [n for n in _ast.walk(tree) if isinstance(n, _ast.FunctionDef)]
+        # 7. Function (def) — пріоритет ООП-візуалізації: методи класів не перехоплюються як окремі функції
+        has_oop_classes = any(isinstance(n, _ast.ClassDef) for n in _ast.walk(tree))
+        if has_oop_classes:
+            return info
+
+        class_method_ids = set()
+        for cn in _ast.walk(tree):
+            if isinstance(cn, _ast.ClassDef):
+                for sub in _ast.walk(cn):
+                    if isinstance(sub, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        class_method_ids.add(id(sub))
+
+        funcs = [
+            n for n in _ast.walk(tree)
+            if isinstance(n, _ast.FunctionDef) and id(n) not in class_method_ids
+        ]
         if funcs:
-            fn = funcs[0]
-            p_names = [a.arg for a in fn.args.args]
-            ret_expr = None
-            for sub in _ast.walk(fn):
-                if isinstance(sub, _ast.Return) and sub.value is not None:
-                    ret_expr = _ast.unparse(sub.value)
-                    break
-            call_args_str = ", ".join(p_names)
-            target_var = "result"
-            call_arg_vals = []
+            defs_map = {}
+            for fnode in funcs:
+                p_names = [a.arg for a in fnode.args.args]
+                d_vals = {}
+                if fnode.args.defaults:
+                    for p_n, d_node in zip(p_names[len(p_names) - len(fnode.args.defaults):], fnode.args.defaults):
+                        d_vals[p_n] = _ast.unparse(d_node)
+                r_expr = None
+                for sub in _ast.walk(fnode):
+                    if isinstance(sub, _ast.Return) and sub.value is not None:
+                        r_expr = _ast.unparse(sub.value)
+                        break
+                defs_map[fnode.name] = {
+                    "name": fnode.name, "params": p_names, "defaults": d_vals,
+                    "ret_expr": r_expr, "lineno": getattr(fnode, "lineno", 0),
+                }
+
+            all_calls = []
+            seen_call_ids = set()
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and isinstance(n.value, _ast.Call) and isinstance(n.value.func, _ast.Name):
-                    if n.value.func.id == fn.name:
-                        call_arg_vals = [_ast.unparse(a) for a in n.value.args]
-                        call_args_str = ", ".join(call_arg_vals)
-                        target_var = n.targets[0].id if n.targets and isinstance(n.targets[0], _ast.Name) else "result"
-                        break
-                elif isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name) and n.func.id == fn.name and not call_arg_vals:
-                    call_arg_vals = [_ast.unparse(a) for a in n.args]
-                    call_args_str = ", ".join(call_arg_vals)
-            return {"kind": "def", "name": fn.name, "params": p_names, "ret_expr": ret_expr,
-                    "call_args": call_args_str, "call_arg_vals": call_arg_vals, "target_var": target_var}
+                    cname = n.value.func.id
+                    if cname in defs_map:
+                        seen_call_ids.add(id(n.value))
+                        cargs = [_ast.unparse(a) for a in n.value.args]
+                        ckw = {kw.arg: _ast.unparse(kw.value) for kw in n.value.keywords if kw.arg}
+                        tvar = n.targets[0].id if n.targets and isinstance(n.targets[0], _ast.Name) else None
+                        all_calls.append({
+                            "name": cname, "lineno": getattr(n, "lineno", 0),
+                            "args": cargs, "kwargs": ckw,
+                            "args_str": ", ".join(cargs + [f"{k}={v}" for k, v in ckw.items()]),
+                            "target_var": tvar,
+                        })
+            for n in _ast.walk(tree):
+                if isinstance(n, _ast.Call) and id(n) not in seen_call_ids and isinstance(n.func, _ast.Name):
+                    cname = n.func.id
+                    if cname in defs_map:
+                        cargs = [_ast.unparse(a) for a in n.args]
+                        ckw = {kw.arg: _ast.unparse(kw.value) for kw in n.keywords if kw.arg}
+                        all_calls.append({
+                            "name": cname, "lineno": getattr(n, "lineno", 0),
+                            "args": cargs, "kwargs": ckw,
+                            "args_str": ", ".join(cargs + [f"{k}={v}" for k, v in ckw.items()]),
+                            "target_var": None,
+                        })
+            all_calls.sort(key=lambda item: item.get("lineno", 0))
+            fn0 = funcs[0]
+            d0 = defs_map[fn0.name]
+            c0 = all_calls[0] if all_calls else {"args": [], "kwargs": {}, "args_str": ", ".join(d0["params"]), "target_var": None}
+            return {
+                "kind": "def", "name": d0["name"], "params": d0["params"], "defaults": d0["defaults"],
+                "ret_expr": d0["ret_expr"], "call_args": c0["args_str"], "call_arg_vals": c0["args"],
+                "target_var": c0["target_var"], "defs": defs_map, "calls": all_calls,
+            }
 
         return info
 
-    # --- РЕНДЕРЕРИ ЗА СКРІНШОТАМИ (s01..s09) ---
-    def _draw_re_screen(widget, adv, variables, cx, y):
+    def _draw_events_process_panel(scene, items, cx, y, variables, meta_info):
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        events = (meta_info or {}).get("exec_events") or []
+        step_num = exec_state.get("step_num", 0)
+        lineno = exec_state.get("lineno", 0)
+        stmt = exec_state.get("stmt_text", "")
+        ctx_kind = exec_state.get("ctx_kind", "step")
+        ctx_map = {
+            "func_enter": "Вхід у функцію",
+            "try_enter": "Вхід у блок try",
+            "except_hit": "Перехоплення except",
+            "else_hit": "Гілка else",
+            "finally_hit": "Блок finally",
+            "raise_hit": "Збудження raise",
+            "with_enter": "Контекстний менеджер",
+            "loop_enter": "Вхід у цикл",
+            "loop_iter": "Ітерація циклу",
+            "cond_true": "Умова: Так",
+            "cond_false": "Умова: Ні",
+            "cond_check": "Перевірка умови",
+            "assign": "Оновлення стану",
+            "step": "Виконання кроку",
+        }
+        ctx_lbl = ctx_map.get(ctx_kind, "Процес коду")
+        pw = 570.0
+        px = cx - pw / 2.0
+        _add_line(scene, items, px, y, px + pw, y, color="#CBD5E0", width=1.2)
+        y += 10
+        hdr = f"Крок {step_num} | Рядок {lineno} | {ctx_lbl}" + (f" | {stmt}" if stmt else "")
+        if len(hdr) > 74:
+            hdr = hdr[:71] + "..."
+        _add_rect(scene, items, px, y, pw, 26, bg="#EDF2F7", border="#2B6CB0", bw=1.2, rx=4)
+        _add_text(scene, items, hdr, px + 8, y + 3, "#1A202C", "Consolas", 8.5, True)
+        y += 32
+
+        if events:
+            for ev in events[-4:]:
+                ev_s = f"#{ev.get('step', '')} L{ev.get('lineno', '')}: {ev.get('stmt', '')}"
+                if ev.get("changes"):
+                    ev_s += "  →  " + ", ".join(ev["changes"])
+                if len(ev_s) > 78:
+                    ev_s = ev_s[:75] + "..."
+                is_cur = (ev.get("step") == step_num)
+                _add_rect(scene, items, px, y, pw, 20, bg="#FEFCBF" if is_cur else "#FFFFFF",
+                          border="#B7791F" if is_cur else "#E2E8F0", bw=1.0, rx=3)
+                _add_text(scene, items, ev_s, px + 8, y + 1, "#1A202C", "Consolas", 8.0, is_cur)
+                y += 22
+
+        live_parts = []
+        vdiffs = exec_state.get("var_diffs") or {}
+        for vk, vd in list(vdiffs.items())[:2]:
+            if vd.get("kind") == "changed":
+                live_parts.append(f"{vk}: {repr(vd.get('old'))} → {repr(vd.get('new'))}")
+            elif vd.get("kind") == "added":
+                live_parts.append(f"+{vk} = {repr(vd.get('new'))}")
+        lret = exec_state.get("last_func_return")
+        if lret is not None:
+            live_parts.append(f"return: {repr(lret.get('value'))}")
+        elif exec_state.get("expr_val") is not None:
+            live_parts.append(f"вираз: {repr(exec_state.get('expr_val'))}")
+        if exec_state.get("step_stdout"):
+            live_parts.append(f"вивід: {exec_state['step_stdout'].splitlines()[-1]}")
+        if live_parts:
+            l_str = " | ".join(live_parts)
+            if len(l_str) > 78:
+                l_str = l_str[:75] + "..."
+            _add_rect(scene, items, px, y + 2, pw, 22, bg="#F0FFF4", border="#2F855A", bw=1.2, rx=4)
+            _add_text(scene, items, l_str, px + 8, y + 4, "#22543D", "Consolas", 8.0, True)
+            y += 26
+        return y
+
+    def _map_color(raw_c, default_hex="#3182CE"):
+        s = str(raw_c or "").strip().strip("'\"").lower()
+        cmap = {
+            "r": "#E53E3E", "red": "#E53E3E", "g": "#2F855A", "green": "#2F855A",
+            "b": "#2B6CB0", "blue": "#2B6CB0", "y": "#D69E2E", "yellow": "#ECC94B",
+            "k": "#1A202C", "black": "#1A202C", "m": "#805AD5", "purple": "#805AD5",
+            "c": "#319795", "cyan": "#319795", "orange": "#DD6B20", "white": "#FFFFFF",
+        }
+        if s.startswith("#") and len(s) in (4, 7):
+            return s
+        return cmap.get(s, default_hex)
+
+    # --- РЕНДЕРЕРИ ---
+    def _draw_re_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
         calls = adv.get("calls", [])
-        cur_line = adv.get("_cur_line", 999999)
+        cur_line = (meta_info or {}).get("last_executed_line", 999999)
         active_call = calls[0] if calls else adv
         for c in calls:
             if c.get("lineno", 0) <= cur_line:
@@ -30485,19 +33109,26 @@ def _install_screens_01_13_extension():
         pat = active_call.get("pattern", adv.get("pattern", ""))
         txt = active_call.get("text", adv.get("text", ""))
         func = active_call.get("func", adv.get("func", "search"))
-        tvar = active_call.get("target_var", adv.get("target_var", "match"))
-        for k, v in variables.items():
-            if isinstance(v, str):
-                if "pat" in k.lower(): pat = v
-                elif k in ("text", "txt", "s", "line") and len(v) >= 2: txt = v
+        tvar = active_call.get("target_var") or adv.get("target_var") or "результат"
+        repl = active_call.get("repl", adv.get("repl", ""))
 
-        _add_text(scene, items, f'Патерн: r"{pat}"', cx - 285, y, "#1D4044", "Consolas", 11, True)
+        pat_var = active_call.get("pat_var")
+        txt_var = active_call.get("txt_var")
+        repl_var = active_call.get("repl_var")
+        if pat_var and isinstance(variables.get(pat_var), str):
+            pat = variables[pat_var]
+        if txt_var and isinstance(variables.get(txt_var), str):
+            txt = variables[txt_var]
+        if repl_var and isinstance(variables.get(repl_var), str):
+            repl = variables[repl_var]
+
+        call_idx_str = f" (виклик {calls.index(active_call) + 1}/{len(calls)})" if calls and active_call in calls else ""
+        _add_text(scene, items, f'Регулярний вираз: re.{func}{call_idx_str} | r"{pat}"', cx - 285, y, "#1D4044", "Consolas", 10.5, True)
         y += 28
 
-        # Смуга вхідного тексту з підсвіченими збігами (як на s01 / s04)
         bar_w, bar_h = 570, 44
         bar_x = cx - bar_w / 2.0
-        _add_rect(scene, items, bar_x, y, bar_w, bar_h, bg="#F7FAFC", border="#718096", bw=1.6, rx=8)
+        _add_rect(scene, items, bar_x, y, bar_w, bar_h, bg="#F7FAFC", border="#718096", bw=1.6, rx=6)
 
         matches = []
         try:
@@ -30505,221 +33136,348 @@ def _install_screens_01_13_extension():
         except Exception:
             matches = []
 
-        # Малюємо частини тексту та кольорові плашки збігів усередині смуги
-        cur_x = bar_x + 14
-        fm_txt = _QFontMetrics(_mk_font("Consolas", 10, False))
-        fm_pill = _QFontMetrics(_mk_font("Consolas", 10, True))
+        cur_x = bar_x + 12
+        fm_txt = _QFontMetrics(_mk_font("Consolas", 9.5, False))
+        fm_pill = _QFontMetrics(_mk_font("Consolas", 9.5, True))
         pos = 0
-        for idx, m in enumerate(matches[:4]):
+        limit = 1 if func in ("search", "match", "fullmatch") else 5
+        for idx, m in enumerate(matches[:limit]):
             s_i, e_i = m.span()
             if s_i > pos:
                 seg = txt[pos:s_i]
-                _add_text(scene, items, seg, cur_x, y + 10, "#2D3748", "Consolas", 10, False)
+                _add_text(scene, items, seg, cur_x, y + 10, "#2D3748", "Consolas", 9.5, False)
                 cur_x += fm_txt.horizontalAdvance(seg) + 4
             m_txt = m.group(0)
-            pw = max(60, fm_pill.horizontalAdvance(m_txt) + 22)
-            if cur_x + pw > bar_x + bar_w - 12:
+            pw = max(50, fm_pill.horizontalAdvance(m_txt) + 18)
+            if cur_x + pw > bar_x + bar_w - 10:
                 break
             p_bg = "#ECC94B" if idx == 0 else "#9AE6B4"
             p_bd = "#B7791F" if idx == 0 else "#2F855A"
-            _add_rect(scene, items, cur_x, y + 7, pw, 30, bg=p_bg, border=p_bd, bw=1.8, rx=6)
-            _add_text(scene, items, m_txt, 0, 0, "#000000", "Consolas", 10, True, (cur_x, y + 7, pw, 30))
+            _add_rect(scene, items, cur_x, y + 7, pw, 30, bg=p_bg, border=p_bd, bw=1.6, rx=4)
+            _add_text(scene, items, m_txt, 0, 0, "#000000", "Consolas", 9.5, True, (cur_x, y + 7, pw, 30))
             cur_x += pw + 6
             pos = e_i
-        if pos < len(txt) and cur_x < bar_x + bar_w - 20:
+        if pos < len(txt) and cur_x < bar_x + bar_w - 18:
             rem = txt[pos:]
-            if len(rem) > 22:
-                rem = rem[:20] + "…"
-            _add_text(scene, items, rem, cur_x, y + 10, "#2D3748", "Consolas", 10, False)
+            if len(rem) > 22: rem = rem[:20] + "…"
+            _add_text(scene, items, rem, cur_x, y + 10, "#2D3748", "Consolas", 9.5, False)
 
         y += bar_h + 14
 
-        # Ряд бірюзових капсул захоплених груп (1), (2), (3)
-        groups = ()
-        has_match = bool(matches)
-        if matches:
-            groups = matches[0].groups() or (matches[0].group(0),)
-        if groups:
-            pills = [f"({i + 1}) '{g}'" for i, g in enumerate(groups[:4])]
-            fm_g = _QFontMetrics(_mk_font("Consolas", 9.5, True))
-            p_ws = [max(88, fm_g.horizontalAdvance(p) + 24) for p in pills]
-            tot_w = sum(p_ws) + 12 * (len(pills) - 1)
+        if func == "sub":
+            try:
+                res_s = _re.sub(pat, repl, txt)
+            except Exception:
+                res_s = str(variables.get(tvar, txt))
+            _add_rect(scene, items, bar_x, y, bar_w, 34, bg="#C6F6D5", border="#2F855A", bw=1.6, rx=6)
+            _add_text(scene, items, f"Заміна (оновлений рядок): {res_s}", 0, 0, "#22543D", "Consolas", 9.5, True, (bar_x, y, bar_w, 34))
+        elif func == "split":
+            try:
+                frags = _re.split(pat, txt)[:6]
+            except Exception:
+                frags = list(variables.get(tvar, []))[:6]
+            pills = [repr(f) for f in frags]
+            fm_g = _QFontMetrics(_mk_font("Consolas", 9.0, True))
+            p_ws = [max(70, fm_g.horizontalAdvance(p) + 18) for p in pills]
+            tot_w = sum(p_ws) + 8 * max(0, len(pills) - 1)
             gx = cx - tot_w / 2.0
             for p_str, pw in zip(pills, p_ws):
-                _add_rect(scene, items, gx, y, pw, 32, bg="#B2F5EA", border="#285E61", bw=1.6, rx=7)
-                _add_text(scene, items, p_str, 0, 0, "#1D4044", "Consolas", 9.5, True, (gx, y, pw, 32))
-                gx += pw + 12
+                _add_rect(scene, items, gx, y, pw, 32, bg="#EBF8FF", border="#2B6CB0", bw=1.4, rx=4)
+                _add_text(scene, items, p_str, 0, 0, "#1A202C", "Consolas", 9.0, True, (gx, y, pw, 32))
+                gx += pw + 8
+        elif func in ("findall", "finditer"):
+            found = [m.group(0) for m in matches[:6]]
+            pills = [f"[{i}] {repr(g)}" for i, g in enumerate(found)] or ["(збігів немає)"]
+            fm_g = _QFontMetrics(_mk_font("Consolas", 9.0, True))
+            p_ws = [max(80, fm_g.horizontalAdvance(p) + 18) for p in pills]
+            tot_w = sum(p_ws) + 8 * max(0, len(pills) - 1)
+            gx = cx - tot_w / 2.0
+            for p_str, pw in zip(pills, p_ws):
+                _add_rect(scene, items, gx, y, pw, 32, bg="#B2F5EA", border="#285E61", bw=1.4, rx=4)
+                _add_text(scene, items, p_str, 0, 0, "#1D4044", "Consolas", 9.0, True, (gx, y, pw, 32))
+                gx += pw + 8
         else:
-            _add_rect(scene, items, cx - 75, y, 150, 32, bg="#FED7D7", border="#C53030", bw=1.6, rx=7)
-            _add_text(scene, items, f"{tvar} = None", 0, 0, "#C53030", "Consolas", 9.5, True, (cx - 75, y, 150, 32))
+            groups = matches[0].groups() or (matches[0].group(0),) if matches else ()
+            if groups:
+                pills = [f"Група ({i + 1}): {repr(g)}" for i, g in enumerate(groups[:4])]
+                fm_g = _QFontMetrics(_mk_font("Consolas", 9.0, True))
+                p_ws = [max(90, fm_g.horizontalAdvance(p) + 20) for p in pills]
+                tot_w = sum(p_ws) + 10 * (len(pills) - 1)
+                gx = cx - tot_w / 2.0
+                for p_str, pw in zip(pills, p_ws):
+                    _add_rect(scene, items, gx, y, pw, 32, bg="#B2F5EA", border="#285E61", bw=1.4, rx=4)
+                    _add_text(scene, items, p_str, 0, 0, "#1D4044", "Consolas", 9.0, True, (gx, y, pw, 32))
+                    gx += pw + 10
+            else:
+                _add_rect(scene, items, cx - 80, y, 160, 32, bg="#FED7D7", border="#C53030", bw=1.4, rx=4)
+                _add_text(scene, items, f"{tvar} = None", 0, 0, "#C53030", "Consolas", 9.0, True, (cx - 80, y, 160, 32))
 
-        y += 44
-        _add_line(scene, items, cx - 285, y, cx + 285, y, color="#CBD5E0", width=1.4)
-        y += 18
-
-        yes_lbl = f"Match: {groups}" if groups else "Об'єкт Match / групи"
-        if len(yes_lbl) > 36:
-            yes_lbl = yes_lbl[:33] + "…)"
-        _draw_std_flowchart(
+        y += 46
+        if func == "sub":
+            try:
+                yes_flow = f"Заміна: {repr(_re.sub(pat, repl, txt))}"
+            except Exception:
+                yes_flow = f"Заміна виконана"
+        elif func == "split":
+            try:
+                yes_flow = f"Фрагменти: {repr(_re.split(pat, txt)[:4])}"
+            except Exception:
+                yes_flow = "Розбиття виконано"
+        elif func in ("findall", "finditer"):
+            yes_flow = f"Збіги: {repr([m.group(0) for m in matches[:4]])}" if matches else "Збігів: []"
+        elif matches:
+            gr = matches[0].groups() or (matches[0].group(0),)
+            yes_flow = f"Match: {repr(gr)}"
+        else:
+            yes_flow = "Збіг не знайдено (None)"
+        if len(yes_flow) > 36:
+            yes_flow = yes_flow[:33] + "..."
+        ny = _draw_std_flowchart(
             scene, items, cx, y,
-            top_text=f"{tvar} = re.{func}(pattern, text)",
+            top_text=f"re.{func}({repr(pat[:20])})",
             diamond_text="Збіг знайдено?",
-            yes_text=yes_lbl if has_match else "Об'єкт Match / групи",
+            yes_text=yes_flow,
             no_text=f"{tvar} = None",
-            yes_bg="#C6F6D5" if has_match else "#EDF2F7",
-            yes_border="#2F855A" if has_match else "#718096",
+            yes_bg="#C6F6D5" if matches else "#EDF2F7",
+            yes_border="#2F855A" if matches else "#718096",
             no_bg="#FED7D7", no_border="#C53030", no_text_color="#C53030",
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
-    def _draw_def_screen(widget, adv, variables, cx, y):
+    def _draw_def_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
-        fname = adv.get("name", "func")
-        params = adv.get("params", [])
-        ret_expr = adv.get("ret_expr")
-        c_args = adv.get("call_args", "")
-        c_vals = adv.get("call_arg_vals", [])
-        tvar = adv.get("target_var", "result")
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        cur_line = (meta_info or {}).get("last_executed_line", 999999)
+        calls = adv.get("calls", [])
+        defs_map = adv.get("defs", {})
+        call_stack = exec_state.get("call_stack") or []
 
-        # Значення параметрів і результату з живих змінних
-        loc_pairs = []
-        for idx, p in enumerate(params):
-            if p in variables:
-                loc_pairs.append(f"{p}={variables[p]}")
-            elif idx < len(c_vals):
-                loc_pairs.append(f"{p}={c_vals[idx]}")
-            else:
-                loc_pairs.append(p)
-        loc_str = "Локальні: " + ", ".join(loc_pairs) if loc_pairs else "Локальна область (scope)"
-        ret_val = variables.get(tvar, None)
+        active_call = calls[0] if calls else None
+        for c in calls:
+            if c.get("lineno", 0) <= cur_line:
+                active_call = c
 
-        # Лівий блок: Виклик
+        fname = (call_stack[-1].get("func") if call_stack else None) or (active_call.get("name") if active_call else adv.get("name", "func"))
+        fdef = defs_map.get(fname, {})
+        params = fdef.get("params", adv.get("params", []))
+        defaults = fdef.get("defaults", adv.get("defaults", {}))
+        ret_expr = fdef.get("ret_expr", adv.get("ret_expr"))
+
+        c_args = active_call.get("args_str", adv.get("call_args", "")) if active_call else adv.get("call_args", "")
+        c_vals = active_call.get("args", adv.get("call_arg_vals", [])) if active_call else adv.get("call_arg_vals", [])
+        c_kw = active_call.get("kwargs", {}) if active_call else {}
+        tvar = active_call.get("target_var") if active_call else adv.get("target_var")
+
+        loc_env = {}
+        if call_stack:
+            top_fr = call_stack[-1]
+            for k, v in (top_fr.get("args") or {}).items():
+                loc_env[k] = v
+            loc_pairs = [f"{k}={repr(v)}" for k, v in loc_env.items()]
+        else:
+            loc_pairs = []
+            for idx, p in enumerate(params):
+                if p in variables:
+                    val_p = variables[p]
+                    loc_env[p] = val_p
+                    loc_pairs.append(f"{p}={repr(val_p)}")
+                elif p in c_kw:
+                    raw_e = c_kw[p]
+                    try:
+                        val_p = eval(raw_e, {"__builtins__": {}}, variables)
+                    except Exception:
+                        val_p = raw_e
+                    loc_env[p] = val_p
+                    loc_pairs.append(f"{p}={repr(val_p)}")
+                elif idx < len(c_vals):
+                    raw_e = c_vals[idx]
+                    try:
+                        val_p = eval(raw_e, {"__builtins__": {}}, variables)
+                    except Exception:
+                        val_p = raw_e
+                    loc_env[p] = val_p
+                    loc_pairs.append(f"{p}={repr(val_p)}")
+                elif p in defaults:
+                    raw_d = defaults[p]
+                    try:
+                        val_p = eval(raw_d, {"__builtins__": {}}, variables)
+                    except Exception:
+                        val_p = raw_d
+                    loc_env[p] = val_p
+                    loc_pairs.append(f"{p}={repr(val_p)} (за замовч.)")
+                else:
+                    loc_pairs.append(p)
+
+        loc_str = "Локальні: " + ", ".join(loc_pairs) if loc_pairs else "Локальна область видимості"
+
+        func_rets = exec_state.get("func_last_returns") or {}
+        ret_val = None
+        if fname in func_rets:
+            ret_val = func_rets[fname]
+        elif tvar and tvar in variables:
+            ret_val = variables[tvar]
+        elif ret_expr:
+            try:
+                ret_val = eval(ret_expr, {"__builtins__": {"len": len, "sum": sum, "min": min, "max": max, "abs": abs, "round": round}}, {**variables, **loc_env})
+            except Exception:
+                ret_val = None
+
         lw, lh = 148, 66
         lx = cx - 285
-        _add_rect(scene, items, lx, y + 12, lw, lh, bg="#EDF2F7", border="#4A5568", bw=1.8, rx=8)
-        _add_text(scene, items, "Виклик:", 0, 0, "#4A5568", "Segoe UI", 9.5, True, (lx, y + 16, lw, 22))
-        _add_text(scene, items, f"{fname}({c_args})", 0, 0, "#000000", "Consolas", 9.5, True, (lx, y + 40, lw, 24))
-
+        _add_rect(scene, items, lx, y + 12, lw, lh, bg="#EDF2F7", border="#4A5568", bw=1.6, rx=4)
+        _add_text(scene, items, "Виклик:", 0, 0, "#4A5568", "Segoe UI", 9.0, True, (lx, y + 16, lw, 22))
+        _add_text(scene, items, f"{fname}({c_args})"[:20], 0, 0, "#000000", "Consolas", 9.0, True, (lx, y + 40, lw, 24))
         _add_arrow(scene, items, lx + lw, y + 45, lx + lw + 34, y + 45, color="#2B6CB0", width=2.0)
 
-        # Центральна картка def з синьою шапкою
         cw, ch = 220, 92
         mx = lx + lw + 36
-        _add_rect(scene, items, mx, y, cw, ch, bg="#FFFFFF", border="#2B6CB0", bw=1.8, rx=10)
-        _add_rect(scene, items, mx, y, cw, 26, bg="#2B6CB0", border="#2B6CB0", bw=1.0, rx=8)
-        _add_text(scene, items, f"def {fname}({', '.join(params)})", 0, 0, "#FFFFFF", "Consolas", 9.5, True, (mx, y, cw, 26))
-        _add_text(scene, items, loc_str, 0, 0, "#2B6CB0", "Consolas", 9.0, True, (mx + 6, y + 28, cw - 12, 22))
+        _add_rect(scene, items, mx, y, cw, ch, bg="#FFFFFF", border="#2B6CB0", bw=1.6, rx=6)
+        _add_rect(scene, items, mx, y, cw, 26, bg="#2B6CB0", border="#2B6CB0", bw=1.0, rx=4)
+        _add_text(scene, items, f"def {fname}({', '.join(params)})"[:28], 0, 0, "#FFFFFF", "Consolas", 9.0, True, (mx, y, cw, 26))
+        _add_text(scene, items, loc_str[:32], 0, 0, "#2B6CB0", "Consolas", 8.5, True, (mx + 6, y + 28, cw - 12, 22))
 
-        ret_box_txt = f"return {ret_expr}" + (f" → {ret_val}" if ret_val is not None else "") if ret_expr else "Тіло функції"
-        _add_rect(scene, items, mx + 14, y + 54, cw - 28, 28, bg="#FEFCBF", border="#B7791F", bw=1.5, rx=6)
-        _add_text(scene, items, ret_box_txt, 0, 0, "#000000", "Consolas", 9.0, True, (mx + 14, y + 54, cw - 28, 28))
-
+        ret_box_txt = f"return {ret_expr}" + (f" → {repr(ret_val)}" if ret_val is not None else "") if ret_expr else "return None"
+        _add_rect(scene, items, mx + 12, y + 54, cw - 24, 28, bg="#FEFCBF", border="#B7791F", bw=1.4, rx=4)
+        _add_text(scene, items, ret_box_txt[:28], 0, 0, "#000000", "Consolas", 8.5, True, (mx + 12, y + 54, cw - 24, 28))
         _add_arrow(scene, items, mx + cw, y + 45, mx + cw + 34, y + 45, color="#2F855A", width=2.0)
 
-        # Правий блок: Результат
         rw, rh = 148, 66
         rx = mx + cw + 36
-        _add_rect(scene, items, rx, y + 12, rw, rh, bg="#C6F6D5", border="#2F855A", bw=1.8, rx=8)
-        _add_text(scene, items, "Результат:", 0, 0, "#276749", "Segoe UI", 9.5, True, (rx, y + 16, rw, 22))
-        res_txt = f"{tvar} = {ret_val}" if ret_val is not None else "(значення)"
-        _add_text(scene, items, res_txt, 0, 0, "#1A202C", "Consolas", 9.5, True, (rx, y + 40, rw, 24))
+        _add_rect(scene, items, rx, y + 12, rw, rh, bg="#C6F6D5", border="#2F855A", bw=1.6, rx=4)
+        _add_text(scene, items, "Повернення:", 0, 0, "#276749", "Segoe UI", 9.0, True, (rx, y + 16, rw, 22))
+        if ret_val is not None:
+            res_txt = f"{tvar} = {repr(ret_val)}" if tvar else repr(ret_val)
+        else:
+            res_txt = "None"
+        _add_text(scene, items, res_txt[:18], 0, 0, "#1A202C", "Consolas", 9.0, True, (rx, y + 40, rw, 24))
 
-        y += ch + 18
-        _add_line(scene, items, cx - 285, y, cx + 285, y, color="#CBD5E0", width=1.4)
-        y += 18
+        y += ch + 14
+        if call_stack:
+            stack_str = "Стек викликів: " + "  ➔  ".join(f"{fr['func']}({', '.join(f'{k}={v}' for k, v in fr['args'].items())})" for fr in call_stack[-4:])
+            _add_rect(scene, items, cx - 285, y, 570, 26, bg="#EBF8FF", border="#3182CE", bw=1.2, rx=4)
+            _add_text(scene, items, stack_str[:76], 0, 0, "#2B6CB0", "Consolas", 8.5, True, (cx - 285, y, 570, 26))
+            y += 34
 
-        yes_lbl = f"Повернути {ret_val} → {tvar}" if (ret_expr and ret_val is not None) else "Повернення результату"
-        _draw_std_flowchart(
+        yes_flow = f"Повернути {repr(ret_val)}" + (f" → {tvar}" if tvar else "") if ret_val is not None else "return None"
+        ny = _draw_std_flowchart(
             scene, items, cx, y,
-            top_text=f"Вхід у {fname}({c_args})",
+            top_text=f"Виклик {fname}({c_args})",
             diamond_text="Є інструкція return?",
-            yes_text=yes_lbl,
+            yes_text=yes_flow[:34],
             no_text="return None",
             no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
-    def _draw_lambda_screen(widget, adv, variables, cx, y):
+    def _draw_lambda_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
         l_params = adv.get("params", "x")
         l_body = adv.get("body", "x * 2")
-        call_str = adv.get("call_str", f"map(lambda {l_params}: {l_body}, numbers)")
-        in_var = adv.get("in_var", "numbers")
+        ho_func = adv.get("ho_func", "map")
+        call_str = adv.get("call_str", f"{ho_func}(lambda {l_params}: {l_body}, items)")
+        in_var = adv.get("in_var", "items")
         out_var = adv.get("out_var", "result")
 
         in_vals = variables.get(in_var)
         if not isinstance(in_vals, (list, tuple)) or not in_vals:
             in_vals = [1, 2, 3, 4]
         out_vals = variables.get(out_var)
-        if not isinstance(out_vals, (list, tuple)) or not out_vals:
-            try:
-                fn = eval(adv.get("lambda_fn", f"lambda {l_params}: {l_body}"))
-                out_vals = [fn(v) for v in in_vals]
-            except Exception:
-                out_vals = ["Рез." + str(i) for i in range(len(in_vals))]
+        fn = None
+        try:
+            fn = eval(adv.get("lambda_fn", f"lambda {l_params}: {l_body}"))
+        except Exception:
+            fn = None
 
-        _add_text(scene, items, f"Анонімна функція «на льоту»: {call_str}", cx - 285, y, "#44337A", "Segoe UI", 10.5, True)
+        if not isinstance(out_vals, (list, tuple)) or not out_vals:
+            if fn:
+                try:
+                    if ho_func == "filter": out_vals = [v for v in in_vals if fn(v)]
+                    elif ho_func == "sorted": out_vals = sorted(in_vals, key=fn)
+                    else: out_vals = [fn(v) for v in in_vals]
+                except Exception:
+                    out_vals = list(in_vals)
+            else:
+                out_vals = list(in_vals)
+
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        step_num = exec_state.get("step_num", 0)
+        mode_lbl = "Фільтрація (filter)" if ho_func == "filter" else ("Сортування за ключем (sorted)" if ho_func == "sorted" else "Трансформація (map)")
+        _add_text(scene, items, f"Лямбда-вираз • {mode_lbl}: {call_str}", cx - 285, y, "#44337A", "Segoe UI", 10.0, True)
         y += 28
 
-        # Лівий пунктирний контейнер
-        show_in = list(in_vals)[:4]
-        show_out = list(out_vals)[:4]
-        active_idx = 1 if len(show_in) > 1 else 0
-        box_s, gap = 30, 6
+        show_in = list(in_vals)[:5]
+        show_out = list(out_vals)[:5]
+        active_idx = (step_num - 1) % max(1, len(show_in)) if step_num else 0
+        box_s, gap = 32, 6
         in_w = max(130, len(show_in) * (box_s + gap) + 18)
         out_w = max(130, len(show_out) * (box_s + gap) + 18)
         lam_w = 186
         total_w = in_w + 34 + lam_w + 34 + out_w
         sx = cx - total_w / 2.0
 
-        _add_rect(scene, items, sx, y, in_w, 54, bg="#FFFFFF", border="#2F855A", bw=1.8, rx=8, dash=True)
+        _add_rect(scene, items, sx, y, in_w, 56, bg="#FFFFFF", border="#2F855A", bw=1.6, rx=6, dash=True)
         bx = sx + 12
         for i, v in enumerate(show_in):
             is_act = (i == active_idx)
-            _add_rect(scene, items, bx, y + 12, box_s, box_s, bg="#ECC94B" if is_act else "#9AE6B4",
-                      border="#B7791F" if is_act else "#2F855A", bw=1.6, rx=3)
-            _add_text(scene, items, str(v), 0, 0, "#000000", "Consolas", 9.5, True, (bx, y + 12, box_s, box_s))
+            passed = True
+            if ho_func == "filter" and fn:
+                try: passed = bool(fn(v))
+                except Exception: passed = True
+            bg_c = "#ECC94B" if is_act else ("#FED7D7" if (ho_func == "filter" and not passed) else "#9AE6B4")
+            bd_c = "#B7791F" if is_act else ("#C53030" if (ho_func == "filter" and not passed) else "#2F855A")
+            _add_rect(scene, items, bx, y + 12, box_s, box_s, bg=bg_c, border=bd_c, bw=1.6, rx=3)
+            _add_text(scene, items, str(v), 0, 0, "#000000", "Consolas", 9.0, True, (bx, y + 12, box_s, box_s))
             bx += box_s + gap
 
-        _add_arrow(scene, items, sx + in_w, y + 27, sx + in_w + 32, y + 27, color="#6B46C1", width=2.0)
+        _add_arrow(scene, items, sx + in_w, y + 28, sx + in_w + 32, y + 28, color="#6B46C1", width=2.0)
 
-        # Фіолетова капсула λ
         lx = sx + in_w + 34
-        _add_rect(scene, items, lx, y + 3, lam_w, 48, bg="#E9D8FD", border="#6B46C1", bw=2.0, rx=24)
-        _add_text(scene, items, f"λ {l_params} : {l_body}", 0, 0, "#1A202C", "Consolas", 10, True, (lx, y + 3, lam_w, 48))
+        _add_rect(scene, items, lx, y + 4, lam_w, 48, bg="#E9D8FD", border="#6B46C1", bw=1.8, rx=18)
+        _add_text(scene, items, f"λ {l_params} : {l_body}", 0, 0, "#1A202C", "Consolas", 9.5, True, (lx, y + 4, lam_w, 48))
 
-        _add_arrow(scene, items, lx + lam_w, y + 27, lx + lam_w + 32, y + 27, color="#2F855A", width=2.0)
+        _add_arrow(scene, items, lx + lam_w, y + 28, lx + lam_w + 32, y + 28, color="#2F855A", width=2.0)
 
-        # Правий пунктирний контейнер
         rx = lx + lam_w + 34
-        _add_rect(scene, items, rx, y, out_w, 54, bg="#FFFFFF", border="#2F855A", bw=1.8, rx=8, dash=True)
+        _add_rect(scene, items, rx, y, out_w, 56, bg="#FFFFFF", border="#2F855A", bw=1.6, rx=6, dash=True)
         bx = rx + 12
         for i, v in enumerate(show_out):
-            is_act = (i == active_idx)
+            is_act = (i == active_idx and ho_func != "filter")
             _add_rect(scene, items, bx, y + 12, box_s, box_s, bg="#ECC94B" if is_act else "#C6F6D5",
                       border="#B7791F" if is_act else "#2F855A", bw=1.6, rx=3)
-            _add_text(scene, items, str(v), 0, 0, "#000000", "Consolas", 9.5, True, (bx, y + 12, box_s, box_s))
+            _add_text(scene, items, str(v), 0, 0, "#000000", "Consolas", 9.0, True, (bx, y + 12, box_s, box_s))
             bx += box_s + gap
 
-        y += 70
-        _add_line(scene, items, cx - 285, y, cx + 285, y, color="#CBD5E0", width=1.4)
-        y += 18
-
+        y += 72
         act_in = show_in[active_idx] if show_in else "x"
-        act_out = show_out[active_idx] if show_out else "res"
-        _draw_std_flowchart(
+        if ho_func == "filter":
+            cond_ok = bool(fn(act_in)) if fn else True
+            yes_t = f"Умова True → додати {act_in}" if cond_ok else f"Умова False → відсіяти {act_in}"
+            diam_t = f"Умова {l_body}?"
+        elif ho_func == "sorted":
+            k_val = fn(act_in) if fn else act_in
+            yes_t = f"Ключ({act_in}) = {k_val} → впорядкувати"
+            diam_t = "Порівняти ключі?"
+        else:
+            out_v = fn(act_in) if fn else act_in
+            yes_t = f"λ({act_in}) = {out_v}"
+            diam_t = f"Є наступний {l_params}?"
+
+        ny = _draw_std_flowchart(
             scene, items, cx, y,
             top_text=call_str,
-            diamond_text=f"Є наступний {l_params}?",
-            yes_text=f"λ({act_in}) → {l_body.replace(l_params, str(act_in))} = {act_out}",
+            diamond_text=diam_t,
+            yes_text=yes_t,
             no_text=str(list(out_vals)[:6]),
-            top_bg="#E9D8FD", top_border="#6B46C1", top_rx=18,
+            top_bg="#E9D8FD", top_border="#6B46C1", top_rx=12,
             no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
             loop_back=True,
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
     def _draw_param_grid(scene, items, gx, gy, params_list, title_color="#276749"):
-        _add_text(scene, items, "Параметри", gx, gy - 24, title_color, "Segoe UI", 10.5, True)
+        _add_text(scene, items, "Параметри процесу", gx, gy - 24, title_color, "Segoe UI", 10.0, True)
         gw, gh = 310, 126
-        _add_rect(scene, items, gx, gy, gw, gh, bg="#FFFFFF", border="#2F855A", bw=1.8, rx=8, dash=True)
+        _add_rect(scene, items, gx, gy, gw, gh, bg="#FFFFFF", border="#2F855A", bw=1.6, rx=6, dash=True)
         cw, ch = 90, 48
         for idx, (k, v, is_gold) in enumerate(params_list[:6]):
             r, c = idx // 3, idx % 3
@@ -30727,117 +33485,142 @@ def _install_screens_01_13_extension():
             cy_card = gy + 12 + r * (ch + 8)
             bg = "#ECC94B" if is_gold else "#C6F6D5"
             bd = "#B7791F" if is_gold else "#2F855A"
-            _add_rect(scene, items, cx_card, cy_card, cw, ch, bg=bg, border=bd, bw=1.5, rx=6)
-            _add_text(scene, items, k, 0, 0, "#1A202C", "Consolas", 8.5, True, (cx_card, cy_card + 3, cw, 20))
-            _add_text(scene, items, v, 0, 0, "#1A202C", "Consolas", 8.5, False, (cx_card, cy_card + 22, cw, 22))
+            _add_rect(scene, items, cx_card, cy_card, cw, ch, bg=bg, border=bd, bw=1.4, rx=4)
+            _add_text(scene, items, str(k)[:12], 0, 0, "#1A202C", "Consolas", 8.0, True, (cx_card, cy_card + 3, cw, 20))
+            _add_text(scene, items, str(v)[:12], 0, 0, "#1A202C", "Consolas", 8.0, False, (cx_card, cy_card + 22, cw, 22))
         return gw, gh
 
-    def _draw_tkinter_screen(widget, adv, variables, cx, y):
+    def _draw_tkinter_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        stmt = (exec_state.get("stmt_text") or "").lower()
         sx = cx - 285
-        _add_text(scene, items, "Екран", sx, y, "#2B6CB0", "Segoe UI", 10.5, True)
+        stage = "Створення вікна"
+        if "destroy" in stmt: stage = "Закриття"
+        elif "mainloop" in stmt or "update" in stmt: stage = "Оновлення екрана"
+        elif "command" in stmt or "bind" in stmt: stage = "Подія натискання"
+        elif any(m in stmt for m in ("pack", "grid", "place")): stage = "Розміщення віджетів"
+        elif any(w in stmt for w in ("button", "label", "entry")): stage = "Додавання віджетів"
+
+        _add_text(scene, items, f"Tkinter • Етап: {stage}", sx, y, "#2B6CB0", "Segoe UI", 10.0, True)
         wy = y + 24
         ww, wh = 230, 126
-        _add_rect(scene, items, sx, wy, ww, wh, bg="#FFFFFF", border="#2B6CB0", bw=1.8, rx=8)
-        _add_rect(scene, items, sx, wy, ww, 26, bg="#F7FAFC", border="#CBD5E0", bw=1.0, rx=6)
-        _add_ellipse(scene, items, sx + 10, wy + 8, 9, 9, bg="#FC8181")
-        _add_ellipse(scene, items, sx + 23, wy + 8, 9, 9, bg="#F6AD55")
-        _add_ellipse(scene, items, sx + 36, wy + 8, 9, 9, bg="#68D391")
-        _add_text(scene, items, adv.get("title", "Привіт"), sx + 54, wy + 3, "#1A202C", "Segoe UI", 9.0, False)
-        _add_rect(scene, items, sx + ww - 24, wy + 4, 18, 18, bg="#EDF2F7", border="#CBD5E0", bw=1.0, rx=3)
-        _add_text(scene, items, "×", 0, 0, "#C53030", "Segoe UI", 9.0, True, (sx + ww - 24, wy + 3, 18, 18))
+        _add_rect(scene, items, sx, wy, ww, wh, bg="#FFFFFF", border="#2B6CB0", bw=1.6, rx=6)
+        _add_rect(scene, items, sx, wy, ww, 24, bg="#F7FAFC", border="#CBD5E0", bw=1.0, rx=4)
+        _add_text(scene, items, adv.get("title", "Вікно"), sx + 10, wy + 2, "#1A202C", "Segoe UI", 9.0, True)
+        _add_rect(scene, items, sx + ww - 22, wy + 3, 18, 18, bg="#EDF2F7", border="#CBD5E0", bw=1.0, rx=3)
+        _add_text(scene, items, "×", 0, 0, "#C53030", "Segoe UI", 9.0, True, (sx + ww - 22, wy + 2, 18, 18))
 
-        _add_rect(scene, items, sx + 14, wy + 38, 114, 28, bg="#FFFFFF", border="#A0AEC0", bw=1.2, rx=4)
-        _add_text(scene, items, adv.get("entry", "1+2+3"), sx + 20, wy + 41, "#4A5568", "Consolas", 9.0, False)
-        _add_rect(scene, items, sx + 136, wy + 38, 56, 28, bg="#EDF2F7", border="#CBD5E0", bw=1.2, rx=4)
-        _add_text(scene, items, adv.get("res", "= 6"), 0, 0, "#1A202C", "Consolas", 9.0, True, (sx + 136, wy + 38, 56, 28))
-
-        btn_lbl = str(adv.get("btn_text", "'Привіт'")).strip("'\"")
-        _add_rect(scene, items, sx + 36, wy + 78, 108, 34, bg="#3182CE", border="#2B6CB0", bw=1.2, rx=6)
-        _add_text(scene, items, btn_lbl, 0, 0, "#FFFFFF", "Segoe UI", 9.5, True, (sx + 36, wy + 78, 108, 34))
+        widgets = adv.get("widgets") or [{"type": "Label", "text": "Напис", "bg": None, "fg": None},
+                                         {"type": "Button", "text": adv.get("btn_text", "Кнопка").strip("'\""), "bg": adv.get("bg"), "fg": adv.get("fg")}]
+        cy_w = wy + 32
+        for w_item in widgets[:3]:
+            wt = w_item["type"]
+            w_bg = _map_color(w_item.get("bg"), "#3182CE" if wt == "Button" else "#EDF2F7")
+            w_fg = _map_color(w_item.get("fg"), "#FFFFFF" if wt == "Button" else "#1A202C")
+            _add_rect(scene, items, sx + 18, cy_w, ww - 36, 26, bg=w_bg, border="#2B6CB0", bw=1.2, rx=4)
+            _add_text(scene, items, f"{wt}: {w_item.get('text', wt)}"[:24], 0, 0, w_fg, "Segoe UI", 8.5, True, (sx + 18, cy_w, ww - 36, 26))
+            cy_w += 30
 
         gx = sx + ww + 44
         params = [
-            ("text", adv.get("btn_text", "'Привіт'"), True),
-            ("bg", adv.get("bg", "'blue'"), False),
-            ("fg", adv.get("fg", "'white'"), False),
-            ("x, y", adv.get("xy", "52, 86"), False),
-            ("width", adv.get("width", "110"), False),
-            ("side", adv.get("side", "TOP"), False),
+            ("Віджети", str(len(widgets)), False),
+            ("Розміщення", adv.get("layout", "pack"), True),
+            ("Подія", "Так" if adv.get("has_command") else "Ні", False),
+            ("bg", str(adv.get("bg", "blue")).strip("'\""), False),
+            ("fg", str(adv.get("fg", "white")).strip("'\""), False),
+            ("Етап", stage[:10], True),
         ]
         _draw_param_grid(scene, items, gx, wy, params)
         _add_arrow(scene, items, gx, wy + wh / 2.0, sx + ww + 2, wy + wh / 2.0, color="#2B6CB0", width=1.8)
 
-        ny = wy + wh + 18
-        _add_line(scene, items, sx, ny, sx + ww + 44 + 310, ny, color="#CBD5E0", width=1.4)
-        _draw_std_flowchart(
-            scene, items, cx, ny + 18,
-            top_text="Вікно (width, height)",
-            diamond_text="Натиснули?",
+        ny = _draw_std_flowchart(
+            scene, items, cx, wy + wh + 18,
+            top_text=f"Вікно → {adv.get('layout', 'pack')}()",
+            diamond_text="Подія натискання?",
             yes_text="Оновити екран",
-            no_text="Закрити",
-            top_rx=8, top_font="Segoe UI",
-            yes_rx=8,
+            no_text="Закрити вікно",
+            top_rx=6, top_font="Segoe UI", yes_rx=6,
             no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
             loop_back=True,
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
-    def _draw_matplotlib_screen(widget, adv, variables, cx, y):
+    def _draw_matplotlib_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
         sx = cx - 285
         yv = variables.get("y", adv.get("y", [2, 5, 3, 7, 4]))
-        xv = variables.get("x", adv.get("x", [1, 2, 3, 4, 5]))
         if not isinstance(yv, list) or not yv: yv = [2, 5, 3, 7, 4]
-        if not isinstance(xv, list) or not xv: xv = list(range(1, len(yv) + 1))
+        ctype = adv.get("chart_type", "plot")
+        col_hex = _map_color(adv.get("color"), "#E53E3E")
+        has_grid = str(adv.get("grid", "False")).lower() == "true"
 
-        _add_text(scene, items, f"Екран (y = {len(yv)})", sx, y, "#276749", "Segoe UI", 10.5, True)
+        type_lbl = "Стовпчиковий (bar)" if ctype == "bar" else ("Точковий (scatter)" if ctype == "scatter" else "Лінійний (plot)")
+        _add_text(scene, items, f"Matplotlib • {type_lbl}", sx, y, "#276749", "Segoe UI", 10.0, True)
         wy = y + 24
         ww, wh = 230, 126
-        _add_rect(scene, items, sx, wy, ww, wh, bg="#FFFFFF", border="#2F855A", bw=1.8, rx=8)
-        _add_line(scene, items, sx + 22, wy + 16, sx + 22, wy + wh - 18, color="#A0AEC0", width=1.4)
-        _add_line(scene, items, sx + 22, wy + wh - 18, sx + ww - 16, wy + wh - 18, color="#A0AEC0", width=1.4)
+        _add_rect(scene, items, sx, wy, ww, wh, bg="#FFFFFF", border="#2F855A", bw=1.6, rx=6)
+        if adv.get("title"):
+            _add_text(scene, items, adv["title"][:22], 0, 0, "#1A202C", "Segoe UI", 8.0, True, (sx, wy + 2, ww, 16))
+        if has_grid:
+            for g_i in range(1, 4):
+                gy_l = wy + 20 + g_i * 22
+                _add_line(scene, items, sx + 24, gy_l, sx + ww - 16, gy_l, color="#E2E8F0", width=1.0, dash=True)
+        _add_line(scene, items, sx + 24, wy + 18, sx + 24, wy + wh - 20, color="#718096", width=1.4)
+        _add_line(scene, items, sx + 24, wy + wh - 20, sx + ww - 16, wy + wh - 20, color="#718096", width=1.4)
 
         nums_y = [float(v) for v in yv[:6] if isinstance(v, (int, float))] or [2.0, 5.0, 3.0, 7.0, 4.0]
-        ymin, ymax = min(nums_y), max(nums_y)
+        ymin, ymax = min(0.0, min(nums_y)), max(nums_y)
         span_y = (ymax - ymin) or 1.0
         pts = []
         for i, val in enumerate(nums_y):
             px = sx + 38 + i * ((ww - 68) / max(1, len(nums_y) - 1))
-            py = (wy + wh - 28) - ((val - ymin) / span_y) * (wh - 54)
+            py = (wy + wh - 24) - ((val - ymin) / span_y) * (wh - 52)
             pts.append((px, py))
-        for i in range(len(pts) - 1):
-            _add_line(scene, items, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], color="#E53E3E", width=2.2, dash=True)
-        for i, (px, py) in enumerate(pts):
-            fill = "#E53E3E" if i == len(pts) // 2 else "#FFFFFF"
-            _add_ellipse(scene, items, px - 5, py - 5, 10, 10, bg=fill, border="#E53E3E", bw=2.0)
+
+        if ctype == "bar":
+            bw_bar = max(14, (ww - 72) / max(1, len(pts)) - 6)
+            base_y = wy + wh - 20
+            for px, py in pts:
+                _add_rect(scene, items, px - bw_bar / 2.0, py, bw_bar, max(4, base_y - py), bg=col_hex, border="#1A202C", bw=1.0, rx=2)
+        else:
+            if ctype == "plot":
+                is_dash = "--" in str(adv.get("ls", "")) or ":" in str(adv.get("ls", ""))
+                for i in range(len(pts) - 1):
+                    _add_line(scene, items, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], color=col_hex, width=2.2, dash=is_dash)
+            for i, (px, py) in enumerate(pts):
+                _add_ellipse(scene, items, px - 4, py - 4, 8, 8, bg=col_hex, border="#1A202C", bw=1.2)
+
+        if adv.get("xlabel"):
+            _add_text(scene, items, adv["xlabel"][:16], 0, 0, "#4A5568", "Segoe UI", 7.5, False, (sx, wy + wh - 18, ww, 16))
 
         gx = sx + ww + 44
         params = [
-            ("x, y", "╱ Лінія", False),
-            ("color", adv.get("color", "'r'"), False),
-            ("ls / lw", f"{adv.get('ls', repr('--'))} / {adv.get('lw', '3')}", True),
-            ("marker", adv.get("marker", "'o'"), False),
-            ("grid", adv.get("grid", "False"), False),
-            ("filename", adv.get("filename", "None"), False),
+            ("Тип", ctype, True),
+            ("Колір", str(adv.get("color", "'r'")).strip("'\""), False),
+            ("Стиль/Маркер", f"{str(adv.get('ls', '-')).strip(chr(39))} / {str(adv.get('marker', 'o')).strip(chr(39))}", False),
+            ("Сітка", "Увімкнено" if has_grid else "Вимкнено", False),
+            ("Підписи", "Так" if (adv.get("title") or adv.get("xlabel")) else "Ні", False),
+            ("Вивід", "У файл" if adv.get("to_file") else "На екран", True),
         ]
         _draw_param_grid(scene, items, gx, wy, params)
         _add_arrow(scene, items, gx, wy + wh / 2.0, sx + ww + 2, wy + wh / 2.0, color="#2B6CB0", width=1.8)
 
-        ny = wy + wh + 18
-        _add_line(scene, items, sx, ny, sx + ww + 44 + 310, ny, color="#CBD5E0", width=1.4)
-        _draw_std_flowchart(
-            scene, items, cx, ny + 18,
-            top_text="Дані (x, y) → Малюнок",
-            diamond_text="На екран?",
-            yes_text="Показати",
-            no_text="У файл",
-            top_rx=8, top_font="Segoe UI",
-            yes_rx=8,
+        ny = _draw_std_flowchart(
+            scene, items, cx, wy + wh + 18,
+            top_text="Передача координат → Стилізація",
+            diamond_text="Показ чи файл?",
+            yes_text="Показ на екрані (show)",
+            no_text=f"Збереження ({adv.get('filename', 'файл')})",
+            top_rx=6, top_font="Segoe UI", yes_rx=6,
             no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
-    def _draw_pygame_screen(widget, adv, variables, cx, y):
+    def _draw_pygame_screen(widget, adv, variables, cx, y, meta_info=None):
         scene, items = widget.scene, widget.static_items
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        stmt = (exec_state.get("stmt_text") or "").lower()
         sx = cx - 285
         px = int(variables.get("x", adv.get("x", 62))) if isinstance(variables.get("x", adv.get("x", 62)), (int, float)) else 62
         py = int(variables.get("y", adv.get("y", 70))) if isinstance(variables.get("y", adv.get("y", 70)), (int, float)) else 70
@@ -30846,45 +33629,97 @@ def _install_screens_01_13_extension():
         sp = variables.get("speed", adv.get("speed", 24))
         w_sz, h_sz = adv.get("w", 600), adv.get("h", 400)
 
-        _add_text(scene, items, "Екран гри", sx, y, "#2B6CB0", "Segoe UI", 10.5, True)
+        stage = "Ініціалізація екрана"
+        if "quit" in stmt: stage = "Вихід із циклу"
+        elif "flip" in stmt or "update" in stmt or "tick" in stmt: stage = "Оновлення кадру"
+        elif "collide" in stmt or "+=" in stmt or "-=" in stmt: stage = "Зміна координат і зіткнення"
+        elif "event" in stmt or "key" in stmt: stage = "Події керування"
+        elif "draw" in stmt or "blit" in stmt: stage = "Малювання об’єктів"
+        elif "fill" in stmt: stage = "Заливка фону"
+
+        _add_text(scene, items, f"Pygame • {stage}", sx, y, "#2B6CB0", "Segoe UI", 10.0, True)
         wy = y + 24
         ww, wh = 230, 126
-        _add_rect(scene, items, sx, wy, ww, wh, bg="#CBD5E0", border="#2B6CB0", bw=1.8, rx=8)
-        _add_rect(scene, items, sx, wy, ww, 24, bg="#2D3748", border="#2D3748", bw=1.0, rx=6)
-        _add_text(scene, items, f"Гра ({w_sz}×{h_sz})", sx + 10, wy + 2, "#FFFFFF", "Segoe UI", 9.0, True)
-        _add_rect(scene, items, sx + ww - 22, wy + 4, 16, 16, bg="#4A5568", border="#718096", bw=1.0, rx=3)
-        _add_text(scene, items, "×", 0, 0, "#FFFFFF", "Segoe UI", 8.5, True, (sx + ww - 22, wy + 3, 16, 16))
+        _add_rect(scene, items, sx, wy, ww, wh, bg="#E2E8F0", border="#2B6CB0", bw=1.6, rx=6)
+        _add_rect(scene, items, sx, wy, ww, 24, bg="#2D3748", border="#2D3748", bw=1.0, rx=4)
+        _add_text(scene, items, f"Екран ({w_sz}×{h_sz})", sx + 10, wy + 2, "#FFFFFF", "Segoe UI", 9.0, True)
 
         rx_pos = sx + max(10, min(ww - rw - 10, int(px * 0.7)))
         ry_pos = wy + 28 + max(6, min(wh - rh - 36, int(py * 0.45)))
-        _add_rect(scene, items, rx_pos, ry_pos, rw, rh, bg="#E53E3E", border="#FFFFFF", bw=1.5)
-        _add_ellipse(scene, items, rx_pos + rw // 2 - 4, ry_pos + rh + 4, 18, 18, bg="#3182CE")
+        _add_rect(scene, items, rx_pos, ry_pos, rw, rh, bg="#E53E3E", border="#1A202C", bw=1.4)
+        _add_ellipse(scene, items, rx_pos + rw // 2 - 4, ry_pos + rh + 4, 16, 16, bg="#3182CE", border="#1A202C", bw=1.0)
 
         gx = sx + ww + 44
         params = [
-            ("x, y", f"{px}, {py}", False),
-            ("w, h", f"{rw}, {rh}", False),
-            ("speed", str(sp), True),
-            ("bg_color", adv.get("bg", "200,200"), False),
-            ("FPS", str(adv.get("fps", 30)), False),
-            ("keys", "▶ Рух", False),
+            ("Координати", f"{px}, {py}", False),
+            ("Розмір", f"{rw}, {rh}", False),
+            ("Швидкість", str(sp), True),
+            ("Фон", str(adv.get("bg", "RGB"))[:12], False),
+            ("Зіткнення", "Так" if adv.get("has_collision") else "Перевірка", False),
+            ("Етап", stage[:12], True),
         ]
         _draw_param_grid(scene, items, gx, wy, params)
         _add_arrow(scene, items, gx, wy + wh / 2.0, sx + ww + 2, wy + wh / 2.0, color="#2B6CB0", width=1.8)
 
-        ny = wy + wh + 18
-        _add_line(scene, items, sx, ny, sx + ww + 44 + 310, ny, color="#CBD5E0", width=1.4)
-        _draw_std_flowchart(
-            scene, items, cx, ny + 18,
-            top_text=f"Екран ({w_sz}, {h_sz})",
-            diamond_text="Гра йде?",
-            yes_text="Рух → Екран",
-            no_text="Стоп",
-            top_rx=8, top_font="Segoe UI",
-            yes_rx=8,
-            no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
+        ny = _draw_std_flowchart(
+            scene, items, cx, wy + wh + 18,
+            top_text="Заливка фону → Малювання об’єктів",
+            diamond_text="Події / Зіткнення?",
+            yes_text="Зміна координат → Кадр",
+            no_text="Вихід із циклу",
+            top_rx=6, top_font="Segoe UI", yes_rx=6,
+            no_bg="#FED7D7", no_border="#C53030", no_text_color="#C53030",
             loop_back=True,
         )
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
+
+    def _draw_exception_screen(widget, adv, variables, cx, y, meta_info=None):
+        scene, items = widget.scene, widget.static_items
+        exec_state = (meta_info or {}).get("array_exec_state") or {}
+        exc_st = exec_state.get("exc_state") or {}
+        stage = exc_st.get("stage") or "try"
+        caught_t = exc_st.get("caught_type") or (", ".join(adv.get("handlers", [])) or "Exception")
+        fin_done = exc_st.get("finally_executed", False)
+
+        _add_text(scene, items, "Обробка винятків (try / except / finally)", cx - 285, y, "#9B2C2C", "Segoe UI", 10.5, True)
+        y += 28
+
+        # Верхній потік стадій без тіней
+        stages = [
+            ("Вхід у try", stage == "try", "#BEE3F8", "#2B6CB0"),
+            ("Помилка?" + (" (raise)" if exc_st.get("raised") else ""), stage in ("except", "raise"), "#FEFCBF", "#B7791F"),
+            (f"except {caught_t}" if stage == "except" else "Нормальний хід", stage in ("except", "else"),
+             "#FED7D7" if stage == "except" else "#C6F6D5", "#C53030" if stage == "except" else "#2F855A"),
+            ("finally (очищення)", fin_done or stage == "finally", "#E9D8FD" if fin_done else "#EDF2F7", "#6B46C1"),
+        ]
+        bw, bh, gap = 128, 42, 18
+        sx = cx - (len(stages) * bw + (len(stages) - 1) * gap) / 2.0
+        for idx, (lbl, is_act, bg, bd) in enumerate(stages):
+            bx = sx + idx * (bw + gap)
+            _add_rect(scene, items, bx, y, bw, bh, bg=bg if is_act else "#FFFFFF", border=bd, bw=2.2 if is_act else 1.4, rx=4)
+            _add_text(scene, items, lbl[:18], 0, 0, "#1A202C", "Segoe UI", 8.5, True, (bx, y, bw, bh))
+            if idx < len(stages) - 1:
+                _add_arrow(scene, items, bx + bw, y + bh / 2.0, bx + bw + gap, y + bh / 2.0, color="#4A5568", width=1.6)
+
+        y += bh + 20
+        ny = _draw_std_flowchart(
+            scene, items, cx, y,
+            top_text="Захищений блок (try) → Інструкція",
+            diamond_text="Виникла помилка?",
+            yes_text=f"Перехоплення: except {caught_t}",
+            no_text="Нормальне виконання (else)",
+            top_rx=4, top_font="Segoe UI", yes_rx=4,
+            yes_bg="#FED7D7" if stage == "except" else "#EDF2F7",
+            yes_border="#C53030" if stage == "except" else "#718096",
+            no_bg="#C6F6D5" if stage != "except" else "#EDF2F7",
+            no_border="#2F855A" if stage != "except" else "#718096",
+            no_text_color="#1A202C",
+        )
+        if adv.get("has_finally") or fin_done:
+            _add_rect(scene, items, cx - 130, ny, 260, 34, bg="#E9D8FD" if fin_done else "#F7FAFC", border="#6B46C1", bw=1.6, rx=4)
+            _add_text(scene, items, "Обов’язковий блок очищення (finally)", 0, 0, "#44337A", "Segoe UI", 9.0, True, (cx - 130, ny, 260, 34))
+            ny += 42
+        _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
     _ADV_DRAWERS = {
         "re": _draw_re_screen,
@@ -30893,8 +33728,8 @@ def _install_screens_01_13_extension():
         "tkinter": _draw_tkinter_screen,
         "matplotlib": _draw_matplotlib_screen,
         "pygame": _draw_pygame_screen,
+        "exception": _draw_exception_screen,
     }
-
     # --- ХУК НА is_simple_math_code, extract_code_meta_info ТА CodeRunner._analyze_and_instrument ---
     global is_simple_math_code, extract_code_meta_info
     _orig_is_simple = is_simple_math_code
@@ -30947,6 +33782,8 @@ def _install_screens_01_13_extension():
         kind = adv.get("kind")
         if kind in _ADV_DRAWERS:
             self._clear_static_items()
+            if hasattr(self, "_clear_multidim_array_layer"):
+                self._clear_multidim_array_layer()
             if getattr(self, "current_array_blocks", None):
                 for b in self.current_array_blocks:
                     if b.scene() == self.scene:
@@ -30956,10 +33793,15 @@ def _install_screens_01_13_extension():
                 self.scene.removeItem(self.array_title_item)
                 self.array_title_item = None
             cx = max(380, self.view.width() // 2)
-            _ADV_DRAWERS[kind](self, adv, variables or {}, cx, 26)
+            y_start = 26
+            if hasattr(self, "_draw_shared_metrics_bar"):
+                y_start = self._draw_shared_metrics_bar(variables or {}, meta_info or {}, cx, y_start)
+            _ADV_DRAWERS[kind](self, adv, variables or {}, cx, y_start, meta_info)
             br = self.scene.itemsBoundingRect()
             if not br.isNull():
-                self.scene.setSceneRect(br.adjusted(-40, -30, 60, 40))
+                self.scene.setSceneRect(br.adjusted(-60, -35, 60, 45))
+                if self.view.viewport().width() > 20 and self.view.viewport().height() > 20:
+                    self.view.fitInView(br.adjusted(-45, -30, 45, 35), Qt.AspectRatioMode.KeepAspectRatio)
             return
         return _orig_update_vars(self, variables, meta_info)
 
