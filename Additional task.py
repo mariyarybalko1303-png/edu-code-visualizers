@@ -38,7 +38,7 @@ except Exception:
 # --- PyQt6 ---
 from PyQt6.QtWidgets import (
     QScrollArea, QTreeWidget, QTreeWidgetItem,
-    QApplication, QGraphicsPolygonItem, QGraphicsRectItem, QGraphicsTextItem,
+    QApplication, QGraphicsEllipseItem, QGraphicsPolygonItem, QGraphicsRectItem, QGraphicsTextItem,
     QMainWindow, QStatusBar, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QToolTip,
     QPlainTextEdit, QListView, QGraphicsView, QGraphicsScene,
     QSplitter, QTabWidget, QToolBar, QLabel, QTextEdit, QLineEdit,
@@ -6118,6 +6118,792 @@ def detect_dict_process(tree: ast.AST) -> dict | None:
     return None
 
 
+def detect_tuple_processes(tree: ast.AST) -> list[dict]:
+    """Визначає спеціалізовані процеси над кортежами (tuple):
+    1. tuple_safe_index — безпечний пошук індексу елемента з перевіркою належності
+    2. tuple_filter — фільтрація кортежу у новий кортеж через тимчасовий список
+    3. tuple_modify_via_list — зміна елемента кортежу через перетворення у список (з перевіркою індексу або послідовністю)
+    4. tuple_count — підрахунок кількості входжень елемента
+    Повертає список усіх знайдених процесів, відсортований за рядком початку.
+    """
+    if tree is None:
+        return []
+
+    def _unp(node):
+        try:
+            return ast.unparse(node) if hasattr(ast, "unparse") else ""
+        except Exception:
+            return ""
+
+    tuple_vars = set()
+    empty_list_inits = {}
+    zero_inits = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tname = node.targets[0].id
+            val = node.value
+            if isinstance(val, ast.Tuple):
+                tuple_vars.add(tname)
+            elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "tuple":
+                tuple_vars.add(tname)
+            elif isinstance(val, ast.List) and len(val.elts) == 0:
+                empty_list_inits[tname] = getattr(node, "lineno", 0)
+            elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "list" and not val.args and not val.keywords:
+                empty_list_inits[tname] = getattr(node, "lineno", 0)
+            elif isinstance(val, ast.Constant) and isinstance(val.value, (int, float)) and val.value == 0 and not isinstance(val.value, bool):
+                zero_inits[tname] = getattr(node, "lineno", 0)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            ann_str = _unp(node.annotation).lower()
+            if ann_str == "tuple" or ann_str.startswith("tuple["):
+                tuple_vars.add(node.target.id)
+
+    def _extract_in_check(test_node):
+        if isinstance(test_node, ast.Compare) and len(test_node.ops) == 1 and len(test_node.comparators) == 1:
+            op = test_node.ops[0]
+            comp = test_node.comparators[0]
+            if isinstance(op, (ast.In, ast.NotIn)) and isinstance(comp, ast.Name):
+                return (isinstance(op, ast.NotIn), _unp(test_node.left), comp.id)
+        return None
+
+    def _find_index_call(stmts, t_name):
+        for s in stmts:
+            for sub in ast.walk(s):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                    if sub.func.attr == "index" and isinstance(sub.func.value, ast.Name) and sub.func.value.id == t_name:
+                        idx_var = None
+                        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                            idx_var = s.targets[0].id
+                        return _unp(sub), idx_var, getattr(s, "lineno", 0)
+        return None, None, None
+
+    def _find_print_arg(stmts):
+        for s in stmts:
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Name) and s.value.func.id == "print":
+                if s.value.args:
+                    return _unp(s.value.args[0])
+                return "вивід"
+        return None
+
+    def _is_len_call_on(node, var_name):
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "len"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == var_name
+        )
+
+    def _is_index_bounds_check(test_node, t_name):
+        if isinstance(test_node, ast.Compare):
+            for comp in test_node.comparators:
+                if _is_len_call_on(comp, t_name):
+                    return True
+            if _is_len_call_on(test_node.left, t_name):
+                return True
+        if isinstance(test_node, ast.BoolOp):
+            return any(_is_index_bounds_check(v, t_name) for v in test_node.values)
+        return False
+
+    def _find_modify_seq(stmts):
+        """Шукає послідовність: temp = list(src) -> temp[idx] = val -> res = tuple(temp)."""
+        list_inits = {}
+        subscript_assigns = []
+        tuple_convs = []
+        for s in stmts:
+            ln = getattr(s, "lineno", 0)
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name) and isinstance(s.value, ast.Call):
+                c = s.value
+                if isinstance(c.func, ast.Name) and c.func.id == "list" and len(c.args) == 1 and isinstance(c.args[0], ast.Name):
+                    list_inits[s.targets[0].id] = (c.args[0].id, ln)
+                elif isinstance(c.func, ast.Name) and c.func.id == "tuple" and len(c.args) == 1 and isinstance(c.args[0], ast.Name):
+                    tuple_convs.append((s.targets[0].id, c.args[0].id, ln))
+            elif isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Subscript):
+                sub = s.targets[0]
+                if isinstance(sub.value, ast.Name):
+                    subscript_assigns.append((sub.value.id, _unp(sub.slice), _unp(s.value), ln))
+        for res_t, tmp_name, conv_ln in tuple_convs:
+            if tmp_name in list_inits:
+                src_t, init_ln = list_inits[tmp_name]
+                for sub_tmp, idx_expr, val_expr, mod_ln in subscript_assigns:
+                    if sub_tmp == tmp_name and init_ln < mod_ln < conv_ln:
+                        return {
+                            "src_tuple": src_t,
+                            "temp_list": tmp_name,
+                            "idx_expr": idx_expr,
+                            "val_expr": val_expr,
+                            "res_tuple": res_t,
+                            "init_line": init_ln,
+                            "mod_line": mod_ln,
+                            "conv_line": conv_ln,
+                        }
+        return None
+
+    processes = []
+
+    # 1. Безпечний пошук індексу елемента з перевіркою (tuple_safe_index)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and node.orelse:
+            chk = _extract_in_check(node.test)
+            if not chk:
+                continue
+            is_not_in, elem_expr, t_name = chk
+            if t_name not in tuple_vars:
+                continue
+            yes_branch = node.orelse if is_not_in else node.body
+            no_branch = node.body if is_not_in else node.orelse
+            idx_call, idx_var, idx_ln = _find_index_call(yes_branch, t_name)
+            if idx_call:
+                yes_print = _find_print_arg(yes_branch)
+                no_print = _find_print_arg(no_branch)
+                all_lines = [getattr(node, "lineno", 0)] + [getattr(s, "lineno", 0) for s in node.body + node.orelse]
+                processes.append({
+                    "kind": "tuple_safe_index",
+                    "tuple_var": t_name,
+                    "elem_expr": elem_expr,
+                    "idx_var": idx_var,
+                    "index_expr": f"{idx_var} = {idx_call}" if idx_var else idx_call,
+                    "yes_print": yes_print or (idx_var if idx_var else "індекс знайдено"),
+                    "no_print": no_print or "елемент відсутній",
+                    "if_line": getattr(node, "lineno", 0),
+                    "idx_line": idx_ln,
+                    "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                    "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                    "start_line": min(l for l in all_lines if l > 0),
+                    "end_line": max(all_lines),
+                })
+
+    # 2. Фільтрація кортежу (tuple_filter)
+    # Шукаємо tuple(temp) по всьому дереву, щоб прив'язати до циклу
+    tuple_from_list = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call):
+            c = node.value
+            if isinstance(c.func, ast.Name) and c.func.id == "tuple" and len(c.args) == 1 and isinstance(c.args[0], ast.Name):
+                tuple_from_list[c.args[0].id] = (node.targets[0].id, getattr(node, "lineno", 0))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id in tuple_vars:
+            src_tuple = node.iter.id
+            loop_var = _unp(node.target)
+            loop_line = getattr(node, "lineno", 0)
+            body_lines = [getattr(s, "lineno", 0) for s in node.body]
+            for stmt in node.body:
+                if isinstance(stmt, ast.If) and not stmt.orelse:
+                    cond_expr = _unp(stmt.test)
+                    for sub in stmt.body:
+                        if isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call) and isinstance(sub.value.func, ast.Attribute):
+                            c = sub.value
+                            if c.func.attr == "append" and isinstance(c.func.value, ast.Name):
+                                tmp_name = c.func.value.id
+                                if tmp_name in empty_list_inits and tmp_name in tuple_from_list:
+                                    res_tuple, conv_line = tuple_from_list[tmp_name]
+                                    init_line = empty_list_inits[tmp_name]
+                                    if init_line < loop_line < conv_line:
+                                        processes.append({
+                                            "kind": "tuple_filter",
+                                            "src_tuple": src_tuple,
+                                            "temp_list": tmp_name,
+                                            "res_tuple": res_tuple,
+                                            "loop_var": loop_var,
+                                            "cond_expr": cond_expr,
+                                            "add_expr": _unp(sub),
+                                            "conv_expr": f"{res_tuple} = tuple({tmp_name})",
+                                            "init_line": init_line,
+                                            "loop_line": loop_line,
+                                            "if_line": getattr(stmt, "lineno", 0),
+                                            "add_line": getattr(sub, "lineno", 0),
+                                            "conv_line": conv_line,
+                                            "yes_lines": [getattr(s, "lineno", 0) for s in stmt.body],
+                                            "body_lines": body_lines,
+                                            "start_line": init_line,
+                                            "end_line": max(conv_line, max(body_lines) if body_lines else conv_line),
+                                        })
+
+    # 3. «Зміна» елемента кортежу через перетворення у список (tuple_modify_via_list)
+    used_modify_lines = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            seq = _find_modify_seq(node.body)
+            if seq and (seq["src_tuple"] in tuple_vars or _is_index_bounds_check(node.test, seq["src_tuple"])):
+                used_modify_lines.update([seq["init_line"], seq["mod_line"], seq["conv_line"]])
+                no_print = _find_print_arg(node.orelse) if node.orelse else None
+                all_lines = [getattr(node, "lineno", 0)] + [getattr(s, "lineno", 0) for s in node.body + node.orelse]
+                processes.append({
+                    "kind": "tuple_modify_via_list",
+                    **seq,
+                    "has_if_check": True,
+                    "cond_expr": _unp(node.test),
+                    "if_line": getattr(node, "lineno", 0),
+                    "yes_lines": [getattr(s, "lineno", 0) for s in node.body],
+                    "no_lines": [getattr(s, "lineno", 0) for s in node.orelse],
+                    "no_msg": f"Вивід: {no_print}" if no_print else "Обхід без змін",
+                    "no_is_print": bool(no_print),
+                    "start_line": min(l for l in all_lines if l > 0),
+                    "end_line": max(all_lines),
+                })
+
+    # Варіант без обгортки if (пряма послідовність у модулі чи блоці)
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            seq = _find_modify_seq(body)
+            if seq and seq["init_line"] not in used_modify_lines:
+                used_modify_lines.update([seq["init_line"], seq["mod_line"], seq["conv_line"]])
+                processes.append({
+                    "kind": "tuple_modify_via_list",
+                    **seq,
+                    "has_if_check": False,
+                    "cond_expr": f"0 <= {seq['idx_expr']} < len({seq['src_tuple']})",
+                    "if_line": seq["init_line"],
+                    "yes_lines": [seq["init_line"], seq["mod_line"], seq["conv_line"]],
+                    "no_lines": [],
+                    "no_msg": "Обхід без змін",
+                    "no_is_print": False,
+                    "start_line": seq["init_line"],
+                    "end_line": seq["conv_line"],
+                })
+
+    # 4. Підрахунок кількості входжень елемента (tuple_count)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id in tuple_vars:
+            src_tuple = node.iter.id
+            loop_var = _unp(node.target)
+            loop_line = getattr(node, "lineno", 0)
+            body_lines = [getattr(s, "lineno", 0) for s in node.body]
+            for stmt in node.body:
+                if isinstance(stmt, ast.If) and not stmt.orelse:
+                    t = stmt.test
+                    if isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and len(t.comparators) == 1:
+                        l_str = _unp(t.left)
+                        r_str = _unp(t.comparators[0])
+                        if l_str == loop_var or r_str == loop_var:
+                            target_expr = r_str if l_str == loop_var else l_str
+                            for sub in stmt.body:
+                                cnt_var = None
+                                if isinstance(sub, ast.AugAssign) and isinstance(sub.op, ast.Add) and isinstance(sub.target, ast.Name) and _unp(sub.value) == "1":
+                                    cnt_var = sub.target.id
+                                elif isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name) and isinstance(sub.value, ast.BinOp) and isinstance(sub.value.op, ast.Add):
+                                    cv = sub.targets[0].id
+                                    if (_unp(sub.value.left) == cv and _unp(sub.value.right) == "1") or (_unp(sub.value.right) == cv and _unp(sub.value.left) == "1"):
+                                        cnt_var = cv
+                                if cnt_var and cnt_var in zero_inits and zero_inits[cnt_var] < loop_line:
+                                    init_line = zero_inits[cnt_var]
+                                    processes.append({
+                                        "kind": "tuple_count",
+                                        "src_tuple": src_tuple,
+                                        "count_var": cnt_var,
+                                        "loop_var": loop_var,
+                                        "target_expr": target_expr,
+                                        "cond_expr": _unp(stmt.test),
+                                        "inc_expr": f"{cnt_var} += 1",
+                                        "init_line": init_line,
+                                        "loop_line": loop_line,
+                                        "if_line": getattr(stmt, "lineno", 0),
+                                        "inc_line": getattr(sub, "lineno", 0),
+                                        "yes_lines": [getattr(s, "lineno", 0) for s in stmt.body],
+                                        "body_lines": body_lines,
+                                        "start_line": init_line,
+                                        "end_line": max(body_lines) if body_lines else loop_line,
+                                    })
+
+    processes.sort(key=lambda p: p.get("start_line", 0))
+    return processes
+
+
+def _select_active_tuple_process(processes: list, meta_info: dict = None) -> dict | None:
+    if not processes:
+        return None
+    last_line = (meta_info or {}).get("last_executed_line", -1)
+    is_finished = (meta_info or {}).get("is_finished", False)
+    if is_finished or last_line >= 999999:
+        return processes[-1]
+    if last_line <= 0:
+        return processes[0]
+    in_range = [p for p in processes if p.get("start_line", 0) <= last_line <= p.get("end_line", 0)]
+    if in_range:
+        return in_range[-1]
+    started = [p for p in processes if p.get("start_line", 0) <= last_line]
+    if started:
+        return started[-1]
+    return processes[0]
+
+
+
+
+def detect_set_processes(tree: ast.AST) -> list[dict]:
+    """Визначає спеціалізовані процеси над множинами (set):
+    1. set_dedup — створення множини та очищення дублікатів
+    2. set_union — об'єднання двох множин (|, .union або копіювання + цикл)
+    3. set_diff — різниця двох множин (-, .difference або порожня множина + цикл)
+    4. set_issubset — перевірка на підмножину (<=, <, .issubset або прапорець + цикл з break)
+    Повертає список усіх знайдених процесів, відсортований за рядком початку.
+    """
+    if tree is None:
+        return []
+
+    def _unp(node):
+        try:
+            return ast.unparse(node) if hasattr(ast, "unparse") else ""
+        except Exception:
+            return ""
+
+    set_vars = set()
+    empty_set_inits = {}
+    copy_set_inits = {}
+    set_conv_inits = {}
+    bool_true_inits = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tname = node.targets[0].id
+            val = node.value
+            ln = getattr(node, "lineno", 0)
+            if isinstance(val, ast.Set):
+                set_vars.add(tname)
+            elif isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "set":
+                set_vars.add(tname)
+                if not val.args and not val.keywords:
+                    empty_set_inits[tname] = ln
+                elif len(val.args) == 1:
+                    set_conv_inits[tname] = (ln, _unp(val.args[0]), val.args[0])
+            elif isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "copy":
+                if isinstance(val.func.value, ast.Name):
+                    set_vars.add(tname)
+                    copy_set_inits[tname] = (ln, val.func.value.id)
+            elif isinstance(val, ast.Constant) and val.value is True:
+                bool_true_inits[tname] = ln
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            ann_str = _unp(node.annotation).lower()
+            if ann_str == "set" or ann_str.startswith("set["):
+                set_vars.add(node.target.id)
+
+    def _is_set_expr(node) -> bool:
+        if isinstance(node, ast.Set):
+            return True
+        if isinstance(node, ast.Name) and node.id in set_vars:
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "set":
+            return True
+        return False
+
+    def _extract_in_check(test_node):
+        if isinstance(test_node, ast.Compare) and len(test_node.ops) == 1 and len(test_node.comparators) == 1:
+            op = test_node.ops[0]
+            comp = test_node.comparators[0]
+            if isinstance(op, (ast.In, ast.NotIn)):
+                return (isinstance(op, ast.NotIn), _unp(test_node.left), _unp(comp))
+        return None
+
+    def _branch_has_set_add(stmts, set_name, elem_expr):
+        for s in stmts:
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call):
+                c = s.value
+                if isinstance(c.func, ast.Attribute) and c.func.attr == "add":
+                    if isinstance(c.func.value, ast.Name) and c.func.value.id == set_name:
+                        if c.args and _unp(c.args[0]) == elem_expr:
+                            return getattr(s, "lineno", 0)
+        return None
+
+    def _branch_has_flag_false(stmts, flag_name):
+        for s in stmts:
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                if s.targets[0].id == flag_name and isinstance(s.value, ast.Constant) and s.value.value is False:
+                    return getattr(s, "lineno", 0)
+        return None
+
+    processes = []
+    handled_loop_lines = set()
+    handled_assign_lines = set()
+
+    # --- Loop-based patterns ---
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.For):
+            continue
+        loop_var = _unp(node.target)
+        iter_expr = _unp(node.iter)
+        loop_line = getattr(node, "lineno", 0)
+        body_lines = [getattr(s, "lineno", 0) for s in node.body]
+        end_line = max([loop_line] + body_lines)
+
+        for stmt in node.body:
+            if not isinstance(stmt, ast.If):
+                continue
+            chk = _extract_in_check(stmt.test)
+            if not chk:
+                continue
+            is_not_in, lhs_expr, chk_set = chk
+            if lhs_expr != loop_var:
+                continue
+
+            # For set_dedup / set_union / set_diff: "ні" branch is when element is NOT in chk_set
+            no_branch = stmt.body if is_not_in else stmt.orelse
+            yes_branch = stmt.orelse if is_not_in else stmt.body
+            if_line = getattr(stmt, "lineno", 0)
+
+            # 1A. set_dedup: s = set() + for x in data: if x not in s: s.add(x)
+            if chk_set in empty_set_inits and no_branch:
+                add_ln = _branch_has_set_add(no_branch, chk_set, loop_var)
+                if add_ln is not None:
+                    init_ln = empty_set_inits[chk_set]
+                    processes.append({
+                        "kind": "set_dedup",
+                        "is_direct_conv": False,
+                        "set_var": chk_set,
+                        "loop_var": loop_var,
+                        "iter_expr": iter_expr,
+                        "init_line": init_ln,
+                        "loop_line": loop_line,
+                        "if_line": if_line,
+                        "add_line": add_ln,
+                        "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                        "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                        "body_lines": body_lines,
+                        "start_line": min(init_ln, loop_line),
+                        "end_line": end_line,
+                    })
+                    handled_loop_lines.add(loop_line)
+                    handled_assign_lines.add(init_ln)
+                    break
+
+            # 2B. set_union: res = s1.copy() (or set(s1)) + for x in s2: if x not in res: res.add(x)
+            if (chk_set in copy_set_inits or (chk_set in set_conv_inits and set_conv_inits[chk_set][1] in set_vars)) and no_branch:
+                add_ln = _branch_has_set_add(no_branch, chk_set, loop_var)
+                if add_ln is not None:
+                    if chk_set in copy_set_inits:
+                        init_ln, s1_name = copy_set_inits[chk_set]
+                    else:
+                        init_ln, s1_name, _ = set_conv_inits[chk_set]
+                    processes.append({
+                        "kind": "set_union",
+                        "is_direct": False,
+                        "res_var": chk_set,
+                        "set1_expr": s1_name,
+                        "set2_expr": iter_expr,
+                        "loop_var": loop_var,
+                        "init_line": init_ln,
+                        "loop_line": loop_line,
+                        "if_line": if_line,
+                        "add_line": add_ln,
+                        "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                        "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                        "body_lines": body_lines,
+                        "start_line": min(init_ln, loop_line),
+                        "end_line": end_line,
+                    })
+                    handled_loop_lines.add(loop_line)
+                    handled_assign_lines.add(init_ln)
+                    break
+
+            # 3B. set_diff: res = set() + for x in s1: if x not in s2: res.add(x)
+            if no_branch and chk_set in set_vars:
+                for res_cand, init_ln in empty_set_inits.items():
+                    if res_cand != chk_set:
+                        add_ln = _branch_has_set_add(no_branch, res_cand, loop_var)
+                        if add_ln is not None:
+                            processes.append({
+                                "kind": "set_diff",
+                                "is_direct": False,
+                                "res_var": res_cand,
+                                "set1_expr": iter_expr,
+                                "set2_expr": chk_set,
+                                "loop_var": loop_var,
+                                "init_line": init_ln,
+                                "loop_line": loop_line,
+                                "if_line": if_line,
+                                "add_line": add_ln,
+                                "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                                "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                                "body_lines": body_lines,
+                                "start_line": min(init_ln, loop_line),
+                                "end_line": end_line,
+                            })
+                            handled_loop_lines.add(loop_line)
+                            handled_assign_lines.add(init_ln)
+                            break
+                if loop_line in handled_loop_lines:
+                    break
+
+            # 4B. set_issubset: flag = True + for x in sub: if x not in sup: flag = False; break
+            if no_branch and (chk_set in set_vars or iter_expr in set_vars):
+                for flag_cand, init_ln in bool_true_inits.items():
+                    false_ln = _branch_has_flag_false(no_branch, flag_cand)
+                    if false_ln is not None:
+                        processes.append({
+                            "kind": "set_issubset",
+                            "is_direct": False,
+                            "flag_var": flag_cand,
+                            "sub_expr": iter_expr,
+                            "super_expr": chk_set,
+                            "loop_var": loop_var,
+                            "init_line": init_ln,
+                            "loop_line": loop_line,
+                            "if_line": if_line,
+                            "false_line": false_ln,
+                            "no_lines": [getattr(s, "lineno", 0) for s in no_branch],
+                            "yes_lines": [getattr(s, "lineno", 0) for s in yes_branch],
+                            "body_lines": body_lines,
+                            "start_line": min(init_ln, loop_line),
+                            "end_line": end_line,
+                        })
+                        handled_loop_lines.add(loop_line)
+                        handled_assign_lines.add(init_ln)
+                        break
+                if loop_line in handled_loop_lines:
+                    break
+
+    # --- Direct operator / method patterns ---
+    for node in ast.walk(tree):
+        ln = getattr(node, "lineno", 0)
+
+        # Assign patterns: res = a | b, res = a - b, res = a.union(b), res = a.difference(b), res = a.issubset(b), res = a <= b
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            tname = node.targets[0].id
+            val = node.value
+
+            if isinstance(val, ast.BinOp) and isinstance(val.op, ast.BitOr):
+                if _is_set_expr(val.left) or _is_set_expr(val.right):
+                    processes.append({
+                        "kind": "set_union",
+                        "is_direct": True,
+                        "res_var": tname,
+                        "set1_expr": _unp(val.left),
+                        "set2_expr": _unp(val.right),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+
+            if isinstance(val, ast.BinOp) and isinstance(val.op, ast.Sub):
+                if _is_set_expr(val.left) or _is_set_expr(val.right):
+                    processes.append({
+                        "kind": "set_diff",
+                        "is_direct": True,
+                        "res_var": tname,
+                        "set1_expr": _unp(val.left),
+                        "set2_expr": _unp(val.right),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+
+            if isinstance(val, ast.Compare) and len(val.ops) == 1 and len(val.comparators) == 1:
+                op = val.ops[0]
+                comp = val.comparators[0]
+                if isinstance(op, (ast.LtE, ast.Lt, ast.GtE, ast.Gt)) and (_is_set_expr(val.left) or _is_set_expr(comp)):
+                    if isinstance(op, (ast.LtE, ast.Lt)):
+                        sub_e, sup_e = _unp(val.left), _unp(comp)
+                    else:
+                        sub_e, sup_e = _unp(comp), _unp(val.left)
+                    processes.append({
+                        "kind": "set_issubset",
+                        "is_direct": True,
+                        "flag_var": tname,
+                        "sub_expr": sub_e,
+                        "super_expr": sup_e,
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+
+            if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.args:
+                mname = val.func.attr
+                recv = val.func.value
+                arg0 = val.args[0]
+                if mname == "union" and (_is_set_expr(recv) or _is_set_expr(arg0)):
+                    processes.append({
+                        "kind": "set_union",
+                        "is_direct": True,
+                        "res_var": tname,
+                        "set1_expr": _unp(recv),
+                        "set2_expr": _unp(arg0),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+                elif mname == "difference" and (_is_set_expr(recv) or _is_set_expr(arg0)):
+                    processes.append({
+                        "kind": "set_diff",
+                        "is_direct": True,
+                        "res_var": tname,
+                        "set1_expr": _unp(recv),
+                        "set2_expr": _unp(arg0),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+                elif mname in ("issubset", "issuperset") and (_is_set_expr(recv) or _is_set_expr(arg0)):
+                    sub_e, sup_e = (_unp(recv), _unp(arg0)) if mname == "issubset" else (_unp(arg0), _unp(recv))
+                    processes.append({
+                        "kind": "set_issubset",
+                        "is_direct": True,
+                        "flag_var": tname,
+                        "sub_expr": sub_e,
+                        "super_expr": sup_e,
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    handled_assign_lines.add(ln)
+                    continue
+
+        # AugAssign: a |= b or a -= b
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            tname = node.target.id
+            if isinstance(node.op, ast.BitOr) and (_is_set_expr(node.target) or _is_set_expr(node.value)):
+                processes.append({
+                    "kind": "set_union",
+                    "is_direct": True,
+                    "res_var": tname,
+                    "set1_expr": tname,
+                    "set2_expr": _unp(node.value),
+                    "loop_var": "el",
+                    "op_line": ln,
+                    "start_line": ln,
+                    "end_line": ln,
+                })
+                continue
+            elif isinstance(node.op, ast.Sub) and (_is_set_expr(node.target) or _is_set_expr(node.value)):
+                processes.append({
+                    "kind": "set_diff",
+                    "is_direct": True,
+                    "res_var": tname,
+                    "set1_expr": tname,
+                    "set2_expr": _unp(node.value),
+                    "loop_var": "el",
+                    "op_line": ln,
+                    "start_line": ln,
+                    "end_line": ln,
+                })
+                continue
+
+        # Standalone method call: a.update(b) / a.difference_update(b)
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute):
+            c = node.value
+            if c.args and isinstance(c.func.value, ast.Name) and c.func.value.id in set_vars:
+                if c.func.attr == "update":
+                    processes.append({
+                        "kind": "set_union",
+                        "is_direct": True,
+                        "res_var": c.func.value.id,
+                        "set1_expr": c.func.value.id,
+                        "set2_expr": _unp(c.args[0]),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    continue
+                elif c.func.attr == "difference_update":
+                    processes.append({
+                        "kind": "set_diff",
+                        "is_direct": True,
+                        "res_var": c.func.value.id,
+                        "set1_expr": c.func.value.id,
+                        "set2_expr": _unp(c.args[0]),
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": ln,
+                    })
+                    continue
+
+        # If condition with issubset / <=
+        elif isinstance(node, ast.If):
+            t = node.test
+            if isinstance(t, ast.Call) and isinstance(t.func, ast.Attribute) and t.func.attr in ("issubset", "issuperset") and t.args:
+                if _is_set_expr(t.func.value) or _is_set_expr(t.args[0]):
+                    sub_e, sup_e = (_unp(t.func.value), _unp(t.args[0])) if t.func.attr == "issubset" else (_unp(t.args[0]), _unp(t.func.value))
+                    processes.append({
+                        "kind": "set_issubset",
+                        "is_direct": True,
+                        "flag_var": "is_sub",
+                        "sub_expr": sub_e,
+                        "super_expr": sup_e,
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": max([ln] + [getattr(s, "lineno", ln) for s in node.body]),
+                    })
+            elif isinstance(t, ast.Compare) and len(t.ops) == 1 and len(t.comparators) == 1:
+                op = t.ops[0]
+                comp = t.comparators[0]
+                if isinstance(op, (ast.LtE, ast.Lt, ast.GtE, ast.Gt)) and (_is_set_expr(t.left) or _is_set_expr(comp)):
+                    sub_e, sup_e = (_unp(t.left), _unp(comp)) if isinstance(op, (ast.LtE, ast.Lt)) else (_unp(comp), _unp(t.left))
+                    processes.append({
+                        "kind": "set_issubset",
+                        "is_direct": True,
+                        "flag_var": "is_sub",
+                        "sub_expr": sub_e,
+                        "super_expr": sup_e,
+                        "loop_var": "el",
+                        "op_line": ln,
+                        "start_line": ln,
+                        "end_line": max([ln] + [getattr(s, "lineno", ln) for s in node.body]),
+                    })
+
+    # 1B. Direct set(data) conversion (only if not already part of another set process)
+    for s_name, (ln, arg_expr, arg_node) in set_conv_inits.items():
+        if ln in handled_assign_lines:
+            continue
+        if isinstance(arg_node, ast.Name) and arg_node.id in set_vars:
+            continue
+        processes.append({
+            "kind": "set_dedup",
+            "is_direct_conv": True,
+            "set_var": s_name,
+            "loop_var": "el",
+            "iter_expr": arg_expr,
+            "init_line": ln,
+            "loop_line": ln,
+            "if_line": ln,
+            "add_line": ln,
+            "no_lines": [ln],
+            "yes_lines": [],
+            "body_lines": [ln],
+            "start_line": ln,
+            "end_line": ln,
+        })
+
+    processes.sort(key=lambda p: p.get("start_line", 0))
+    return processes
+
+
+def _select_active_set_process(processes: list, meta_info: dict = None) -> dict | None:
+    if not processes:
+        return None
+    last_line = (meta_info or {}).get("last_executed_line", -1)
+    is_finished = (meta_info or {}).get("is_finished", False)
+    if is_finished or last_line >= 999999:
+        return processes[-1]
+    if last_line <= 0:
+        return processes[0]
+    in_range = [p for p in processes if p.get("start_line", 0) <= last_line <= p.get("end_line", 0)]
+    if in_range:
+        return in_range[-1]
+    started = [p for p in processes if p.get("start_line", 0) <= last_line]
+    if started:
+        return started[-1]
+    return processes[0]
+
+
 def extract_code_meta_info(code_str: str) -> dict:
     """Витягує метаінформацію про наявність циклів, розгалужень, класів та файлових операцій для візуалізатора."""
     meta = {
@@ -6136,6 +6922,8 @@ def extract_code_meta_info(code_str: str) -> dict:
             "code_file_content": []
         },
         "dict_process": None,
+        "tuple_processes": [],
+        "set_processes": [],
         "is_simple_math": is_simple_math_code(code_str)
     }
     if not code_str or not code_str.strip():
@@ -6202,6 +6990,8 @@ def extract_code_meta_info(code_str: str) -> dict:
                 meta["file_ops"]["has_files"] = True
 
     meta["dict_process"] = detect_dict_process(tree)
+    meta["tuple_processes"] = detect_tuple_processes(tree)
+    meta["set_processes"] = detect_set_processes(tree)
     return meta
 
 class CodeRunner(QThread):
@@ -6286,6 +7076,8 @@ class CodeRunner(QThread):
         self.meta_info["primary_structure"] = primary
         self.meta_info["is_simple_math"] = is_simple_math_code(self.code)
         self.meta_info["dict_process"] = detect_dict_process(tree)
+        self.meta_info["tuple_processes"] = detect_tuple_processes(tree)
+        self.meta_info["set_processes"] = detect_set_processes(tree)
 
         import re as _re_zones
         code_lower_full = (self.code or "").lower()
@@ -9216,6 +10008,1181 @@ class AdaptiveAnimationWidget(QWidget):
             text_color="#1A202C",
         )
 
+    def _draw_tuple_process_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        kind = proc.get("kind")
+        if kind == "tuple_safe_index":
+            self._draw_tuple_safe_index_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "tuple_filter":
+            self._draw_tuple_filter_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "tuple_modify_via_list":
+            self._draw_tuple_modify_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "tuple_count":
+            self._draw_tuple_count_flowchart(proc, variables, cx, y, meta_info)
+
+    def _draw_tuple_safe_index_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема кортежу 1: Безпечний пошук індексу елемента з перевіркою."""
+        t_var = proc.get("tuple_var", "t")
+        elem_expr = proc.get("elem_expr", "x")
+        idx_var = proc.get("idx_var")
+        index_expr = proc.get("index_expr", f"{t_var}.index({elem_expr})")
+        yes_print = proc.get("yes_print", "індекс знайдено")
+        no_print = proc.get("no_print", "елемент відсутній")
+        yes_lines = proc.get("yes_lines", [])
+        no_lines = proc.get("no_lines", [])
+
+        t_val = variables.get(t_var)
+        elem_val = self._safe_eval(elem_expr, variables, default=None)
+        has_elem = (elem_val in t_val) if (isinstance(t_val, tuple) and elem_val is not None) else None
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+
+        yes_active = (last_line in yes_lines) or (is_finished and has_elem is True)
+        no_active = (last_line in no_lines) or (is_finished and has_elem is False)
+
+        title = QGraphicsTextItem("🔎 Блок-схема кортежу: Безпечний пошук індексу")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        start_txt = f"Початок: пошук {elem_expr} у {t_var}"
+        b1_w = max(230.0, float(fm.horizontalAdvance(start_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, start_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 2. Ромб перевірки належності (жовтий)
+        d_cy = y + 34.0
+        d_txt = f"{elem_expr} in {t_var} ?"
+        if elem_val is not None:
+            d_txt = f"{elem_expr} ({repr(elem_val)}) in {t_var} ?"
+        if len(d_txt) > 34:
+            d_txt = f"{elem_expr} in {t_var} ?"
+        d_w, d_h = self._draw_diamond(
+            cx, d_cy, 200, 68, d_txt,
+            bg_color="#FEFCBF" if has_elem is not None else "#FFFFFF",
+            border_color="#B7791F",
+        )
+
+        # Тексти гілок Так / Ні
+        live_idx = variables.get(idx_var) if idx_var else None
+        idx_txt = index_expr + (f" ({repr(live_idx)})" if live_idx is not None else "")
+        if len(idx_txt) > 34:
+            idx_txt = idx_txt[:31] + "..."
+        idx_w = max(210.0, float(fm.horizontalAdvance(idx_txt)) + 36.0)
+        idx_h = 40.0
+
+        out_y_txt = f"Вивід: {yes_print}"
+        if idx_var and idx_var in variables:
+            out_y_txt = f"Вивід: {idx_var} = {repr(variables[idx_var])}"
+        if len(out_y_txt) > 32:
+            out_y_txt = out_y_txt[:29] + "..."
+        para_y_w = max(205.0, float(fm.horizontalAdvance(out_y_txt)) + 44.0)
+        para_h = 40.0
+
+        out_n_txt = f"Вивід: {no_print}"
+        if len(out_n_txt) > 32:
+            out_n_txt = out_n_txt[:29] + "..."
+        para_n_w = max(210.0, float(fm.horizontalAdvance(out_n_txt)) + 44.0)
+
+        # Гілка ТАК (зелена вниз: пошук індексу -> паралелограм виводу)
+        act_y = d_cy + d_h / 2.0 + 32.0
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cy + d_h / 2.0, cx, act_y, color=y_col, width=2.4 if yes_active else 1.6)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cy + d_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - idx_w / 2.0, act_y, idx_w, idx_h, idx_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + idx_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        para_y_top = act_y + idx_h + 24.0
+        self._draw_arrow(cx, act_y + idx_h, cx, para_y_top, color=y_col, width=2.0 if yes_active else 1.4)
+        self._draw_parallelogram(
+            cx - para_y_w / 2.0, para_y_top, para_y_w, para_h, out_y_txt,
+            bg_color="#C6F6D5" if yes_active else "#EDF2F7",
+            border_color="#2F855A" if yes_active else "#718096",
+        )
+
+        # Гілка НІ (червона праворуч -> паралелограм виводу повідомлення про відсутність)
+        right_cx = max(cx + d_w / 2.0 + 55.0 + para_n_w / 2.0, cx + max(idx_w, para_y_w) / 2.0 + 135.0 + para_n_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_w / 2.0, d_cy, right_cx, d_cy, QPen(QColor(n_col), 2.4 if no_active else 1.6))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cy, right_cx, act_y, color=n_col, width=2.4 if no_active else 1.6)
+
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_w / 2.0 + right_cx) / 2.0 - 8, d_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_parallelogram(
+            right_cx - para_n_w / 2.0, act_y, para_n_w, para_h, out_n_txt,
+            bg_color="#FED7D7" if no_active else "#EDF2F7",
+            border_color="#C53030" if no_active else "#718096",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, act_y + para_h + 6)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок -> Кінець
+        merge_y = para_y_top + para_h + 28.0
+        end_y = merge_y + 26.0
+        l_my = self.scene.addLine(cx, para_y_top + para_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, act_y + para_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        self._draw_arrow(cx, merge_y, cx, end_y, color="#4A5568", width=1.8)
+        if idx_var and idx_var in variables:
+            end_txt = f"Кінець: {idx_var} = {repr(variables[idx_var])}"
+        elif has_elem is False and is_finished:
+            end_txt = "Кінець: не знайдено"
+        else:
+            end_txt = "Кінець"
+        end_w = max(175.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_tuple_filter_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема кортежу 2: Фільтрація кортежу у новий кортеж."""
+        src_t = proc.get("src_tuple", "t")
+        tmp_l = proc.get("temp_list", "temp")
+        res_t = proc.get("res_tuple", "filtered")
+        loop_var = proc.get("loop_var", "x")
+        cond_expr = proc.get("cond_expr", "cond")
+        add_expr = proc.get("add_expr", f"{tmp_l}.append({loop_var})")
+        conv_expr = proc.get("conv_expr", f"{res_t} = tuple({tmp_l})")
+        body_lines = proc.get("body_lines", [])
+        yes_lines = proc.get("yes_lines", [])
+        conv_line = proc.get("conv_line", 0)
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_iterating = False
+        elif last_line in body_lines or last_line == proc.get("loop_line"):
+            is_iterating = True
+        else:
+            is_iterating = (loop_var in variables)
+
+        cond_ok = self._safe_eval(cond_expr, variables, default=None)
+        yes_active = is_iterating and ((last_line in yes_lines) or (cond_ok is True))
+        no_active = is_iterating and not yes_active and (cond_ok is False)
+        conv_active = (last_line == conv_line) or (is_finished and res_t in variables)
+
+        title = QGraphicsTextItem("🔍 Блок-схема кортежу: Фільтрація у новий кортеж")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        self._draw_flat_rect_box(cx - 75.0, y, 150.0, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація порожнього тимчасового списку (синій)
+        init_txt = f"{tmp_l} = [] (тимчасовий список)"
+        b1_w = max(240.0, float(fm.horizontalAdvance(init_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Ромб циклу по елементах вихідного кортежу
+        cur_item = variables.get(loop_var)
+        loop_lbl = f"Є {loop_var} у {src_t} ?"
+        if is_iterating and cur_item is not None:
+            loop_lbl = f"Є {loop_var} ({repr(cur_item)}) у {src_t} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 210, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Гілка «є елемент» вниз до ромба умови відбору
+        d_cond_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_cond_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_el = QGraphicsTextItem("є елемент")
+        lbl_el.setDefaultTextColor(QColor("#276749"))
+        lbl_el.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_el.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_el)
+        self.static_items.append(lbl_el)
+
+        # 4. Ромб умови відбору (жовтий)
+        d_cond_w, d_cond_h = self._draw_diamond(
+            cx, d_cond_cy, 190, 68, f"{cond_expr} ?",
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        yes_txt = add_expr if len(add_expr) <= 32 else add_expr[:29] + "..."
+        no_txt = "Пропустити елемент"
+        yes_w = max(200.0, float(fm.horizontalAdvance(yes_txt)) + 36.0)
+        no_w = max(180.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        act_h = 40.0
+        act_y = d_cond_cy + d_cond_h / 2.0 + 32.0
+
+        # Гілка ТАК (зелена вниз)
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cond_cy + d_cond_h / 2.0, cx, act_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cond_cy + d_cond_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - yes_w / 2.0, act_y, yes_w, act_h, yes_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ДОДАНО")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + yes_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        # Гілка НІ (червона праворуч)
+        right_cx = max(cx + d_cond_w / 2.0 + 50.0 + no_w / 2.0, cx + yes_w / 2.0 + 130.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_cond_w / 2.0, d_cond_cy, right_cx, d_cond_cy, QPen(QColor(n_col), 2.2 if no_active else 1.5))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cond_cy, right_cx, act_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_cond_w / 2.0 + right_cx) / 2.0 - 8, d_cond_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            right_cx - no_w / 2.0, act_y, no_w, act_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+            font_family="Segoe UI",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ПРОПУЩЕНО")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, act_y + act_h + 4)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок + синя ортогональна петля повернення зліва
+        merge_y = act_y + act_h + 30.0
+        l_my = self.scene.addLine(cx, act_y + act_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, act_y + act_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        loop_left_x = min(cx - d_loop_w / 2.0, cx - d_cond_w / 2.0, cx - yes_w / 2.0) - 42.0
+        loop_col = "#2B6CB0" if is_iterating else "#CBD5E0"
+        pen_lp = QPen(QColor(loop_col), 2.0 if is_iterating else 1.3)
+        l_lp1 = self.scene.addLine(cx, merge_y, loop_left_x, merge_y, pen_lp)
+        l_lp2 = self.scene.addLine(loop_left_x, merge_y, loop_left_x, d_loop_cy, pen_lp)
+        self.static_items.extend([l_lp1, l_lp2])
+        self._draw_arrow(loop_left_x, d_loop_cy, cx - d_loop_w / 2.0, d_loop_cy, color=loop_col, width=2.0 if is_iterating else 1.3)
+
+        # Гілка завершення кортежу (праворуч від ромба циклу -> блок перетворення у кортеж -> Кінець)
+        exit_x = right_cx + no_w / 2.0 + 60.0
+        exit_col = "#C53030" if not is_iterating else "#718096"
+        conv_y = merge_y + 24.0
+        conv_w = max(230.0, float(fm.horizontalAdvance(conv_expr)) + 36.0)
+        conv_h = 40.0
+
+        l_ex1 = self.scene.addLine(cx + d_loop_w / 2.0, d_loop_cy, exit_x, d_loop_cy, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        l_ex2 = self.scene.addLine(exit_x, d_loop_cy, exit_x, conv_y + conv_h / 2.0, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+
+        lbl_done = QGraphicsTextItem("кінець кортежу")
+        lbl_done.setDefaultTextColor(QColor("#C53030"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(cx + d_loop_w / 2.0 + 18, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        self._draw_arrow(exit_x, conv_y + conv_h / 2.0, cx + conv_w / 2.0, conv_y + conv_h / 2.0, color=exit_col, width=2.2 if not is_iterating else 1.4)
+        self._draw_flat_rect_box(
+            cx - conv_w / 2.0, conv_y, conv_w, conv_h, conv_expr,
+            bg="#BEE3F8" if conv_active else "#EDF2F7",
+            border="#2B6CB0" if conv_active else "#718096",
+            border_w=2.0 if conv_active else 1.5,
+            text_color="#1A365D" if conv_active else "#2D3748",
+        )
+
+        end_y = conv_y + conv_h + 24.0
+        self._draw_arrow(cx, conv_y + conv_h, cx, end_y, color="#4A5568", width=1.8)
+        res_live = variables.get(res_t)
+        end_txt = f"Кінець: {res_t} ({len(res_live)} ел.)" if isinstance(res_live, tuple) else "Кінець"
+        end_w = max(180.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_tuple_modify_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема кортежу 3: «Зміна» елемента кортежу через перетворення у список."""
+        src_t = proc.get("src_tuple", "t")
+        tmp_l = proc.get("temp_list", "temp")
+        idx_expr = proc.get("idx_expr", "0")
+        val_expr = proc.get("val_expr", "val")
+        res_t = proc.get("res_tuple", src_t)
+        cond_expr = proc.get("cond_expr", f"0 <= {idx_expr} < len({src_t})")
+        yes_lines = proc.get("yes_lines", [])
+        no_lines = proc.get("no_lines", [])
+        no_msg = proc.get("no_msg", "Обхід без змін")
+        no_is_print = proc.get("no_is_print", False)
+        init_line = proc.get("init_line", -1)
+        mod_line = proc.get("mod_line", -1)
+        conv_line = proc.get("conv_line", -1)
+
+        t_val = variables.get(src_t)
+        cond_ok = self._safe_eval(cond_expr, variables, default=None)
+        if cond_ok is None and isinstance(t_val, tuple):
+            idx_val = self._safe_eval(idx_expr, variables, default=None)
+            if isinstance(idx_val, int):
+                cond_ok = (0 <= idx_val < len(t_val))
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+
+        yes_active = (last_line in yes_lines) or (is_finished and cond_ok is True) or (not proc.get("has_if_check") and last_line >= init_line and init_line > 0)
+        no_active = (last_line in no_lines) or (is_finished and cond_ok is False)
+
+        title = QGraphicsTextItem("🔄 Блок-схема кортежу: Зміна елемента через список")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        start_txt = f"Початок: зміна {src_t}[{idx_expr}]"
+        b1_w = max(230.0, float(fm.horizontalAdvance(start_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, start_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 2. Ромб перевірки допустимості індексу (жовтий)
+        d_cy = y + 34.0
+        d_w, d_h = self._draw_diamond(
+            cx, d_cy, 210, 68, f"{cond_expr} ?",
+            bg_color="#FEFCBF" if cond_ok is not None else "#FFFFFF",
+            border_color="#B7791F",
+        )
+
+        # Кроки гілки ТАК
+        s1_txt = f"{tmp_l} = list({src_t})"
+        s2_txt = f"{tmp_l}[{idx_expr}] = {val_expr}"
+        s3_txt = f"{res_t} = tuple({tmp_l})"
+        if len(s2_txt) > 32:
+            s2_txt = s2_txt[:29] + "..."
+        step_w = max(220.0, float(max(fm.horizontalAdvance(s1_txt), fm.horizontalAdvance(s2_txt), fm.horizontalAdvance(s3_txt))) + 38.0)
+        step_h = 38.0
+        no_w = max(185.0, float(fm.horizontalAdvance(no_msg)) + 40.0)
+
+        # Гілка ТАК (зелена строго вниз: 3 послідовні кроки)
+        s1_y = d_cy + d_h / 2.0 + 32.0
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cy + d_h / 2.0, cx, s1_y, color=y_col, width=2.4 if yes_active else 1.6)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cy + d_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        steps = [
+            (s1_txt, last_line == init_line or (yes_active and is_finished)),
+            (s2_txt, last_line == mod_line or (yes_active and is_finished)),
+            (s3_txt, last_line == conv_line or (yes_active and is_finished)),
+        ]
+        cur_sy = s1_y
+        for idx_s, (stxt, is_cur_s) in enumerate(steps):
+            hi = is_cur_s or (yes_active and last_line not in (init_line, mod_line, conv_line))
+            self._draw_flat_rect_box(
+                cx - step_w / 2.0, cur_sy, step_w, step_h, stxt,
+                bg="#C6F6D5" if hi else "#F7FAFC",
+                border="#2F855A" if hi else "#CBD5E0",
+                border_w=2.0 if is_cur_s else 1.4,
+                text_color="#22543D" if hi else "#2D3748",
+            )
+            if last_line == (init_line, mod_line, conv_line)[idx_s]:
+                ts = QGraphicsTextItem("✓ КРОК")
+                ts.setDefaultTextColor(QColor("#276749"))
+                ts.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+                ts.setPos(cx + step_w / 2.0 + 8, cur_sy + 9)
+                self.scene.addItem(ts)
+                self.static_items.append(ts)
+            if idx_s < 2:
+                self._draw_arrow(cx, cur_sy + step_h, cx, cur_sy + step_h + 20.0, color=y_col, width=2.0 if yes_active else 1.4)
+                cur_sy += step_h + 20.0
+
+        last_yes_bottom = cur_sy + step_h
+
+        # Гілка НІ (червона праворуч -> обхід без змін)
+        right_cx = max(cx + d_w / 2.0 + 55.0 + no_w / 2.0, cx + step_w / 2.0 + 130.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_w / 2.0, d_cy, right_cx, d_cy, QPen(QColor(n_col), 2.4 if no_active else 1.6))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cy, right_cx, s1_y, color=n_col, width=2.4 if no_active else 1.6)
+
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_w / 2.0 + right_cx) / 2.0 - 8, d_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        if no_is_print:
+            self._draw_parallelogram(
+                right_cx - no_w / 2.0, s1_y, no_w, step_h, no_msg,
+                bg_color="#FED7D7" if no_active else "#EDF2F7",
+                border_color="#C53030" if no_active else "#718096",
+            )
+        else:
+            self._draw_flat_rect_box(
+                right_cx - no_w / 2.0, s1_y, no_w, step_h, no_msg,
+                bg="#FED7D7" if no_active else "#F7FAFC",
+                border="#C53030" if no_active else "#CBD5E0",
+                border_w=2.0 if no_active else 1.4,
+                text_color="#9B2C2C" if no_active else "#2D3748",
+                font_family="Segoe UI",
+            )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ВИКОНУЄТЬСЯ")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, s1_y + step_h + 6)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок -> Кінець
+        merge_y = last_yes_bottom + 28.0
+        end_y = merge_y + 26.0
+        l_my = self.scene.addLine(cx, last_yes_bottom, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, s1_y + step_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        self._draw_arrow(cx, merge_y, cx, end_y, color="#4A5568", width=1.8)
+        res_live = variables.get(res_t)
+        end_txt = f"Кінець: {res_t} = {repr(res_live)}" if isinstance(res_live, tuple) else "Кінець"
+        if len(end_txt) > 36:
+            end_txt = end_txt[:33] + "..."
+        end_w = max(180.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_tuple_count_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема кортежу 4: Підрахунок кількості входжень елемента."""
+        src_t = proc.get("src_tuple", "t")
+        cnt_var = proc.get("count_var", "count")
+        loop_var = proc.get("loop_var", "item")
+        cond_expr = proc.get("cond_expr", f"{loop_var} == target")
+        inc_expr = proc.get("inc_expr", f"{cnt_var} += 1")
+        body_lines = proc.get("body_lines", [])
+        yes_lines = proc.get("yes_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = max(body_lines) if body_lines else 999999
+
+        if is_finished or (last_line > 0 and last_line > end_line):
+            is_iterating = False
+        elif last_line in body_lines or last_line == proc.get("loop_line"):
+            is_iterating = True
+        else:
+            is_iterating = (loop_var in variables)
+
+        cond_ok = self._safe_eval(cond_expr, variables, default=None)
+        yes_active = is_iterating and ((last_line in yes_lines) or (cond_ok is True))
+        no_active = is_iterating and not yes_active and (cond_ok is False)
+
+        title = QGraphicsTextItem("🔢 Блок-схема кортежу: Підрахунок входжень елемента")
+        title.setDefaultTextColor(QColor("#004085"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        self._draw_flat_rect_box(cx - 75.0, y, 150.0, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація лічильника нулем (синій)
+        init_txt = f"{cnt_var} = 0 (лічильник)"
+        b1_w = max(210.0, float(fm.horizontalAdvance(init_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Ромб циклу по елементах кортежу
+        cur_item = variables.get(loop_var)
+        loop_lbl = f"Є {loop_var} у {src_t} ?"
+        if is_iterating and cur_item is not None:
+            loop_lbl = f"Є {loop_var} ({repr(cur_item)}) у {src_t} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 210, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Гілка «є елемент» вниз до ромба перевірки збігу
+        d_cond_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_cond_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_el = QGraphicsTextItem("є елемент")
+        lbl_el.setDefaultTextColor(QColor("#276749"))
+        lbl_el.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_el.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_el)
+        self.static_items.append(lbl_el)
+
+        # 4. Ромб перевірки збігу (жовтий)
+        d_cond_w, d_cond_h = self._draw_diamond(
+            cx, d_cond_cy, 190, 68, f"{cond_expr} ?",
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        cnt_live = variables.get(cnt_var)
+        yes_txt = inc_expr + (f" ({cnt_var}={cnt_live})" if cnt_live is not None and is_iterating else "")
+        no_txt = "Пропустити"
+        yes_w = max(195.0, float(fm.horizontalAdvance(yes_txt)) + 36.0)
+        no_w = max(160.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        act_h = 40.0
+        act_y = d_cond_cy + d_cond_h / 2.0 + 32.0
+
+        # Гілка ТАК (зелена вниз)
+        y_col = "#2F855A" if yes_active else "#CBD5E0"
+        self._draw_arrow(cx, d_cond_cy + d_cond_h / 2.0, cx, act_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos(cx + 8, d_cond_cy + d_cond_h / 2.0 + 4)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            cx - yes_w / 2.0, act_y, yes_w, act_h, yes_txt,
+            bg="#C6F6D5" if yes_active else "#F7FAFC",
+            border="#2F855A" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#22543D" if yes_active else "#2D3748",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ЗБІГ")
+            ty.setDefaultTextColor(QColor("#276749"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(cx + yes_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        # Гілка НІ (червона праворуч)
+        right_cx = max(cx + d_cond_w / 2.0 + 50.0 + no_w / 2.0, cx + yes_w / 2.0 + 130.0 + no_w / 2.0)
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        l_nh = self.scene.addLine(cx + d_cond_w / 2.0, d_cond_cy, right_cx, d_cond_cy, QPen(QColor(n_col), 2.2 if no_active else 1.5))
+        self.static_items.append(l_nh)
+        self._draw_arrow(right_cx, d_cond_cy, right_cx, act_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos((cx + d_cond_w / 2.0 + right_cx) / 2.0 - 8, d_cond_cy - 22)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            right_cx - no_w / 2.0, act_y, no_w, act_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+            font_family="Segoe UI",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ПРОПУСК")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(right_cx - tn.boundingRect().width() / 2.0, act_y + act_h + 4)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Злиття гілок + синя ортогональна петля повернення зліва
+        merge_y = act_y + act_h + 30.0
+        l_my = self.scene.addLine(cx, act_y + act_h, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_mn1 = self.scene.addLine(right_cx, act_y + act_h, right_cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_mn2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        self.static_items.extend([l_my, l_mn1, l_mn2])
+
+        loop_left_x = min(cx - d_loop_w / 2.0, cx - d_cond_w / 2.0, cx - yes_w / 2.0) - 42.0
+        loop_col = "#2B6CB0" if is_iterating else "#CBD5E0"
+        pen_lp = QPen(QColor(loop_col), 2.0 if is_iterating else 1.3)
+        l_lp1 = self.scene.addLine(cx, merge_y, loop_left_x, merge_y, pen_lp)
+        l_lp2 = self.scene.addLine(loop_left_x, merge_y, loop_left_x, d_loop_cy, pen_lp)
+        self.static_items.extend([l_lp1, l_lp2])
+        self._draw_arrow(loop_left_x, d_loop_cy, cx - d_loop_w / 2.0, d_loop_cy, color=loop_col, width=2.0 if is_iterating else 1.3)
+
+        # Гілка завершення кортежу (праворуч від ромба циклу -> вниз до Кінець)
+        exit_x = right_cx + no_w / 2.0 + 60.0
+        exit_col = "#C53030" if not is_iterating else "#718096"
+        end_y = merge_y + 24.0
+        l_ex1 = self.scene.addLine(cx + d_loop_w / 2.0, d_loop_cy, exit_x, d_loop_cy, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        l_ex2 = self.scene.addLine(exit_x, d_loop_cy, exit_x, end_y + 19.0, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+
+        lbl_done = QGraphicsTextItem("кінець кортежу")
+        lbl_done.setDefaultTextColor(QColor("#C53030"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(cx + d_loop_w / 2.0 + 18, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        end_txt = f"Кінець: {cnt_var} = {cnt_live}" if cnt_live is not None else "Кінець"
+        end_w = max(180.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_arrow(exit_x, end_y + 19.0, cx + end_w / 2.0, end_y + 19.0, color=exit_col, width=2.2 if not is_iterating else 1.4)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if not is_iterating else "#EDF2F7",
+            border="#4A5568" if not is_iterating else "#718096",
+            text_color="#1A202C",
+        )
+
+
+    def _draw_set_process_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        kind = proc.get("kind")
+        if kind == "set_dedup":
+            self._draw_set_dedup_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "set_union":
+            self._draw_set_union_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "set_diff":
+            self._draw_set_diff_flowchart(proc, variables, cx, y, meta_info)
+        elif kind == "set_issubset":
+            self._draw_set_issubset_flowchart(proc, variables, cx, y, meta_info)
+
+    def _draw_set_membership_loop_flowchart(
+        self,
+        title_str: str,
+        init_txt: str,
+        loop_var: str,
+        iter_expr: str,
+        chk_set_expr: str,
+        no_action_txt: str,
+        yes_skip_txt: str,
+        res_var: str,
+        is_direct: bool,
+        proc: dict,
+        variables: dict,
+        cx: int,
+        y: int,
+        meta_info: dict = None,
+    ):
+        """Спільний шаблон для 3 циклічних процесів над множинами (set_dedup, set_union, set_diff):
+        Початок -> ініціалізація -> цикл -> ромб належності -> «ні» вниз (додавання) / «так» праворуч (пропуск) -> петля повернення зліва -> Кінець.
+        """
+        body_lines = proc.get("body_lines", [])
+        no_lines = proc.get("no_lines", [])
+        yes_lines = proc.get("yes_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = proc.get("end_line", max(body_lines) if body_lines else 999999)
+
+        if is_direct:
+            op_ln = proc.get("op_line", proc.get("init_line", 0))
+            is_iterating = (last_line == op_ln) and not is_finished
+            no_active = is_iterating
+            yes_active = False
+        else:
+            if is_finished or (last_line > 0 and last_line > end_line):
+                is_iterating = False
+            elif last_line in body_lines or last_line == proc.get("loop_line"):
+                is_iterating = True
+            else:
+                is_iterating = (loop_var in variables) and (last_line >= proc.get("loop_line", 0))
+
+            cur_item = variables.get(loop_var)
+            chk_val = variables.get(chk_set_expr)
+            in_set_now = (cur_item in chk_val) if (is_iterating and isinstance(chk_val, set) and cur_item is not None) else None
+            no_active = is_iterating and ((last_line in no_lines) or (in_set_now is False))
+            yes_active = is_iterating and not no_active and ((last_line in yes_lines) or (in_set_now is True))
+
+        title = QGraphicsTextItem(title_str)
+        title.setDefaultTextColor(QColor("#0F766E"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        self._draw_flat_rect_box(cx - 75.0, y, 150.0, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація / копіювання множини (синій)
+        if len(init_txt) > 36:
+            init_txt = init_txt[:33] + "..."
+        b1_w = max(230.0, float(fm.horizontalAdvance(init_txt)) + 36.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Ромб циклу по вхідній колекції
+        cur_item = variables.get(loop_var)
+        loop_lbl = f"Є {loop_var} у {iter_expr} ?"
+        if is_iterating and cur_item is not None and not is_direct:
+            rep = repr(cur_item)
+            if len(rep) > 12:
+                rep = rep[:9] + "..."
+            loop_lbl = f"Є {loop_var} ({rep}) у {iter_expr} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 215, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Стрілка «є елемент» вниз до ромба належності
+        d_chk_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_chk_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_el = QGraphicsTextItem("є елемент")
+        lbl_el.setDefaultTextColor(QColor("#276749"))
+        lbl_el.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_el.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_el)
+        self.static_items.append(lbl_el)
+
+        # 4. Ромб перевірки належності елемента множині (жовтий)
+        chk_txt = f"{loop_var} in {chk_set_expr} ?"
+        d_chk_w, d_chk_h = self._draw_diamond(
+            cx, d_chk_cy, 200, 68, chk_txt,
+            bg_color="#FEFCBF" if (no_active or yes_active) else "#FFFFFF",
+            border_color="#B7791F" if (no_active or yes_active) else "#718096",
+        )
+
+        if len(no_action_txt) > 32:
+            no_action_txt = no_action_txt[:29] + "..."
+        no_w = max(205.0, float(fm.horizontalAdvance(no_action_txt)) + 36.0)
+        yes_w = max(185.0, float(fm.horizontalAdvance(yes_skip_txt)) + 36.0)
+        act_h = 40.0
+        act_y = d_chk_cy + d_chk_h / 2.0 + 32.0
+
+        # Гілка НІ (вниз — додавання унікального/відсутнього елемента)
+        n_col = "#2F855A" if no_active else "#CBD5E0"
+        self._draw_arrow(cx, d_chk_cy + d_chk_h / 2.0, cx, act_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#276749"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos(cx + 8, d_chk_cy + d_chk_h / 2.0 + 4)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            cx - no_w / 2.0, act_y, no_w, act_h, no_action_txt,
+            bg="#C6F6D5" if no_active else "#F7FAFC",
+            border="#2F855A" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#22543D" if no_active else "#2D3748",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ДОДАНО")
+            tn.setDefaultTextColor(QColor("#276749"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(cx + no_w / 2.0 + 8, act_y + 10)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # Гілка ТАК (праворуч — пропуск дубліката / спільного елемента)
+        right_cx = max(cx + d_chk_w / 2.0 + 55.0 + yes_w / 2.0, cx + no_w / 2.0 + 125.0 + yes_w / 2.0)
+        y_col = "#C53030" if yes_active else "#CBD5E0"
+        l_yh = self.scene.addLine(cx + d_chk_w / 2.0, d_chk_cy, right_cx, d_chk_cy, QPen(QColor(y_col), 2.2 if yes_active else 1.5))
+        self.static_items.append(l_yh)
+        self._draw_arrow(right_cx, d_chk_cy, right_cx, act_y, color=y_col, width=2.2 if yes_active else 1.5)
+        lbl_y = QGraphicsTextItem("так")
+        lbl_y.setDefaultTextColor(QColor("#C53030"))
+        lbl_y.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_y.setPos((cx + d_chk_w / 2.0 + right_cx) / 2.0 - 10, d_chk_cy - 22)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        self._draw_flat_rect_box(
+            right_cx - yes_w / 2.0, act_y, yes_w, act_h, yes_skip_txt,
+            bg="#FED7D7" if yes_active else "#F7FAFC",
+            border="#C53030" if yes_active else "#CBD5E0",
+            border_w=2.0 if yes_active else 1.4,
+            text_color="#9B2C2C" if yes_active else "#2D3748",
+            font_family="Segoe UI",
+        )
+        if yes_active:
+            ty = QGraphicsTextItem("✓ ПРОПУЩЕНО")
+            ty.setDefaultTextColor(QColor("#C53030"))
+            ty.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            ty.setPos(right_cx - ty.boundingRect().width() / 2.0, act_y + act_h + 4)
+            self.scene.addItem(ty)
+            self.static_items.append(ty)
+
+        # Злиття гілок + синя ортогональна петля повернення зліва
+        merge_y = act_y + act_h + 30.0
+        l_mn = self.scene.addLine(cx, act_y + act_h, cx, merge_y, QPen(QColor(n_col), 2.0 if no_active else 1.4))
+        l_my1 = self.scene.addLine(right_cx, act_y + act_h, right_cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        l_my2 = self.scene.addLine(right_cx, merge_y, cx, merge_y, QPen(QColor(y_col), 2.0 if yes_active else 1.4))
+        self.static_items.extend([l_mn, l_my1, l_my2])
+
+        loop_left_x = min(cx - d_loop_w / 2.0, cx - d_chk_w / 2.0, cx - no_w / 2.0) - 42.0
+        loop_col = "#2B6CB0" if is_iterating else "#CBD5E0"
+        pen_lp = QPen(QColor(loop_col), 2.0 if is_iterating else 1.3)
+        l_lp1 = self.scene.addLine(cx, merge_y, loop_left_x, merge_y, pen_lp)
+        l_lp2 = self.scene.addLine(loop_left_x, merge_y, loop_left_x, d_loop_cy, pen_lp)
+        self.static_items.extend([l_lp1, l_lp2])
+        self._draw_arrow(loop_left_x, d_loop_cy, cx - d_loop_w / 2.0, d_loop_cy, color=loop_col, width=2.0 if is_iterating else 1.3)
+
+        # Гілка завершення циклу праворуч -> Кінець
+        exit_x = right_cx + yes_w / 2.0 + 60.0
+        exit_col = "#C53030" if not is_iterating else "#718096"
+        end_y = merge_y + 24.0
+        l_ex1 = self.scene.addLine(cx + d_loop_w / 2.0, d_loop_cy, exit_x, d_loop_cy, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        l_ex2 = self.scene.addLine(exit_x, d_loop_cy, exit_x, end_y + 19.0, QPen(QColor(exit_col), 2.2 if not is_iterating else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+
+        lbl_done = QGraphicsTextItem("кінець даних")
+        lbl_done.setDefaultTextColor(QColor("#C53030"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(cx + d_loop_w / 2.0 + 18, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        res_live = variables.get(res_var)
+        end_txt = f"Кінець: {res_var} ({len(res_live)} ел.)" if isinstance(res_live, set) else "Кінець"
+        end_w = max(185.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_arrow(exit_x, end_y + 19.0, cx + end_w / 2.0, end_y + 19.0, color=exit_col, width=2.2 if not is_iterating else 1.4)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if not is_iterating else "#EDF2F7",
+            border="#4A5568" if not is_iterating else "#718096",
+            text_color="#1A202C",
+        )
+
+    def _draw_set_dedup_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема множини 1: Створення множини та очищення дублікатів."""
+        s_var = proc.get("set_var", "s")
+        loop_var = proc.get("loop_var", "el")
+        iter_expr = proc.get("iter_expr", "data")
+        is_direct = proc.get("is_direct_conv", False)
+        self._draw_set_membership_loop_flowchart(
+            title_str="🧹 Блок-схема множини: Очищення дублікатів",
+            init_txt=f"{s_var} = set() (порожня множина)",
+            loop_var=loop_var,
+            iter_expr=iter_expr,
+            chk_set_expr=s_var,
+            no_action_txt=f"{s_var}.add({loop_var})",
+            yes_skip_txt="Пропуск дубліката",
+            res_var=s_var,
+            is_direct=is_direct,
+            proc=proc,
+            variables=variables,
+            cx=cx,
+            y=y,
+            meta_info=meta_info,
+        )
+
+    def _draw_set_union_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема множини 2: Об'єднання двох множин."""
+        res_var = proc.get("res_var", "res")
+        s1 = proc.get("set1_expr", "a")
+        s2 = proc.get("set2_expr", "b")
+        loop_var = proc.get("loop_var", "el")
+        is_direct = proc.get("is_direct", False)
+        self._draw_set_membership_loop_flowchart(
+            title_str="🔗 Блок-схема множини: Об'єднання (| / union)",
+            init_txt=f"{res_var} = {s1}.copy()",
+            loop_var=loop_var,
+            iter_expr=s2,
+            chk_set_expr=res_var,
+            no_action_txt=f"{res_var}.add({loop_var})",
+            yes_skip_txt="Пропуск дубліката",
+            res_var=res_var,
+            is_direct=is_direct,
+            proc=proc,
+            variables=variables,
+            cx=cx,
+            y=y,
+            meta_info=meta_info,
+        )
+
+    def _draw_set_diff_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема множини 3: Різниця двох множин."""
+        res_var = proc.get("res_var", "diff")
+        s1 = proc.get("set1_expr", "a")
+        s2 = proc.get("set2_expr", "b")
+        loop_var = proc.get("loop_var", "el")
+        is_direct = proc.get("is_direct", False)
+        self._draw_set_membership_loop_flowchart(
+            title_str="➖ Блок-схема множини: Різниця (- / difference)",
+            init_txt=f"{res_var} = set() (різниця)",
+            loop_var=loop_var,
+            iter_expr=s1,
+            chk_set_expr=s2,
+            no_action_txt=f"{res_var}.add({loop_var})",
+            yes_skip_txt="Пропуск спільного",
+            res_var=res_var,
+            is_direct=is_direct,
+            proc=proc,
+            variables=variables,
+            cx=cx,
+            y=y,
+            meta_info=meta_info,
+        )
+
+    def _draw_set_issubset_flowchart(self, proc: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
+        """Блок-схема множини 4: Перевірка на підмножину (issubset / <=)."""
+        flag_var = proc.get("flag_var", "is_sub")
+        sub_expr = proc.get("sub_expr", "a")
+        super_expr = proc.get("super_expr", "b")
+        loop_var = proc.get("loop_var", "el")
+        is_direct = proc.get("is_direct", False)
+        body_lines = proc.get("body_lines", [])
+        no_lines = proc.get("no_lines", [])
+
+        last_line = (meta_info or {}).get("last_executed_line", -1)
+        is_finished = (meta_info or {}).get("is_finished", False)
+        end_line = proc.get("end_line", max(body_lines) if body_lines else 999999)
+
+        sub_val = self._safe_eval(sub_expr, variables, default=None)
+        super_val = self._safe_eval(super_expr, variables, default=None)
+        flag_live = variables.get(flag_var) if flag_var in variables else (
+            sub_val.issubset(super_val) if (isinstance(sub_val, set) and isinstance(super_val, set)) else None
+        )
+
+        if is_direct:
+            op_ln = proc.get("op_line", 0)
+            is_iterating = (last_line == op_ln) and not is_finished
+            no_active = (flag_live is False) and (is_finished or last_line >= op_ln)
+            yes_active = is_iterating and (flag_live is not False)
+        else:
+            if is_finished or (last_line > 0 and last_line > end_line):
+                is_iterating = False
+            elif last_line in body_lines or last_line == proc.get("loop_line"):
+                is_iterating = True
+            else:
+                is_iterating = (loop_var in variables) and (last_line >= proc.get("loop_line", 0))
+
+            cur_item = variables.get(loop_var)
+            in_sup = (cur_item in super_val) if (is_iterating and isinstance(super_val, set) and cur_item is not None) else None
+            no_active = (last_line in no_lines) or (is_iterating and in_sup is False) or (is_finished and flag_live is False)
+            yes_active = is_iterating and not no_active and (in_sup is True)
+
+        title = QGraphicsTextItem("🔍 Блок-схема множини: Перевірка на підмножину")
+        title.setDefaultTextColor(QColor("#0F766E"))
+        title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        title.setPos(cx - title.boundingRect().width() / 2.0, y)
+        self.scene.addItem(title)
+        self.static_items.append(title)
+        y += 36
+
+        fm = QFontMetrics(QFont("Consolas", 10, QFont.Weight.Bold))
+
+        # 1. Початок (синій)
+        self._draw_flat_rect_box(cx - 75.0, y, 150.0, 34.0, "Початок", bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 34.0, cx, y + 58.0, color="#2B6CB0", width=1.8)
+        y += 58.0
+
+        # 2. Ініціалізація прапорця True (синій)
+        init_txt = f"{flag_var} = True"
+        b1_w = max(210.0, float(fm.horizontalAdvance(init_txt)) + 40.0)
+        self._draw_flat_rect_box(cx - b1_w / 2.0, y, b1_w, 38.0, init_txt, bg="#BEE3F8", border="#2B6CB0")
+        self._draw_arrow(cx, y + 38.0, cx, y + 64.0, color="#2B6CB0", width=1.8)
+        y += 64.0
+
+        # 3. Ромб циклу по елементах перевірюваної множини
+        cur_item = variables.get(loop_var)
+        loop_lbl = f"Є {loop_var} у {sub_expr} ?"
+        if is_iterating and cur_item is not None and not is_direct:
+            rep = repr(cur_item)
+            if len(rep) > 12:
+                rep = rep[:9] + "..."
+            loop_lbl = f"Є {loop_var} ({rep}) у {sub_expr} ?"
+        d_loop_cy = y + 34.0
+        d_loop_w, d_loop_h = self._draw_diamond(
+            cx, d_loop_cy, 215, 68, loop_lbl,
+            bg_color="#FEFCBF" if is_iterating else "#FFFFFF",
+            border_color="#B7791F" if is_iterating else "#718096",
+        )
+
+        # Стрілка «є елемент» вниз до ромба перевірки надмножини
+        d_chk_cy = d_loop_cy + d_loop_h / 2.0 + 68.0
+        self._draw_arrow(cx, d_loop_cy + d_loop_h / 2.0, cx, d_chk_cy - 34.0,
+                         color="#2F855A" if is_iterating else "#CBD5E0", width=2.0 if is_iterating else 1.4)
+        lbl_el = QGraphicsTextItem("є елемент")
+        lbl_el.setDefaultTextColor(QColor("#276749"))
+        lbl_el.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_el.setPos(cx + 8, d_loop_cy + d_loop_h / 2.0 + 4)
+        self.scene.addItem(lbl_el)
+        self.static_items.append(lbl_el)
+
+        # 4. Ромб перевірки належності надмножині (жовтий)
+        chk_txt = f"{loop_var} in {super_expr} ?"
+        d_chk_w, d_chk_h = self._draw_diamond(
+            cx, d_chk_cy, 200, 68, chk_txt,
+            bg_color="#FEFCBF" if (is_iterating or no_active) else "#FFFFFF",
+            border_color="#B7791F" if (is_iterating or no_active) else "#718096",
+        )
+
+        # Гілка ТАК (праворуч — синя/зелена ортогональна петля повернення на наступну ітерацію циклу)
+        loop_right_x = max(cx + d_loop_w / 2.0, cx + d_chk_w / 2.0) + 75.0
+        y_col = "#2B6CB0" if yes_active else "#2F855A" if is_iterating else "#CBD5E0"
+        pen_back = QPen(QColor(y_col), 2.2 if yes_active else 1.5)
+        l_r1 = self.scene.addLine(cx + d_chk_w / 2.0, d_chk_cy, loop_right_x, d_chk_cy, pen_back)
+        l_r2 = self.scene.addLine(loop_right_x, d_chk_cy, loop_right_x, d_loop_cy, pen_back)
+        self.static_items.extend([l_r1, l_r2])
+        self._draw_arrow(loop_right_x, d_loop_cy, cx + d_loop_w / 2.0, d_loop_cy, color=y_col, width=2.2 if yes_active else 1.5)
+
+        lbl_y = QGraphicsTextItem("так (наст. ітерація)")
+        lbl_y.setDefaultTextColor(QColor("#276749"))
+        lbl_y.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_y.setPos(cx + d_chk_w / 2.0 + 8, d_chk_cy - 22)
+        self.scene.addItem(lbl_y)
+        self.static_items.append(lbl_y)
+
+        # Гілка НІ (вниз — встановлення прапорця False і вихід із циклу)
+        no_txt = f"{flag_var} = False; break"
+        no_w = max(210.0, float(fm.horizontalAdvance(no_txt)) + 36.0)
+        no_h = 40.0
+        no_y = d_chk_cy + d_chk_h / 2.0 + 32.0
+        n_col = "#C53030" if no_active else "#CBD5E0"
+        self._draw_arrow(cx, d_chk_cy + d_chk_h / 2.0, cx, no_y, color=n_col, width=2.2 if no_active else 1.5)
+        lbl_n = QGraphicsTextItem("ні")
+        lbl_n.setDefaultTextColor(QColor("#C53030"))
+        lbl_n.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        lbl_n.setPos(cx + 8, d_chk_cy + d_chk_h / 2.0 + 4)
+        self.scene.addItem(lbl_n)
+        self.static_items.append(lbl_n)
+
+        self._draw_flat_rect_box(
+            cx - no_w / 2.0, no_y, no_w, no_h, no_txt,
+            bg="#FED7D7" if no_active else "#F7FAFC",
+            border="#C53030" if no_active else "#CBD5E0",
+            border_w=2.0 if no_active else 1.4,
+            text_color="#9B2C2C" if no_active else "#2D3748",
+        )
+        if no_active:
+            tn = QGraphicsTextItem("✓ ВИХІД ІЗ ЦИКЛУ")
+            tn.setDefaultTextColor(QColor("#C53030"))
+            tn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+            tn.setPos(cx + no_w / 2.0 + 8, no_y + 10)
+            self.scene.addItem(tn)
+            self.static_items.append(tn)
+
+        # 5. Блок виводу результату (паралелограм)
+        out_y = no_y + no_h + 32.0
+        out_txt = f"Вивід: {flag_var} = {flag_live}" if flag_live is not None else f"Вивід: {flag_var}"
+        if len(out_txt) > 32:
+            out_txt = out_txt[:29] + "..."
+        out_w = max(210.0, float(fm.horizontalAdvance(out_txt)) + 44.0)
+        out_h = 40.0
+
+        self._draw_arrow(cx, no_y + no_h, cx, out_y, color=n_col, width=2.0 if no_active else 1.4)
+
+        # Гілка «кінець множини» зліва від ромба циклу -> вниз до паралелограма виводу
+        exit_left_x = min(cx - d_loop_w / 2.0, cx - no_w / 2.0, cx - out_w / 2.0) - 55.0
+        exit_ok = (not is_iterating) and (flag_live is True or not no_active)
+        exit_col = "#2F855A" if exit_ok else "#718096"
+        l_ex1 = self.scene.addLine(cx - d_loop_w / 2.0, d_loop_cy, exit_left_x, d_loop_cy, QPen(QColor(exit_col), 2.0 if exit_ok else 1.4))
+        l_ex2 = self.scene.addLine(exit_left_x, d_loop_cy, exit_left_x, out_y + out_h / 2.0, QPen(QColor(exit_col), 2.0 if exit_ok else 1.4))
+        self.static_items.extend([l_ex1, l_ex2])
+        self._draw_arrow(exit_left_x, out_y + out_h / 2.0, cx - out_w / 2.0 + 6.0, out_y + out_h / 2.0, color=exit_col, width=2.0 if exit_ok else 1.4)
+
+        lbl_done = QGraphicsTextItem("кінець множини")
+        lbl_done.setDefaultTextColor(QColor("#276749" if exit_ok else "#4A5568"))
+        lbl_done.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lbl_done.setPos(exit_left_x + 6, d_loop_cy - 20)
+        self.scene.addItem(lbl_done)
+        self.static_items.append(lbl_done)
+
+        self._draw_parallelogram(
+            cx - out_w / 2.0, out_y, out_w, out_h, out_txt,
+            bg_color="#C6F6D5" if (flag_live is True and not is_iterating) else ("#FED7D7" if no_active else "#EDF2F7"),
+            border_color="#2F855A" if (flag_live is True and not is_iterating) else ("#C53030" if no_active else "#718096"),
+        )
+
+        # 6. Кінець (сірий)
+        end_y = out_y + out_h + 26.0
+        self._draw_arrow(cx, out_y + out_h, cx, end_y, color="#4A5568", width=1.8)
+        end_txt = f"Кінець: {flag_var} = {flag_live}" if flag_live is not None else "Кінець"
+        end_w = max(185.0, float(fm.horizontalAdvance(end_txt)) + 36.0)
+        self._draw_flat_rect_box(
+            cx - end_w / 2.0, end_y, end_w, 38.0, end_txt,
+            bg="#E2E8F0" if is_finished else "#EDF2F7",
+            border="#4A5568" if is_finished else "#718096",
+            text_color="#1A202C",
+        )
+
     def _draw_loop_flowchart(self, loop_info: dict, variables: dict, cx: int, y: int, meta_info: dict = None):
         """Блок-схема 1: Загальний цикл for по колекції."""
         title = QGraphicsTextItem("🔄 Блок-схема: Цикл for (по колекції)")
@@ -11810,6 +13777,14 @@ class AdaptiveAnimationWidget(QWidget):
             self.static_items.append(title)
 
             self._draw_class_tree(meta_info["classes"], meta_info.get("relations", []), y + 20, cx, meta_info.get("class_details", {}), variables)
+
+        elif (meta_info or {}).get("tuple_processes") and _select_active_tuple_process(meta_info["tuple_processes"], meta_info):
+            active_tp = _select_active_tuple_process(meta_info["tuple_processes"], meta_info)
+            self._draw_tuple_process_flowchart(active_tp, variables, cx, y, meta_info)
+
+        elif (meta_info or {}).get("set_processes") and _select_active_set_process(meta_info["set_processes"], meta_info):
+            active_sp = _select_active_set_process(meta_info["set_processes"], meta_info)
+            self._draw_set_process_flowchart(active_sp, variables, cx, y, meta_info)
 
         elif (meta_info or {}).get("dict_process") and (meta_info["dict_process"].get("kind") in ("safe_get", "freq_count", "dict_filter", "safe_pop")):
             self._draw_dict_process_flowchart(meta_info["dict_process"], variables, cx, y, meta_info)
