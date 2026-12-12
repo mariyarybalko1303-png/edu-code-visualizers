@@ -4641,12 +4641,108 @@ class CodeEditor(QPlainTextEdit):
         block_text = cursor.block().text()
         col = cursor.positionInBlock()
         line_prefix = block_text[:col]
+        line_suffix = block_text[col:]
         stripped = line_prefix.strip()
 
         suggestion = ""
 
+        # 0. ООП Full Line / Inline Completion (успадкування від батьківського класу + super().__init__)
+        full_text = self.toPlainText()
+        cur_pos = cursor.position()
+        line_start_pos = cur_pos - col
+        text_before = full_text[:line_start_pos]
+
+        class_defs = []
+        base_classes = []
+        child_counts = {}
+        class_init_params = {}
+        class_matches = list(re.finditer(
+            r'^([ \t]*)class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:',
+            text_before,
+            re.MULTILINE
+        ))
+        for idx_cm, cm in enumerate(class_matches):
+            cname = cm.group(2)
+            raw_parent = (cm.group(3) or "").strip()
+            parent_first = raw_parent.split(",")[0].strip() if raw_parent else ""
+            if cname not in class_defs:
+                class_defs.append(cname)
+            if not parent_first or parent_first.lower() == "object":
+                if cname not in base_classes:
+                    base_classes.append(cname)
+            else:
+                child_counts[parent_first] = child_counts.get(parent_first, 0) + 1
+
+            # Збираємо параметри __init__ кожного класу для підказки super().__init__(...)
+            body_start = cm.end()
+            body_end = class_matches[idx_cm + 1].start() if idx_cm + 1 < len(class_matches) else len(text_before)
+            body_slice = text_before[body_start:body_end]
+            init_m = re.search(r'def\s+__init__\s*\(\s*self\s*(?:,\s*([^)]*))?\)', body_slice)
+            if init_m:
+                raw_p = (init_m.group(1) or "").strip()
+                p_names = [p.split("=")[0].split(":")[0].strip() for p in raw_p.split(",") if p.strip()]
+                class_init_params[cname] = [p for p in p_names if p and not p.startswith("*")]
+
+        if class_defs:
+            parent_cls = base_classes[0] if base_classes else class_defs[0]
+            all_parents = base_classes + [c for c in class_defs if c not in base_classes]
+            close_paren = "" if line_suffix.startswith(")") else "):"
+
+            # a) class Child(ParentPrefix -> доповнення назви батьківського класу
+            m_cls_paren_pref = re.match(r'^\s*class\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)$', line_prefix)
+            # b) class Child( -> підказка батьківського класу
+            m_cls_paren_open = re.match(r'^\s*class\s+([A-Za-z_]\w*)\s*\(\s*$', line_prefix)
+            # c) class Child -> підказка (ParentClass):
+            m_cls_name_only = re.match(r'^\s*class\s+([A-Za-z_]\w*)$', line_prefix)
+            # d) class  -> підказка наступного дочірнього класу
+            m_cls_kw = re.match(r'^\s*class\s+$', line_prefix)
+
+            if m_cls_paren_pref:
+                cur_child, par_pref = m_cls_paren_pref.group(1), m_cls_paren_pref.group(2)
+                matched = next(
+                    (c for c in all_parents if c != cur_child and c.lower().startswith(par_pref.lower()) and len(c) > len(par_pref)),
+                    None
+                )
+                if matched:
+                    suggestion = f"{matched[len(par_pref):]}{close_paren}"
+            elif m_cls_paren_open:
+                cur_child = m_cls_paren_open.group(1)
+                target_par = next((c for c in all_parents if c != cur_child), parent_cls)
+                suggestion = f"{target_par}{close_paren}"
+            elif m_cls_name_only and not line_suffix.strip():
+                cur_child = m_cls_name_only.group(1)
+                if cur_child not in class_defs:
+                    target_par = next((c for c in all_parents if c != cur_child), parent_cls)
+                    suggestion = f"({target_par}):"
+            elif m_cls_kw and not line_suffix.strip():
+                sub_idx = child_counts.get(parent_cls, 0) + 1
+                next_sub = f"Sub{parent_cls}" if sub_idx == 1 else f"Sub{parent_cls}{sub_idx}"
+                while next_sub in class_defs:
+                    sub_idx += 1
+                    next_sub = f"Sub{parent_cls}{sub_idx}"
+                suggestion = f"{next_sub}({parent_cls}):"
+            elif class_matches and not line_suffix.strip():
+                # e) Усередині дочірнього класу: підказка def __init__ та super().__init__(...)
+                last_cm = class_matches[-1]
+                last_parent_raw = (last_cm.group(3) or "").strip()
+                last_parent = last_parent_raw.split(",")[0].strip() if last_parent_raw else ""
+                if last_parent and last_parent in class_defs:
+                    p_params = class_init_params.get(last_parent, [])
+                    params_str = ", ".join(p_params)
+                    if re.match(r'^[ \t]+def\s+__init__$', line_prefix):
+                        sig_args = f"self, {params_str}" if params_str else "self"
+                        suggestion = f"({sig_args}):"
+                    elif re.match(r'^[ \t]+super$', line_prefix):
+                        suggestion = f"().__init__({params_str})"
+                    elif re.match(r'^[ \t]+super\(\)\.$', line_prefix):
+                        suggestion = f"__init__({params_str})"
+                    elif re.match(r'^[ \t]+super\(\)\.__init__\($', line_prefix):
+                        suggestion = f"{params_str})"
+
         # 1. Шаблони для int(input(...))
-        if re.search(r'\bb\s*=\s*int\($', line_prefix):
+        if suggestion:
+            pass
+        elif re.search(r'\bb\s*=\s*int\($', line_prefix):
             suggestion = 'input("Enter another number:"))'
         elif re.search(r'\bint\($', line_prefix):
             suggestion = 'input("Enter a number:"))'
@@ -5185,9 +5281,10 @@ class CodeEditor(QPlainTextEdit):
             cursor_rect = self.cursorRect(self.textCursor())
             text_x = cursor_rect.right() + 4
             text_y = cursor_rect.top() + self.fontMetrics().ascent()
-            painter_ghost.drawText(QPointF(text_x, text_y), self.ghost_text)
+            first_ghost_line = self.ghost_text.splitlines()[0] if "\n" in self.ghost_text else self.ghost_text
+            painter_ghost.drawText(QPointF(text_x, text_y), first_ghost_line)
 
-            text_w = self.fontMetrics().horizontalAdvance(self.ghost_text)
+            text_w = self.fontMetrics().horizontalAdvance(first_ghost_line)
             badge_x = text_x + text_w + 12
             badge_h = 18
             badge_y = cursor_rect.top() + (cursor_rect.height() - badge_h) / 2
@@ -5195,15 +5292,27 @@ class CodeEditor(QPlainTextEdit):
             badge_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
             painter_ghost.setFont(badge_font)
             bfm = painter_ghost.fontMetrics()
-            badge_str = "Choose key for completion: Tab"
+            role_tag = getattr(self, "_fl_role_badge", "")
+            cands = getattr(self, "_fl_candidates", None) or []
+            cand_idx = getattr(self, "_fl_cand_idx", 0)
+            nav_hint = f" · {cand_idx + 1}/{len(cands)} (Alt+])" if len(cands) > 1 else ""
+            if role_tag == "inherit":
+                badge_str = f"Успадкування (is-a){nav_hint} · Tab · Ctrl+→"
+                badge_bg, badge_border, badge_fg = "#3a2a1d", "#DD6B20", "#F6AD55"
+            elif role_tag == "standalone":
+                badge_str = f"Окремий клас (has-a){nav_hint} · Tab · Ctrl+→"
+                badge_bg, badge_border, badge_fg = "#1c3326", "#38A169", "#68D391"
+            else:
+                badge_str = f"Tab · Ctrl+→{nav_hint}"
+                badge_bg, badge_border, badge_fg = "#2b2d30", "#4e5157", "#a0a6b2"
             badge_w = bfm.horizontalAdvance(badge_str) + 14
 
             badge_rect = QRectF(badge_x, badge_y, badge_w, badge_h)
-            painter_ghost.setBrush(QBrush(QColor("#2b2d30")))
-            painter_ghost.setPen(QPen(QColor("#4e5157"), 1))
+            painter_ghost.setBrush(QBrush(QColor(badge_bg)))
+            painter_ghost.setPen(QPen(QColor(badge_border), 1))
             painter_ghost.drawRoundedRect(badge_rect, 4, 4)
 
-            painter_ghost.setPen(QColor("#a0a6b2"))
+            painter_ghost.setPen(QColor(badge_fg))
             painter_ghost.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_str)
             painter_ghost.end()
 
@@ -8415,47 +8524,41 @@ class AdaptiveAnimationWidget(QWidget):
         self.scene.addItem(text)
         self.static_items.append(text)
 
-    @staticmethod
-    def _format_oop_live_value(val, known_classes: set = None) -> str:
-        """Форматує живе значення атрибута екземпляра з коректним скороченням надто довгих значень."""
-        if known_classes and hasattr(val, "__class__") and val.__class__.__name__ in known_classes:
-            return f"<{val.__class__.__name__}>"
-        try:
-            if isinstance(val, str):
-                s = repr(val)
-            elif isinstance(val, (int, float, bool)) or val is None:
-                s = repr(val)
-            elif isinstance(val, (list, tuple, set, dict)):
-                s = repr(val)
-            else:
-                s = str(val)
-        except Exception:
-            s = "<obj>"
-        if len(s) > 16:
-            s = s[:13] + "..."
-        return s
-
-    def _draw_class_card(self, x: float, y: float, w: float, cls_name: str, cls_info: dict, live_instance_attrs: dict = None, is_base: bool = False, is_standalone: bool = False, parent_attrs: list = None, known_classes: set = None) -> float:
-        """Малює плоску академічну UML-картку класу з назвою, атрибутами (основні/додаткові) та методами."""
+    def _draw_class_card(self, x: float, y: float, w: float, cls_name: str, cls_info: dict, live_instance_attrs: dict = None, is_base: bool = False, is_standalone: bool = False, parent_attrs: list = None, parent_methods: list = None) -> float:
+        """Малює красиву UML-картку класу з назвою, властивостями (атрибутами) та методами."""
         attrs = list(cls_info.get("attrs", [])) if cls_info else []
         methods = list(cls_info.get("methods", [])) if cls_info else []
         parent_name = cls_info.get("parent", "object") if cls_info else "object"
 
-        # (text, role) де role in ("main", "extra")
-        prop_entries = []
+        prop_lines = []
 
-        if is_standalone or not parent_name or parent_name.lower() == "object" or not parent_attrs:
+        def _fmt_val(v):
+            if v is not None and not isinstance(v, (bool, int, float, str, bytes, list, tuple, set, frozenset, dict)):
+                v_mod = getattr(getattr(v, "__class__", None), "__module__", "builtins")
+                if v_mod != "builtins":
+                    return f"<{v.__class__.__name__}>"
+            if isinstance(v, (list, tuple, set)) and v:
+                first_mod = getattr(getattr(next(iter(v)), "__class__", None), "__module__", "builtins")
+                if first_mod != "builtins":
+                    cname = next(iter(v)).__class__.__name__
+                    return f"[{cname} ×{len(v)}]" if isinstance(v, list) else f"({cname} ×{len(v)})"
+            s = str(v)
+            if len(s) > 14:
+                s = s[:12] + ".."
+            return s
+
+        if is_standalone or parent_name.lower() == "object" or not parent_attrs:
             all_attrs = list(attrs)
             if live_instance_attrs:
                 for k in live_instance_attrs.keys():
                     if k not in all_attrs:
                         all_attrs.append(k)
-            for a in all_attrs[:8]:
+            for a in all_attrs[:6]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
-                    prop_entries.append((f"🔹 [основна] {a} = {val_str}", "main"))
+                    val_str = _fmt_val(live_instance_attrs[a])
+                    prop_lines.append(f"🔹 [основна] {a} = {val_str}")
                 else:
-                    prop_entries.append((f"🔹 [основна] {a}", "main"))
+                    prop_lines.append(f"🔹 [основна] {a}")
         else:
             main_attrs = list(parent_attrs)
             add_attrs = [a for a in attrs if a not in main_attrs]
@@ -8464,29 +8567,37 @@ class AdaptiveAnimationWidget(QWidget):
                     if k not in main_attrs and k not in add_attrs:
                         add_attrs.append(k)
 
-            for a in main_attrs[:5]:
+            for a in main_attrs[:4]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
-                    prop_entries.append((f"🔹 [основна] {a} = {val_str}", "main"))
+                    val_str = _fmt_val(live_instance_attrs[a])
+                    prop_lines.append(f"🔹 [основна] {a} = {val_str}")
                 else:
-                    prop_entries.append((f"🔹 [основна] {a}", "main"))
+                    prop_lines.append(f"🔹 [основна] {a}")
 
-            for a in add_attrs[:5]:
+            for a in add_attrs[:4]:
                 if live_instance_attrs and a in live_instance_attrs:
-                    val_str = self._format_oop_live_value(live_instance_attrs[a], known_classes)
-                    prop_entries.append((f"🔴 [додаткова] {a} = {val_str}", "extra"))
+                    val_str = _fmt_val(live_instance_attrs[a])
+                    prop_lines.append(f"🔸 [додаткова] {a} = {val_str}")
                 else:
-                    prop_entries.append((f"🔴 [додаткова] {a}", "extra"))
+                    prop_lines.append(f"🔸 [додаткова] {a}")
 
-        if not prop_entries:
-            prop_entries = [("🔹 (без атрибутів)", "main")]
+        if not prop_lines:
+            prop_lines = ["🔹 (властивості)"]
 
-        method_lines = [f"⚙️ {m}()" for m in methods if not m.startswith("__") or m == "__init__"][:6]
+        parent_meth_set = set(parent_methods or [])
+        method_entries = []
+        for m in [m for m in methods if not m.startswith("__") or m == "__init__"][:4]:
+            if not is_standalone and not is_base and parent_methods is not None and m != "__init__":
+                if m in parent_meth_set:
+                    method_entries.append((f"🔄 [перевизн.] {m}()", "override"))
+                else:
+                    method_entries.append((f"✨ [новий] {m}()", "new"))
+            else:
+                method_entries.append((f"⚙️ {m}()", "normal"))
 
-        header_h = 30
-        visible_props = prop_entries[:8]
-        props_h = len(visible_props) * 18 + 8
-        methods_h = (len(method_lines) * 18 + 10) if method_lines else 0
+        header_h = 32 if is_standalone else 28
+        props_h = len(prop_lines[:6]) * 18 + 8
+        methods_h = (len(method_entries) * 18 + 8) if method_entries else 0
         total_h = header_h + props_h + methods_h
 
         if is_standalone:
@@ -8500,10 +8611,10 @@ class AdaptiveAnimationWidget(QWidget):
             hdr_pen_col = "#3182CE"
             title_col = "#2B6CB0"
         else:
-            border_col = "#2D3748"
-            hdr_bg_col = "#EDF2F7"
-            hdr_pen_col = "#4A5568"
-            title_col = "#1A202C"
+            border_col = "#DD6B20"
+            hdr_bg_col = "#FFFAF0"
+            hdr_pen_col = "#ED8936"
+            title_col = "#9C4221"
 
         card_rect = QGraphicsRectItem(x, y, w, total_h)
         card_rect.setBrush(QBrush(QColor("#FFFFFF")))
@@ -8524,10 +8635,9 @@ class AdaptiveAnimationWidget(QWidget):
         else:
             title_str = f"Class {cls_name}" if cls_name.lower() != "object" else "Object"
 
-        title_font = QFont("Consolas", 10 if (is_standalone or len(title_str) > 20) else 11, QFont.Weight.Bold)
         t_title = QGraphicsTextItem(title_str)
         t_title.setDefaultTextColor(QColor(title_col))
-        t_title.setFont(title_font)
+        t_title.setFont(QFont("Consolas", 10 if is_standalone else 11, QFont.Weight.Bold))
         t_title.setPos(x + (w - t_title.boundingRect().width()) / 2, y + 4)
         self.scene.addItem(t_title)
         self.static_items.append(t_title)
@@ -8535,39 +8645,53 @@ class AdaptiveAnimationWidget(QWidget):
         curr_y = y + header_h + 4
         prop_font = QFont("Consolas", 8, QFont.Weight.Bold)
         fm_prop = QFontMetrics(prop_font)
-        max_px_w = w - 16
+        max_prop_w = w - 14
 
-        for pl, role in visible_props:
+        for pl in prop_lines[:6]:
             disp_pl = pl
-            while fm_prop.horizontalAdvance(disp_pl) > max_px_w and len(disp_pl) > 10:
-                disp_pl = disp_pl[:-4] + "..."
+            while fm_prop.horizontalAdvance(disp_pl) > max_prop_w and len(disp_pl) > 10:
+                disp_pl = disp_pl[:-3] + ".."
+            if "додаткова" in pl:
+                hl_rect = QGraphicsRectItem(x + 3, curr_y + 1, w - 6, 17)
+                hl_rect.setBrush(QBrush(QColor("#FFF5EB")))
+                hl_rect.setPen(QPen(Qt.PenStyle.NoPen))
+                self.scene.addItem(hl_rect)
+                self.static_items.append(hl_rect)
             t_prop = QGraphicsTextItem(disp_pl)
-            if role == "extra":
-                t_prop.setDefaultTextColor(QColor("#C53030"))
+            if "додаткова" in pl:
+                t_prop.setDefaultTextColor(QColor("#9C4221"))
             elif is_standalone:
                 t_prop.setDefaultTextColor(QColor("#22543D"))
             else:
-                t_prop.setDefaultTextColor(QColor("#2B6CB0"))
+                t_prop.setDefaultTextColor(QColor("#2C5282"))
             t_prop.setFont(prop_font)
             t_prop.setPos(x + 6, curr_y)
             self.scene.addItem(t_prop)
             self.static_items.append(t_prop)
             curr_y += 18
 
-        if method_lines:
-            div_line = self.scene.addLine(x, curr_y + 1, x + w, curr_y + 1, QPen(QColor("#E2E8F0"), 1))
+        if method_entries:
+            div_line = self.scene.addLine(x, curr_y, x + w, curr_y, QPen(QColor("#E2E8F0"), 1))
             self.static_items.append(div_line)
-            curr_y += 5
+            curr_y += 4
 
-            meth_font = QFont("Consolas", 8)
-            fm_meth = QFontMetrics(meth_font)
-            for ml in method_lines:
+            meth_font_norm = QFont("Consolas", 8)
+            meth_font_bold = QFont("Consolas", 8, QFont.Weight.Bold)
+            fm_meth = QFontMetrics(meth_font_bold)
+            for ml, m_role in method_entries:
                 disp_ml = ml
-                while fm_meth.horizontalAdvance(disp_ml) > max_px_w and len(disp_ml) > 8:
-                    disp_ml = disp_ml[:-4] + "..."
+                while fm_meth.horizontalAdvance(disp_ml) > max_prop_w and len(disp_ml) > 10:
+                    disp_ml = disp_ml[:-3] + ".."
                 t_meth = QGraphicsTextItem(disp_ml)
-                t_meth.setDefaultTextColor(QColor("#4A5568"))
-                t_meth.setFont(meth_font)
+                if m_role == "override":
+                    t_meth.setDefaultTextColor(QColor("#C05621"))
+                    t_meth.setFont(meth_font_bold)
+                elif m_role == "new":
+                    t_meth.setDefaultTextColor(QColor("#2F855A"))
+                    t_meth.setFont(meth_font_bold)
+                else:
+                    t_meth.setDefaultTextColor(QColor("#4A5568"))
+                    t_meth.setFont(meth_font_norm)
                 t_meth.setPos(x + 6, curr_y)
                 self.scene.addItem(t_meth)
                 self.static_items.append(t_meth)
@@ -8581,43 +8705,29 @@ class AdaptiveAnimationWidget(QWidget):
         if variables is None:
             variables = {}
 
-        # Нормалізуємо classes_dict на випадок, якщо хтось передав список батьківських класів
-        norm_classes = {}
-        for cls_k, par_v in classes_dict.items():
-            if isinstance(par_v, list):
-                norm_classes[cls_k] = par_v[0] if par_v else "object"
-            elif isinstance(par_v, str) and par_v.strip():
-                norm_classes[cls_k] = par_v
-            else:
-                norm_classes[cls_k] = "object"
-        classes_dict = norm_classes
-
         known_classes = set(classes_dict.keys())
         all_relations = list(relations or [])
-
-        # Збираємо живі атрибути екземплярів та динамічну агрегацію з локальних змінних
         live_class_attrs = {}
+
+        def _record_instance(inst):
+            if not hasattr(inst, "__class__"):
+                return
+            c_type = inst.__class__.__name__
+            if c_type in classes_dict or c_type in class_details:
+                if c_type not in live_class_attrs:
+                    live_class_attrs[c_type] = {}
+                if hasattr(inst, "__dict__"):
+                    for attr_k, attr_v in getattr(inst, "__dict__", {}).items():
+                        if not attr_k.startswith("_"):
+                            live_class_attrs[c_type][attr_k] = attr_v
+
         for v_k, v_val in variables.items():
-            if not v_k.startswith("_") and hasattr(v_val, "__class__"):
-                c_type = v_val.__class__.__name__
-                if c_type in known_classes or c_type in class_details:
-                    if c_type not in live_class_attrs:
-                        live_class_attrs[c_type] = {}
-                    if hasattr(v_val, "__dict__"):
-                        for attr_k, attr_v in getattr(v_val, "__dict__", {}).items():
-                            if not attr_k.startswith("_"):
-                                live_class_attrs[c_type][attr_k] = attr_v
-                                # Перевіряємо агрегацію у живому екземплярі
-                                if hasattr(attr_v, "__class__") and attr_v.__class__.__name__ in known_classes and attr_v.__class__.__name__ != c_type:
-                                    rel = {"type": "aggregation", "from": c_type, "to": attr_v.__class__.__name__}
-                                    if rel not in all_relations:
-                                        all_relations.append(rel)
-                                elif isinstance(attr_v, (list, tuple, set)):
-                                    for item_v in attr_v:
-                                        if hasattr(item_v, "__class__") and item_v.__class__.__name__ in known_classes and item_v.__class__.__name__ != c_type:
-                                            rel = {"type": "aggregation", "from": c_type, "to": item_v.__class__.__name__}
-                                            if rel not in all_relations:
-                                                all_relations.append(rel)
+            if v_k.startswith("_"):
+                continue
+            _record_instance(v_val)
+            if isinstance(v_val, (list, tuple, set)):
+                for item_v in v_val:
+                    _record_instance(item_v)
 
         parents = set()
         children = set()
@@ -8629,228 +8739,228 @@ class AdaptiveAnimationWidget(QWidget):
         hierarchy_classes = [c for c in classes_dict.keys() if c in parents or c in children]
         standalone_classes = [c for c in classes_dict.keys() if c not in hierarchy_classes]
 
+        for c_type, attrs_map in live_class_attrs.items():
+            for attr_v in attrs_map.values():
+                if hasattr(attr_v, "__class__") and attr_v.__class__.__name__ in known_classes and attr_v.__class__.__name__ != c_type:
+                    rel = {"type": "aggregation", "from": c_type, "to": attr_v.__class__.__name__}
+                    if rel not in all_relations:
+                        all_relations.append(rel)
+                elif isinstance(attr_v, (list, tuple, set)):
+                    for item_v in attr_v:
+                        if hasattr(item_v, "__class__") and item_v.__class__.__name__ in known_classes and item_v.__class__.__name__ != c_type:
+                            rel = {"type": "aggregation", "from": c_type, "to": item_v.__class__.__name__}
+                            if rel not in all_relations:
+                                all_relations.append(rel)
+
         rect_map = {}
-        card_w = 230
-        h_gap = 28
-        level_gap = 46
-
-        # Розподіляємо ієрархію по рівнях (рівень 1: базові класи, рівень 2+: спадкоємці)
-        levels = []
-        if hierarchy_classes:
-            user_bases = [c for c in hierarchy_classes if classes_dict.get(c, "object") not in known_classes]
-            if not user_bases:
-                user_bases = [hierarchy_classes[0]]
-            levels.append(user_bases)
-            placed = set(user_bases)
-            while len(placed) < len(hierarchy_classes):
-                next_lvl = [
-                    c for c in hierarchy_classes
-                    if c not in placed and classes_dict.get(c) in placed
-                ]
-                if not next_lvl:
-                    next_lvl = [c for c in hierarchy_classes if c not in placed]
-                levels.append(next_lvl)
-                placed.update(next_lvl)
-
-        max_lvl_count = max((len(lvl) for lvl in levels), default=1)
-        hier_width = max_lvl_count * card_w + max(0, max_lvl_count - 1) * h_gap
+        card_w = 225
+        level_gap = 50
 
         if hierarchy_classes and standalone_classes:
-            sep_gap = 64
-            total_scene_w = hier_width + sep_gap + card_w
-            left_edge = cx - total_scene_w / 2
-            cx_hier = left_edge + hier_width / 2
-            cx_stand = left_edge + hier_width + sep_gap + card_w / 2
+            sub_cnt = max(1, len(children))
+            if sub_cnt <= 1:
+                cx_hier = cx - 130
+                cx_stand = cx + 160
+            else:
+                hier_w = sub_cnt * card_w + (sub_cnt - 1) * 25
+                sep = 65
+                total_w = hier_w + sep + card_w
+                left_edge = cx - total_w / 2
+                cx_hier = left_edge + hier_w / 2
+                cx_stand = left_edge + hier_w + sep + card_w / 2
         else:
             cx_hier = cx
             cx_stand = cx
 
         max_y_reached = start_y
 
-        def _collect_ancestor_attrs(cls_name: str) -> list:
-            anc_attrs = []
-            seen_anc = {cls_name}
-            cur = classes_dict.get(cls_name, "object")
-            chain = []
-            while cur and cur.lower() != "object" and cur in known_classes and cur not in seen_anc:
-                seen_anc.add(cur)
-                chain.append(cur)
-                cur = classes_dict.get(cur, "object")
-            for anc in reversed(chain):
-                for a in class_details.get(anc, {}).get("attrs", []):
-                    if a not in anc_attrs:
-                        anc_attrs.append(a)
-            return anc_attrs
-
-        # Малюємо основну гілку успадкування
         if hierarchy_classes:
+            tree = {}
+            for child, parent in classes_dict.items():
+                if child in hierarchy_classes:
+                    tree.setdefault(parent, []).append(child)
+
+            roots = [p for p in tree.keys() if p not in classes_dict or classes_dict[p] == "object"]
+            if not roots:
+                roots = ["object"]
+
+            root_name = "Object"
             obj_w, obj_h = 130, 34
             obj_x = cx_hier - obj_w / 2
             obj_rect = QGraphicsRectItem(obj_x, start_y, obj_w, obj_h)
-            obj_rect.setBrush(QBrush(QColor("#FFFFFF")))
-            obj_rect.setPen(QPen(QColor("#718096"), 1.8))
+            obj_rect.setBrush(QBrush(QColor("#EDF2F7")))
+            obj_rect.setPen(QPen(QColor("#4A5568"), 1.8))
             self.scene.addItem(obj_rect)
             self.static_items.append(obj_rect)
             rect_map["object"] = (obj_x, start_y, obj_w, obj_h)
             rect_map["Object"] = (obj_x, start_y, obj_w, obj_h)
 
-            t_obj = QGraphicsTextItem("Object")
-            t_obj.setDefaultTextColor(QColor("#2D3748"))
+            t_obj = QGraphicsTextItem(root_name)
+            t_obj.setDefaultTextColor(QColor("#1A202C"))
             t_obj.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
             t_obj.setPos(obj_x + (obj_w - t_obj.boundingRect().width()) / 2, start_y + 5)
             self.scene.addItem(t_obj)
             self.static_items.append(t_obj)
 
-            curr_y = start_y + obj_h + level_gap
-            inh_pen = QPen(QColor("#2D3748"), 1.8)
+            user_bases = [cls for cls in hierarchy_classes if classes_dict[cls].lower() == "object" or cls in roots]
+            if not user_bases:
+                user_bases = [hierarchy_classes[0]]
 
-            for lvl_idx, lvl_classes in enumerate(levels):
-                n_cls = len(lvl_classes)
-                lvl_total_w = n_cls * card_w + (n_cls - 1) * h_gap
-                lvl_start_x = cx_hier - lvl_total_w / 2
-                lvl_max_h = 0
+            y_lvl1 = start_y + obj_h + level_gap
+            l1 = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, y_lvl1, QPen(QColor("#1A202C"), 1.8))
+            self.static_items.append(l1)
 
-                if lvl_idx == 0:
-                    # З'єднуємо Object з усіма базовими класами рівня 1
-                    if n_cls == 1:
-                        l_top = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, curr_y, inh_pen)
-                        self.static_items.append(l_top)
-                    else:
-                        branch_y = start_y + obj_h + level_gap / 2
-                        l_stem = self.scene.addLine(cx_hier, start_y + obj_h, cx_hier, branch_y, inh_pen)
-                        self.static_items.append(l_stem)
-                        first_cx = lvl_start_x + card_w / 2
-                        last_cx = lvl_start_x + (n_cls - 1) * (card_w + h_gap) + card_w / 2
-                        l_horiz = self.scene.addLine(first_cx, branch_y, last_cx, branch_y, inh_pen)
-                        self.static_items.append(l_horiz)
-                        for i in range(n_cls):
-                            c_cx = lvl_start_x + i * (card_w + h_gap) + card_w / 2
-                            l_drop = self.scene.addLine(c_cx, branch_y, c_cx, curr_y, inh_pen)
-                            self.static_items.append(l_drop)
+            base_name = user_bases[0]
+            base_x = cx_hier - card_w / 2
+            base_info = class_details.get(base_name, {})
+            base_live = live_class_attrs.get(base_name, {})
+            base_parent = base_info.get("parent")
+            base_parent_attrs = class_details.get(base_parent, {}).get("attrs") if (base_parent and base_parent.lower() != "object") else None
 
-                for i, cls_name in enumerate(lvl_classes):
-                    c_x = lvl_start_x + i * (card_w + h_gap)
-                    c_cx = c_x + card_w / 2
-                    c_info = class_details.get(cls_name, {})
-                    c_live = live_class_attrs.get(cls_name, {})
-                    is_base_cls = (lvl_idx == 0)
-                    p_attrs = None if is_base_cls else _collect_ancestor_attrs(cls_name)
+            base_h = self._draw_class_card(base_x, y_lvl1, card_w, base_name, base_info, base_live, is_base=True, parent_attrs=base_parent_attrs)
+            rect_map[base_name] = (base_x, y_lvl1, card_w, base_h)
 
-                    # З'єднуємо похідний клас з його батьківським класом
-                    if lvl_idx > 0:
-                        p_name = classes_dict.get(cls_name)
-                        if p_name in rect_map:
-                            px, py, pw, ph = rect_map[p_name]
-                            p_cx = px + pw / 2
-                            p_bot = py + ph
-                            mid_y = (p_bot + curr_y) / 2
-                            l1 = self.scene.addLine(p_cx, p_bot, p_cx, mid_y, inh_pen)
-                            l2 = self.scene.addLine(p_cx, mid_y, c_cx, mid_y, inh_pen)
-                            l3 = self.scene.addLine(c_cx, mid_y, c_cx, curr_y, inh_pen)
-                            self.static_items.extend([l1, l2, l3])
+            subclasses = [cls for cls in hierarchy_classes if classes_dict.get(cls) == base_name or (cls != base_name and classes_dict.get(cls, "").lower() != "object")]
 
-                    c_h = self._draw_class_card(
-                        c_x, curr_y, card_w, cls_name, c_info, c_live,
-                        is_base=is_base_cls, is_standalone=False,
-                        parent_attrs=p_attrs, known_classes=known_classes
-                    )
-                    rect_map[cls_name] = (c_x, curr_y, card_w, c_h)
-                    lvl_max_h = max(lvl_max_h, c_h)
-                    max_y_reached = max(max_y_reached, curr_y + c_h)
+            y_lvl2 = y_lvl1 + base_h + level_gap
+            max_y_reached = max(max_y_reached, y_lvl2)
 
-                curr_y += lvl_max_h + level_gap
+            if subclasses:
+                num_subs = len(subclasses)
+                gap = 34
+                total_w = num_subs * card_w + (num_subs - 1) * gap
+                start_sub_x = cx_hier - total_w / 2
 
-        # Малюємо окремі (незалежні) класи праворуч
+                branch_y = y_lvl1 + base_h + level_gap / 2
+                l2 = self.scene.addLine(cx_hier, y_lvl1 + base_h, cx_hier, branch_y, QPen(QColor("#1A202C"), 1.8))
+                self.static_items.append(l2)
+
+                first_cx = start_sub_x + card_w / 2
+                last_cx = start_sub_x + (num_subs - 1) * (card_w + gap) + card_w / 2
+                l3 = self.scene.addLine(first_cx, branch_y, last_cx, branch_y, QPen(QColor("#1A202C"), 1.8))
+                self.static_items.append(l3)
+
+                for i, sub_name in enumerate(subclasses):
+                    sub_cx = start_sub_x + i * (card_w + gap) + card_w / 2
+                    sub_x = sub_cx - card_w / 2
+
+                    l_sub = self.scene.addLine(sub_cx, branch_y, sub_cx, y_lvl2, QPen(QColor("#1A202C"), 1.8))
+                    self.static_items.append(l_sub)
+
+                    sub_info = class_details.get(sub_name, {})
+                    sub_live = live_class_attrs.get(sub_name, {})
+                    sub_parent = sub_info.get("parent", base_name)
+                    sub_parent_attrs = class_details.get(sub_parent, {}).get("attrs", []) if (sub_parent and sub_parent.lower() != "object") else base_info.get("attrs", [])
+                    sub_parent_methods = class_details.get(sub_parent, {}).get("methods", []) if (sub_parent and sub_parent.lower() != "object") else base_info.get("methods", [])
+
+                    sub_h = self._draw_class_card(sub_x, y_lvl2, card_w, sub_name, sub_info, sub_live, is_base=False, parent_attrs=sub_parent_attrs, parent_methods=sub_parent_methods)
+                    rect_map[sub_name] = (sub_x, y_lvl2, card_w, sub_h)
+                    max_y_reached = max(max_y_reached, y_lvl2 + sub_h)
+
         if standalone_classes:
             stand_y = start_y
             if not hierarchy_classes:
+                root_name = "Object"
                 obj_w, obj_h = 130, 34
                 obj_x = cx_stand - obj_w / 2
                 obj_rect = QGraphicsRectItem(obj_x, start_y, obj_w, obj_h)
-                obj_rect.setBrush(QBrush(QColor("#FFFFFF")))
-                obj_rect.setPen(QPen(QColor("#718096"), 1.8))
+                obj_rect.setBrush(QBrush(QColor("#EDF2F7")))
+                obj_rect.setPen(QPen(QColor("#4A5568"), 1.8))
                 self.scene.addItem(obj_rect)
                 self.static_items.append(obj_rect)
-                rect_map["object"] = (obj_x, start_y, obj_w, obj_h)
-                rect_map["Object"] = (obj_x, start_y, obj_w, obj_h)
 
-                t_obj = QGraphicsTextItem("Object")
-                t_obj.setDefaultTextColor(QColor("#2D3748"))
+                t_obj = QGraphicsTextItem(root_name)
+                t_obj.setDefaultTextColor(QColor("#1A202C"))
                 t_obj.setFont(QFont("Consolas", 11, QFont.Weight.Bold))
                 t_obj.setPos(obj_x + (obj_w - t_obj.boundingRect().width()) / 2, start_y + 5)
                 self.scene.addItem(t_obj)
                 self.static_items.append(t_obj)
 
                 stand_y = start_y + obj_h + level_gap
+                dash_pen = QPen(QColor("#A0AEC0"), 1.5, Qt.PenStyle.DashLine)
+                num_st = len(standalone_classes)
 
-            for st_name in standalone_classes:
-                st_x = cx_stand - card_w / 2
-                st_info = class_details.get(st_name, {})
-                st_live = live_class_attrs.get(st_name, {})
-
-                if not hierarchy_classes:
-                    l_st = self.scene.addLine(cx_stand, start_y + 34, cx_stand, stand_y, QPen(QColor("#A0AEC0"), 1.5, Qt.PenStyle.DashLine))
+                if num_st == 1:
+                    st_name = standalone_classes[0]
+                    st_x = cx_stand - card_w / 2
+                    l_st = self.scene.addLine(cx_stand, start_y + obj_h, cx_stand, stand_y, dash_pen)
                     self.static_items.append(l_st)
+                    st_h = self._draw_class_card(
+                        st_x, stand_y, card_w, st_name,
+                        class_details.get(st_name, {}), live_class_attrs.get(st_name, {}),
+                        is_standalone=True
+                    )
+                    rect_map[st_name] = (st_x, stand_y, card_w, st_h)
+                    max_y_reached = max(max_y_reached, stand_y + st_h)
+                else:
+                    gap = 70
+                    total_w = num_st * card_w + (num_st - 1) * gap
+                    start_st_x = cx_stand - total_w / 2
+                    branch_y = start_y + obj_h + level_gap / 2
 
-                st_h = self._draw_class_card(
-                    st_x, stand_y, card_w, st_name, st_info, st_live,
-                    is_standalone=True, known_classes=known_classes
-                )
-                rect_map[st_name] = (st_x, stand_y, card_w, st_h)
-                max_y_reached = max(max_y_reached, stand_y + st_h)
-                stand_y += st_h + 28
+                    l_stem = self.scene.addLine(cx_stand, start_y + obj_h, cx_stand, branch_y, dash_pen)
+                    self.static_items.append(l_stem)
+                    first_cx = start_st_x + card_w / 2
+                    last_cx = start_st_x + (num_st - 1) * (card_w + gap) + card_w / 2
+                    l_bar = self.scene.addLine(first_cx, branch_y, last_cx, branch_y, dash_pen)
+                    self.static_items.append(l_bar)
 
-        # Агрегація (has-a): пунктирна помаранчева лінія з порожнім ромбом біля класу-власника
+                    for i, st_name in enumerate(standalone_classes):
+                        st_x = start_st_x + i * (card_w + gap)
+                        st_cx = st_x + card_w / 2
+                        l_drop = self.scene.addLine(st_cx, branch_y, st_cx, stand_y, dash_pen)
+                        self.static_items.append(l_drop)
+
+                        st_info = class_details.get(st_name, {})
+                        st_live = live_class_attrs.get(st_name, {})
+                        st_h = self._draw_class_card(st_x, stand_y, card_w, st_name, st_info, st_live, is_standalone=True)
+                        rect_map[st_name] = (st_x, stand_y, card_w, st_h)
+                        max_y_reached = max(max_y_reached, stand_y + st_h)
+            else:
+                for i, st_name in enumerate(standalone_classes):
+                    st_x = cx_stand - card_w / 2
+                    st_info = class_details.get(st_name, {})
+                    st_live = live_class_attrs.get(st_name, {})
+
+                    st_h = self._draw_class_card(st_x, stand_y, card_w, st_name, st_info, st_live, is_standalone=True)
+                    rect_map[st_name] = (st_x, stand_y, card_w, st_h)
+                    max_y_reached = max(max_y_reached, stand_y + st_h)
+                    stand_y += st_h + 30
+
         for rel in all_relations:
             src = rel.get("from")
             dst = rel.get("to")
             if src in rect_map and dst in rect_map and src != dst:
                 self._draw_aggregation_between_rects(rect_map[src], rect_map[dst], color="#DD6B20", width=2)
 
-        # Компактна плоска горизонтальна панель легенди знизу
-        leg_y = max_y_reached + 34
-        leg_w = 470
-        leg_rect = QGraphicsRectItem(cx - leg_w / 2, leg_y, leg_w, 38)
+        leg_y = max_y_reached + 35
+        leg_rect = QGraphicsRectItem(cx - 230, leg_y, 460, 40)
         leg_rect.setBrush(QBrush(QColor("#F7FAFC")))
         leg_rect.setPen(QPen(QColor("#CBD5E0"), 1))
         self.scene.addItem(leg_rect)
         self.static_items.append(leg_rect)
 
-        # 1. Суцільна лінія — «Успадкування (is-a)»
-        l_leg = self.scene.addLine(cx - 218, leg_y + 19, cx - 186, leg_y + 19, QPen(QColor("#2D3748"), 1.8))
+        l_leg = self.scene.addLine(cx - 215, leg_y + 20, cx - 180, leg_y + 20, QPen(QColor("#1A202C"), 1.8))
         self.static_items.append(l_leg)
         t_leg1 = QGraphicsTextItem("Успадкування (is-a)")
         t_leg1.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-        t_leg1.setDefaultTextColor(QColor("#2D3748"))
-        t_leg1.setPos(cx - 182, leg_y + 10)
+        t_leg1.setDefaultTextColor(QColor("#1A202C"))
+        t_leg1.setPos(cx - 175, leg_y + 11)
         self.scene.addItem(t_leg1)
         self.static_items.append(t_leg1)
 
-        # 2. Помаранчева лінія з порожнім ромбом — «Агрегація (has-a)»
-        dx0 = cx - 44
-        dy0 = leg_y + 19
-        l_agg_leg = self.scene.addLine(dx0 + 10, dy0, dx0 + 34, dy0, QPen(QColor("#DD6B20"), 1.8, Qt.PenStyle.DashLine))
-        self.static_items.append(l_agg_leg)
-        leg_diamond = QGraphicsPolygonItem(QPolygonF([
-            QPointF(dx0, dy0),
-            QPointF(dx0 + 6, dy0 - 5),
-            QPointF(dx0 + 12, dy0),
-            QPointF(dx0 + 6, dy0 + 5),
-        ]))
-        leg_diamond.setBrush(QBrush(QColor("#FFFFFF")))
-        leg_diamond.setPen(QPen(QColor("#DD6B20"), 1.6))
-        self.scene.addItem(leg_diamond)
-        self.static_items.append(leg_diamond)
+        sample_r1 = (cx - 40, leg_y + 12, 16, 16)
+        sample_r2 = (cx - 5, leg_y + 12, 16, 16)
+        self._draw_aggregation_between_rects(sample_r1, sample_r2, color="#DD6B20", width=2)
 
         t_leg2 = QGraphicsTextItem("Агрегація (has-a)")
         t_leg2.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         t_leg2.setDefaultTextColor(QColor("#DD6B20"))
-        t_leg2.setPos(cx - 6, leg_y + 10)
+        t_leg2.setPos(cx + 15, leg_y + 11)
         self.scene.addItem(t_leg2)
         self.static_items.append(t_leg2)
 
-        # 3. Зелений квадрат — «Окремий клас»
-        leg_st_rect = QGraphicsRectItem(cx + 114, leg_y + 12, 14, 14)
+        leg_st_rect = QGraphicsRectItem(cx + 125, leg_y + 12, 16, 16)
         leg_st_rect.setBrush(QBrush(QColor("#F0FFF4")))
         leg_st_rect.setPen(QPen(QColor("#2F855A"), 1.5))
         self.scene.addItem(leg_st_rect)
@@ -8859,7 +8969,7 @@ class AdaptiveAnimationWidget(QWidget):
         t_leg3 = QGraphicsTextItem("Окремий клас")
         t_leg3.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         t_leg3.setDefaultTextColor(QColor("#22543D"))
-        t_leg3.setPos(cx + 132, leg_y + 10)
+        t_leg3.setPos(cx + 145, leg_y + 11)
         self.scene.addItem(t_leg3)
         self.static_items.append(t_leg3)
 
@@ -12573,7 +12683,7 @@ class AdaptiveAnimationWidget(QWidget):
                         arr_rows_ordered.append((rkey, f"{rkey}:", row_list, "2D", arr_name, (r_i,)))
             else:
                 # 1D лінійна послідовність індексованих комірок
-                array_headers.append((len(arr_rows_ordered), f"Одновимірний масив: {arr_name} (довжина {len(arr_val)})"))
+                array_headers.append((len(arr_rows_ordered), f"Структура 1D: {arr_name} (довжина {len(arr_val)})"))
                 arr_rows_ordered.append((arr_name, f"{arr_name}:", list(arr_val), "1D", arr_name, ()))
 
         curr_y = float(start_y)
@@ -13767,7 +13877,7 @@ class AdaptiveAnimationWidget(QWidget):
                 self.scene.removeItem(self.array_title_item)
                 self.array_title_item = None
 
-            y = self._draw_shared_metrics_bar(variables, meta_info, cx, 26)
+            y = 30
 
             title = QGraphicsTextItem("Ієрархія класів (ООП)")
             title.setDefaultTextColor(QColor("#004085"))
@@ -33704,13 +33814,29 @@ class FullLineCompletionEngine:
             "vars": [],
             "lists": [],
             "dicts": [],
+            "sets": [],
+            "strings": [],
             "funcs": [],
             "classes": [],
             "imports": set(),
             "in_func": None,
             "func_args": [],
+            "class_defs": [],
+            "base_classes": [],
+            "class_parents": {},
+            "child_counts": {},
+            "class_init_params": {},
+            "class_methods": {},
+            "var_types": {},
+            "current_class": None,
+            "current_init_params": [],
+            "current_assigned_self": set(),
         }
-        for line in code.splitlines():
+        all_lines = code.splitlines()
+        before_lines = all_lines[: max(0, cursor_line - 1)]
+        text_before = "\n".join(before_lines)
+
+        for line in all_lines:
             s = line.strip()
             if s.startswith("import "):
                 for part in s[7:].split(","):
@@ -33722,22 +33848,84 @@ class FullLineCompletionEngine:
                 for part in names.split(","):
                     ctx["imports"].add(part.strip().split(" as ")[0])
 
+        # Завжди витягаємо ієрархію класів, параметри __init__ і методи regex-ом (працює навіть при неповному синтаксисі)
+        class_matches = list(re.finditer(
+            r'^([ \t]*)class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:',
+            text_before,
+            re.MULTILINE,
+        ))
+        for idx_cm, cm in enumerate(class_matches):
+            cname = cm.group(2)
+            raw_parent = (cm.group(3) or "").strip()
+            parent_first = raw_parent.split(",")[0].strip() if raw_parent else ""
+            if cname not in ctx["class_defs"]:
+                ctx["class_defs"].append(cname)
+            ctx["class_parents"][cname] = parent_first if (parent_first and parent_first.lower() != "object") else ""
+            if not parent_first or parent_first.lower() == "object":
+                if cname not in ctx["base_classes"]:
+                    ctx["base_classes"].append(cname)
+            else:
+                ctx["child_counts"][parent_first] = ctx["child_counts"].get(parent_first, 0) + 1
+
+            body_start = cm.end()
+            body_end = class_matches[idx_cm + 1].start() if idx_cm + 1 < len(class_matches) else len(text_before)
+            body_slice = text_before[body_start:body_end]
+
+            init_m = re.search(r'def\s+__init__\s*\(\s*self\s*(?:,\s*([^)]*))?\)', body_slice)
+            if init_m:
+                raw_p = (init_m.group(1) or "").strip()
+                p_names = [p.split("=")[0].split(":")[0].strip() for p in raw_p.split(",") if p.strip()]
+                ctx["class_init_params"][cname] = [p for p in p_names if p and not p.startswith("*")]
+
+            meths = []
+            for mm in re.finditer(r'^\s+def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)', body_slice, re.MULTILINE):
+                mname = mm.group(1)
+                mparams = mm.group(2).strip()
+                meths.append((mname, mparams))
+            ctx["class_methods"][cname] = meths
+
+            if idx_cm == len(class_matches) - 1:
+                cls_indent = len(cm.group(1).expandtabs(4))
+                ctx["current_class"] = (cname, parent_first, cls_indent, [m[0] for m in meths])
+                if init_m:
+                    ctx["current_init_params"] = ctx["class_init_params"].get(cname, [])
+                    init_body = body_slice[init_m.end():]
+                    next_def = re.search(r'^\s+def\s+', init_body, re.MULTILINE)
+                    if next_def:
+                        init_body = init_body[:next_def.start()]
+                    for sm in re.finditer(r'\bself\.([A-Za-z_]\w*)\s*=', init_body):
+                        ctx["current_assigned_self"].add(sm.group(1))
+
+        # Витягуємо типи змінних (var = ClassName(...)), множини (set) та рядки (str) з коду вище
+        for m_asg in re.finditer(r'^[ \t]*([A-Za-z_]\w*)\s*=\s*(.+)$', text_before, re.MULTILINE):
+            vn, rhs = m_asg.group(1), m_asg.group(2).strip()
+            m_inst = re.match(r'^([A-Za-z_]\w*)\s*\(', rhs)
+            if m_inst and m_inst.group(1) in ctx["class_defs"]:
+                ctx["var_types"][vn] = m_inst.group(1)
+            if rhs.startswith("set(") or (rhs.startswith("{") and ":" not in rhs and rhs != "{}"):
+                if vn not in ctx["sets"]:
+                    ctx["sets"].append(vn)
+            if rhs.startswith(('"', "'", 'f"', "f'", 'r"', "r'")):
+                if vn not in ctx["strings"]:
+                    ctx["strings"].append(vn)
+
         try:
             tree = ast.parse(code)
         except SyntaxError:
             # Fallback regex extraction for incomplete code
-            for m in re.finditer(r"^\s*([a-zA-Z_]\w*)\s*=\s*(\[|\{|.*)", code, re.M):
+            for m in re.finditer(r"^\s*([a-zA-Z_]\w*)\s*=\s*(.+)", code, re.M):
                 vname, rhs = m.group(1), m.group(2).strip()
                 if vname not in ctx["vars"]:
                     ctx["vars"].append(vname)
                 if rhs.startswith("[") and vname not in ctx["lists"]:
                     ctx["lists"].append(vname)
-                elif rhs.startswith("{") and vname not in ctx["dicts"]:
+                elif rhs.startswith("{") and (":" in rhs or rhs.startswith("{}")) and vname not in ctx["dicts"]:
                     ctx["dicts"].append(vname)
             for m in re.finditer(r"^\s*def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)", code, re.M):
-                ctx["funcs"].append((m.group(1), [a.strip().split(":")[0].split("=")[0].strip() for a in m.group(2).split(",") if a.strip()]))
+                ctx["funcs"].append((m.group(1), [a.strip().split(":")[0].split("=")[0].strip() for a in m.group(2).split(",") if a.strip() and a.strip() != "self"]))
             for m in re.finditer(r"^\s*class\s+([a-zA-Z_]\w*)", code, re.M):
-                ctx["classes"].append(m.group(1))
+                if m.group(1) not in ctx["classes"]:
+                    ctx["classes"].append(m.group(1))
             return ctx
 
         for node in ast.walk(tree):
@@ -33759,7 +33947,8 @@ class FullLineCompletionEngine:
                     ctx["in_func"] = node.name
                     ctx["func_args"] = args
             elif isinstance(node, ast.ClassDef):
-                ctx["classes"].append(node.name)
+                if node.name not in ctx["classes"]:
+                    ctx["classes"].append(node.name)
         return ctx
 
     @classmethod
@@ -33774,35 +33963,209 @@ class FullLineCompletionEngine:
         suppressed: set = None,
     ) -> tuple:
         """Повертає (suggestion_text, auto_import_line_or_None)."""
-        if line_suffix.strip():
+        suf_stripped = (line_suffix or "").strip()
+        if suf_stripped and suf_stripped not in (")", "):", "]", "}"):
             return "", None
 
         lang = cls.detect_language(filepath)
         suppressed = suppressed or set()
 
         if lang == "js":
+            if suf_stripped:
+                return "", None
             sugg = cls._suggest_js(line_prefix, multiline)
             if sugg and (line_prefix + sugg) not in suppressed:
                 return sugg, None
             return "", None
 
         if lang == "css":
+            if suf_stripped:
+                return "", None
             sugg = cls._suggest_css(line_prefix)
             if sugg and (line_prefix + sugg) not in suppressed:
                 return sugg, None
             return "", None
 
         ctx = cls._extract_python_context(code, cursor_line)
-        sugg, auto_imp = cls._suggest_python(line_prefix, ctx, multiline)
-        if not sugg:
+        cands = cls._suggest_python_candidates(line_prefix, ctx, multiline, line_suffix=line_suffix)
+        if not cands:
+            sugg, auto_imp = cls._suggest_python(line_prefix, ctx, multiline, line_suffix=line_suffix)
+            if sugg:
+                cands = [(sugg, auto_imp, cls.last_role)]
+        filtered = []
+        for s_txt, a_imp, r_tag in cands:
+            if not s_txt or (line_prefix + s_txt) in suppressed:
+                continue
+            if a_imp:
+                mod_key = a_imp.replace("import ", "").split(" ")[-1]
+                if mod_key in ctx["imports"] or a_imp in code:
+                    a_imp = None
+            filtered.append((s_txt, a_imp, r_tag))
+        cls.last_candidates = filtered
+        if not filtered:
+            cls.last_role = ""
             return "", None
-        if (line_prefix + sugg) in suppressed:
-            return "", None
-        if auto_imp:
-            mod_key = auto_imp.replace("import ", "").split(" ")[-1]
-            if mod_key in ctx["imports"] or auto_imp in code:
-                auto_imp = None
-        return sugg, auto_imp
+        cls.last_role = filtered[0][2]
+        return filtered[0][0], filtered[0][1]
+
+    last_candidates = []
+
+    @classmethod
+    def _suggest_python_candidates(cls, line_prefix: str, ctx: dict, multiline: bool, line_suffix: str = "") -> list:
+        """Повертає список альтернатив [(sugg, auto_imp, role_tag), ...] для перемикання Alt+] / Alt+[."""
+        if not line_prefix:
+            return []
+        stripped = line_prefix.lstrip()
+        if not stripped:
+            return []
+        indent = line_prefix[: len(line_prefix) - len(stripped)]
+        indent_len = len(indent.expandtabs(4))
+        suf_stripped = (line_suffix or "").strip()
+
+        class_defs = ctx.get("class_defs") or []
+        base_classes = ctx.get("base_classes") or []
+        class_parents = ctx.get("class_parents") or {}
+        child_counts = ctx.get("child_counts") or {}
+        class_init_params = ctx.get("class_init_params") or {}
+        class_methods = ctx.get("class_methods") or {}
+        var_types = ctx.get("var_types") or {}
+        dicts = ctx.get("dicts") or []
+        sets = ctx.get("sets") or []
+        lists = ctx.get("lists") or []
+        strings = ctx.get("strings") or []
+        str_var = strings[0] if strings else "text"
+        list_var = lists[0] if lists else (ctx["vars"][0] if ctx["vars"] else "items")
+
+        cands = []
+
+        # 1. ООП-альтернативи: Успадкування (is-a) vs Окремий клас (has-a)
+        if class_defs and not suf_stripped:
+            parent_cls = base_classes[0] if base_classes else class_defs[0]
+            all_parents = base_classes + [c for c in class_defs if c not in base_classes]
+            has_standalone_already = len(base_classes) >= 2
+            ready_for_standalone = (child_counts.get(parent_cls, 0) >= 2 and not has_standalone_already)
+
+            def _init_stub(par: str) -> str:
+                p_list = class_init_params.get(par, [])
+                p_str = ", ".join(p_list)
+                sig = f"self, {p_str}" if p_str else "self"
+                return f"\n{indent}    def __init__({sig}):\n{indent}        super().__init__({p_str})"
+
+            def _standalone_stub(par: str) -> str:
+                return f"\n{indent}    def __init__(self, name):\n{indent}        self.name = name\n{indent}        self.{par.lower()}s = []"
+
+            m_cls_name = re.match(r"^class\s+([A-Za-z_]\w*)$", stripped)
+            if m_cls_name and m_cls_name.group(1) not in class_defs:
+                cur_child = m_cls_name.group(1)
+                target_par = next((c for c in all_parents if c != cur_child), parent_cls)
+                inh_opt = (f"({target_par}):" + (_init_stub(target_par) if multiline else ""), None, "inherit")
+                std_opt = (":" + (_standalone_stub(parent_cls) if multiline else ""), None, "standalone")
+                return [std_opt, inh_opt] if ready_for_standalone else [inh_opt, std_opt]
+
+            if indent_len == 0 and (stripped in ("cl", "cla", "clas", "class") or re.match(r"^class\s+$", line_prefix)):
+                idx = child_counts.get(parent_cls, 0) + 1
+                next_sub = f"Sub{parent_cls}" if idx == 1 else f"Sub{parent_cls}{idx}"
+                while next_sub in class_defs:
+                    idx += 1
+                    next_sub = f"Sub{parent_cls}{idx}"
+                cut = len("class ") if re.match(r"^class\s+$", line_prefix) else len(stripped)
+                inh_hdr = f"class {next_sub}({parent_cls}):"[cut:] + (_init_stub(parent_cls) if multiline else "")
+                std_hdr = f"class {parent_cls}Container:"[cut:] + (_standalone_stub(parent_cls) if multiline else "")
+                inh_opt = (inh_hdr, None, "inherit")
+                std_opt = (std_hdr, None, "standalone")
+                return [std_opt, inh_opt] if ready_for_standalone else [inh_opt, std_opt]
+
+        # 2. Доповнення після крапки: obj.method() / dict.method() / set.method()
+        m_dot = re.search(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)?$", line_prefix)
+        if m_dot:
+            obj_name = m_dot.group(1)
+            mem_pref = m_dot.group(2) or ""
+            close_p = "" if suf_stripped.startswith(")") else ")"
+
+            # 2a. Екземпляр класу (з урахуванням успадкованих методів батька)
+            if obj_name in var_types:
+                cname = var_types[obj_name]
+                role_c = "inherit" if class_parents.get(cname) else "standalone"
+                seen_m = set()
+                cur_c = cname
+                while cur_c and cur_c in class_defs:
+                    for mname, mparams in class_methods.get(cur_c, []):
+                        if mname.startswith("__") or mname in seen_m:
+                            continue
+                        seen_m.add(mname)
+                        if mem_pref and not mname.lower().startswith(mem_pref.lower()):
+                            continue
+                        # Підбираємо реальний аргумент, якщо метод приймає параметр (напр. garage.park(car))
+                        raw_args = [a.strip().split(":")[0].split("=")[0].strip() for a in mparams.split(",") if a.strip() and a.strip() != "self"]
+                        call_args = []
+                        for a in raw_args:
+                            other_inst = next((vn for vn, vt in var_types.items() if vn != obj_name and vt != cname), None)
+                            call_args.append(other_inst if (other_inst and len(raw_args) == 1) else a)
+                        tail = f"{mname[len(mem_pref):]}({', '.join(call_args)}{close_p}"
+                        cands.append((tail, None, role_c))
+                    cur_c = class_parents.get(cur_c, "")
+                for attr in class_init_params.get(cname, []):
+                    if mem_pref and not attr.lower().startswith(mem_pref.lower()):
+                        continue
+                    if attr not in seen_m:
+                        cands.append((attr[len(mem_pref):], None, role_c))
+                if cands:
+                    return cands
+
+            # 2b. Множина (set)
+            if obj_name in sets:
+                other_set = next((s for s in sets if s != obj_name), "other")
+                s_methods = [
+                    ("union", f"union({other_set}{close_p}"),
+                    ("difference", f"difference({other_set}{close_p}"),
+                    ("intersection", f"intersection({other_set}{close_p}"),
+                    ("issubset", f"issubset({other_set}{close_p}"),
+                    ("add", f"add(item{close_p}"),
+                ]
+                for mn, full_call in s_methods:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((full_call[len(mem_pref):], None, ""))
+                if cands:
+                    return cands
+
+            # 2c. Словник (dict)
+            if obj_name in dicts:
+                d_methods = [
+                    ("get", f'get("key", 0{close_p}'),
+                    ("pop", f'pop("key", None{close_p}'),
+                    ("items", f"items({close_p}"),
+                    ("keys", f"keys({close_p}"),
+                    ("values", f"values({close_p}"),
+                ]
+                for mn, full_call in d_methods:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((full_call[len(mem_pref):], None, ""))
+                if cands:
+                    return cands
+
+        # 3. Лямбда / сортування / map / filter із реальним списком
+        close_p = "" if suf_stripped.startswith(")") else ")"
+        if stripped.endswith("sorted("):
+            return [
+                (f"{list_var}, key=lambda x: x[1]{close_p}", None, ""),
+                (f"{list_var}, reverse=True{close_p}", None, ""),
+            ]
+        if stripped.endswith("map("):
+            return [(f"lambda x: x * 2, {list_var}{close_p}", None, "")]
+        if stripped.endswith("filter("):
+            return [(f"lambda x: x > 0, {list_var}{close_p}", None, "")]
+        if stripped.endswith("lambda"):
+            return [(" x: x[1]", None, ""), (" x: x * 2", None, ""), (" x: x > 0", None, "")]
+
+        # 4. Регулярні вирази (re.sub / re.findall / re.search) із реальним рядком
+        if stripped.endswith("re.sub("):
+            return [(f'r"\\D", "", {str_var}{close_p}', "import re", "")]
+        if stripped.endswith("re.findall("):
+            return [(f'r"\\w+", {str_var}{close_p}', "import re", "")]
+        if stripped.endswith("re.search("):
+            return [(f'r"\\d+", {str_var}{close_p}', "import re", "")]
+
+        return []
 
     @staticmethod
     def _suggest_js(line_prefix: str, multiline: bool) -> str:
@@ -33851,17 +34214,221 @@ class FullLineCompletionEngine:
             return "ition: relative;"
         return ""
 
+    last_role = ""
+
     @classmethod
-    def _suggest_python(cls, line_prefix: str, ctx: dict, multiline: bool) -> tuple:
+    def _suggest_python(cls, line_prefix: str, ctx: dict, multiline: bool, line_suffix: str = "") -> tuple:
+        cls.last_role = ""
         if not line_prefix:
             return "", None
         stripped = line_prefix.lstrip()
         indent = line_prefix[: len(line_prefix) - len(stripped)]
+        indent_len = len(indent.expandtabs(4))
+        suf_stripped = (line_suffix or "").strip()
         first_var = ctx["vars"][0] if ctx["vars"] else (ctx["func_args"][0] if ctx["func_args"] else "x")
         iterable = ctx["lists"][0] if ctx["lists"] else (ctx["dicts"][0] if ctx["dicts"] else "range(10)")
 
         # 1. Порожній відступ після двокрапки (новий рядок всередині блоку)
         if not stripped:
+            return "", None
+
+        # 1.5. ООП Full Line / Inline Completion (універсально під будь-який клас і код)
+        class_defs = ctx.get("class_defs") or []
+        base_classes = ctx.get("base_classes") or []
+        child_counts = ctx.get("child_counts") or {}
+        class_init_params = ctx.get("class_init_params") or {}
+        class_methods = ctx.get("class_methods") or {}
+        cur_cls = ctx.get("current_class")
+
+        if class_defs:
+            parent_cls = base_classes[0] if base_classes else class_defs[0]
+            all_parents = base_classes + [c for c in class_defs if c not in base_classes]
+            close_cls = "" if suf_stripped.startswith(")") else "):"
+            has_standalone_already = len(base_classes) >= 2
+            ready_for_standalone = (child_counts.get(parent_cls, 0) >= 2 and not has_standalone_already)
+
+            def _next_sub_name(par: str) -> str:
+                idx = child_counts.get(par, 0) + 1
+                cand = f"Sub{par}" if idx == 1 else f"Sub{par}{idx}"
+                while cand in class_defs:
+                    idx += 1
+                    cand = f"Sub{par}{idx}"
+                return cand
+
+            def _init_stub(par: str, ind: str) -> str:
+                p_list = class_init_params.get(par, [])
+                p_str = ", ".join(p_list)
+                sig = f"self, {p_str}" if p_str else "self"
+                return f"\n{ind}    def __init__({sig}):\n{ind}        super().__init__({p_str})"
+
+            def _standalone_stub(par: str, ind: str) -> str:
+                item_col = f"{par.lower()}s"
+                return f"\n{ind}    def __init__(self, name):\n{ind}        self.name = name\n{ind}        self.{item_col} = []"
+
+            # a) class AnyName(ParentPrefix -> ЯВНЕ УСПАДКУВАННЯ (будь-яка назва класу)
+            m_par_pref = re.match(r"^class\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)$", stripped)
+            if m_par_pref:
+                cur_child, par_pref = m_par_pref.group(1), m_par_pref.group(2)
+                matched = next(
+                    (c for c in all_parents if c != cur_child and c.lower().startswith(par_pref.lower()) and len(c) > len(par_pref)),
+                    None,
+                )
+                if matched:
+                    cls.last_role = "inherit"
+                    tail = f"{matched[len(par_pref):]}{close_cls}"
+                    if multiline and not suf_stripped:
+                        tail += _init_stub(matched, indent)
+                    return tail, None
+
+            # b) class AnyName( -> ЯВНЕ УСПАДКУВАННЯ (підказка батьківського класу)
+            m_par_open = re.match(r"^class\s+([A-Za-z_]\w*)\s*\(\s*$", stripped)
+            if m_par_open:
+                cur_child = m_par_open.group(1)
+                target_par = next((c for c in all_parents if c != cur_child), parent_cls)
+                cls.last_role = "inherit"
+                tail = f"{target_par}{close_cls}"
+                if multiline and not suf_stripped:
+                    tail += _init_stub(target_par, indent)
+                return tail, None
+
+            # c) class AnyName: (без дужок) -> ЯВНО ОКРЕМИЙ КЛАС (будь-яка назва, без super())
+            m_cls_standalone_done = re.match(r"^class\s+([A-Za-z_]\w*):$", stripped)
+            if m_cls_standalone_done and not suf_stripped and multiline:
+                cls.last_role = "standalone"
+                return _standalone_stub(parent_cls, indent), None
+
+            # d) class AnyName (без дужок і двокрапки) -> структурно відрізняємо спадкоємця від окремого класу
+            m_cls_name = re.match(r"^class\s+([A-Za-z_]\w*)$", stripped)
+            if m_cls_name and not suf_stripped:
+                cur_child = m_cls_name.group(1)
+                if cur_child not in class_defs:
+                    if ready_for_standalone:
+                        cls.last_role = "standalone"
+                        tail = ":"
+                        if multiline:
+                            tail += _standalone_stub(parent_cls, indent)
+                        return tail, None
+                    cls.last_role = "inherit"
+                    target_par = next((c for c in all_parents if c != cur_child), parent_cls)
+                    tail = f"({target_par}):"
+                    if multiline:
+                        tail += _init_stub(target_par, indent)
+                    return tail, None
+
+            # e) cl / cla / clas / class / class  на верхньому рівні:
+            #    поки < 2 спадкоємців -> підказуємо наступний дочірній клас (успадкування);
+            #    коли вже є 2+ спадкоємці й немає окремого класу -> підказуємо окремий клас (агрегація)
+            if indent_len == 0 and not suf_stripped:
+                if ready_for_standalone:
+                    cls.last_role = "standalone"
+                    mgr_name = f"{parent_cls}Container"
+                    full_hdr = f"class {mgr_name}:"
+                    extra_stub = _standalone_stub(parent_cls, indent) if multiline else ""
+                else:
+                    cls.last_role = "inherit"
+                    next_sub = _next_sub_name(parent_cls)
+                    full_hdr = f"class {next_sub}({parent_cls}):"
+                    extra_stub = _init_stub(parent_cls, indent) if multiline else ""
+
+                if stripped in ("cl", "cla", "clas", "class"):
+                    return full_hdr[len(stripped):] + extra_stub, None
+                if re.match(r"^class\s+$", line_prefix):
+                    return full_hdr[len("class "):] + extra_stub, None
+
+            # f) Усередині будь-якого класу (відступ > відступу заголовка класу)
+            if cur_cls and indent_len > cur_cls[2]:
+                c_name, c_parent, _, c_meths = cur_cls
+                is_inherited_cls = bool(c_parent and c_parent in class_defs)
+
+                if is_inherited_cls:
+                    # --- ДОЧІРНІЙ КЛАС (успадкування) ---
+                    par_params = class_init_params.get(c_parent, [])
+                    par_params_str = ", ".join(par_params)
+                    if re.match(r"^def\s+__init__$", stripped) and not suf_stripped:
+                        cls.last_role = "inherit"
+                        sig = f"self, {par_params_str}" if par_params_str else "self"
+                        tail = f"({sig}):"
+                        if multiline:
+                            tail += f"\n{indent}    super().__init__({par_params_str})"
+                        return tail, None
+                    if stripped in ("super", "super()") and not suf_stripped:
+                        cls.last_role = "inherit"
+                        tail = "().__init__(" + par_params_str + ")" if stripped == "super" else ".__init__(" + par_params_str + ")"
+                        return tail, None
+                    if stripped == "super()." and not suf_stripped:
+                        cls.last_role = "inherit"
+                        return f"__init__({par_params_str})", None
+                    if stripped == "super().__init__(":
+                        cls.last_role = "inherit"
+                        return f"{par_params_str}" + ("" if suf_stripped.startswith(")") else ")"), None
+
+                    par_meths = class_methods.get(c_parent, [])
+                    m_def_pref = re.match(r"^def\s+([A-Za-z_]\w*)$", stripped)
+                    if (stripped == "def" or re.match(r"^def\s+$", line_prefix.lstrip())) and not suf_stripped:
+                        sp = "" if line_prefix.endswith(" ") else " "
+                        missing = [m for m in par_meths if m[0] not in c_meths]
+                        if missing:
+                            cls.last_role = "inherit"
+                            mname, mparams = missing[0]
+                            return f"{sp}{mname}({mparams or 'self'}):", None
+                    elif m_def_pref and not suf_stripped:
+                        mpref = m_def_pref.group(1)
+                        matched_m = next((m for m in par_meths if m[0].lower().startswith(mpref.lower()) and len(m[0]) > len(mpref)), None)
+                        if matched_m:
+                            cls.last_role = "inherit"
+                            return f"{matched_m[0][len(mpref):]}({matched_m[1] or 'self'}):", None
+                else:
+                    # --- ОКРЕМИЙ КЛАС (без успадкування, агрегація) ---
+                    target_entity = next((c for c in class_defs if c != c_name), "")
+                    ent_var = target_entity.lower() if target_entity else "item"
+                    assigned = ctx.get("current_assigned_self") or set()
+                    if (stripped == "def" or re.match(r"^def\s+$", line_prefix.lstrip())) and not suf_stripped:
+                        sp = "" if line_prefix.endswith(" ") else " "
+                        if "__init__" not in c_meths:
+                            cls.last_role = "standalone"
+                            tail = f"{sp}__init__(self, name):"
+                            if multiline:
+                                tail += f"\n{indent}    self.name = name"
+                                if target_entity:
+                                    tail += f"\n{indent}    self.{ent_var}s = []"
+                            return tail, None
+                        elif target_entity:
+                            add_m = f"add_{ent_var}"
+                            if add_m not in c_meths:
+                                cls.last_role = "standalone"
+                                col_attr = next((a for a in assigned if a.endswith("s")), f"{ent_var}s")
+                                tail = f"{sp}{add_m}(self, {ent_var}):"
+                                if multiline:
+                                    tail += f"\n{indent}    self.{col_attr}.append({ent_var})"
+                                return tail, None
+
+                # self. усередині __init__ -> наступний неприсвоєний параметр (а в окремому класі — ще й список для агрегації)
+                if stripped == "self." and not suf_stripped:
+                    assigned = ctx.get("current_assigned_self") or set()
+                    for p in ctx.get("current_init_params") or []:
+                        if p not in assigned:
+                            cls.last_role = "inherit" if is_inherited_cls else "standalone"
+                            return f"{p} = {p}", None
+                    if not is_inherited_cls:
+                        target_entity = next((c for c in class_defs if c != c_name), "")
+                        if target_entity:
+                            col_name = f"{target_entity.lower()}s"
+                            if col_name not in assigned:
+                                cls.last_role = "standalone"
+                                return f"{col_name} = []", None
+
+        # 1.8. Виклик будь-якої оголошеної функції або класу з реальними параметрами
+        m_call = re.search(r"\b([A-Za-z_]\w*)\($", line_prefix)
+        if m_call:
+            callee = m_call.group(1)
+            close_p = "" if suf_stripped.startswith(")") else ")"
+            if callee in class_init_params and class_init_params[callee]:
+                return f"{', '.join(class_init_params[callee])}{close_p}", None
+            for fn_name, fn_args in ctx.get("funcs") or []:
+                if fn_name == callee and fn_args:
+                    return f"{', '.join(fn_args)}{close_p}", None
+
+        if suf_stripped:
             return "", None
 
         # 2. Ввід чисел / input
@@ -33875,13 +34442,23 @@ class FullLineCompletionEngine:
             return '(input("Enter a number: "))', None
 
         # 3. Цикли for / while
+        m_for_kv = re.match(r"^for\s+([a-zA-Z_]\w*)\s*,\s*([a-zA-Z_]\w*)\s*$", stripped)
+        if m_for_kv and ctx["dicts"]:
+            sp = "" if line_prefix.endswith(" ") else " "
+            k_v, v_v = m_for_kv.group(1), m_for_kv.group(2)
+            d_name = ctx["dicts"][0]
+            if multiline:
+                return f"{sp}in {d_name}.items():\n{indent}    print({k_v}, {v_v})", None
+            return f"{sp}in {d_name}.items():", None
+
         m_for_var = re.match(r"^for\s+([a-zA-Z_]\w*)\s*$", stripped)
         if m_for_var:
             sp = "" if line_prefix.endswith(" ") else " "
             var = m_for_var.group(1)
+            target_iter = f"range(len({ctx['lists'][0]}))" if (var in ("i", "j", "idx") and ctx["lists"]) else iterable
             if multiline:
-                return f"{sp}in {iterable}:\n{indent}    print({var})", None
-            return f"{sp}in {iterable}:", None
+                return f"{sp}in {target_iter}:\n{indent}    print({var})", None
+            return f"{sp}in {target_iter}:", None
 
         m_for_in = re.match(r"^for\s+([a-zA-Z_]\w*)\s+in\s*$", stripped)
         if m_for_in:
@@ -34193,6 +34770,9 @@ def _install_full_line_extension():
                 sugg = comp[len(pref):]
 
         self._fl_auto_import = auto_imp
+        self._fl_candidates = list(getattr(FullLineCompletionEngine, "last_candidates", []) or [])
+        self._fl_cand_idx = 0
+        self._fl_role_badge = getattr(FullLineCompletionEngine, "last_role", "") if sugg else ""
         if sugg:
             self.ghost_text = sugg
             self.ghost_active = True
@@ -34202,6 +34782,9 @@ def _install_full_line_extension():
         else:
             self.ghost_text = ""
             self.ghost_active = False
+            self._fl_role_badge = ""
+            self._fl_candidates = []
+            self._fl_cand_idx = 0
             if hasattr(self, "_fl_hover_bar") and self._fl_hover_bar:
                 self._fl_hover_bar.hide()
 
@@ -34318,6 +34901,17 @@ def _install_full_line_extension():
                 if k == Qt.Key.Key_Right and (mods & Qt.KeyboardModifier.ControlModifier):
                     if _ce_insert_inline_proposal_word(self):
                         return True
+                if (mods & Qt.KeyboardModifier.AltModifier) and k in (Qt.Key.Key_BracketRight, Qt.Key.Key_BracketLeft):
+                    cands = getattr(self, "_fl_candidates", None) or []
+                    if len(cands) > 1:
+                        step = 1 if k == Qt.Key.Key_BracketRight else -1
+                        self._fl_cand_idx = (getattr(self, "_fl_cand_idx", 0) + step) % len(cands)
+                        ns, ni, nr = cands[self._fl_cand_idx]
+                        self.ghost_text = ns
+                        self._fl_auto_import = ni
+                        self._fl_role_badge = nr
+                        self.viewport().update()
+                        return True
                 if k == Qt.Key.Key_End and mods == Qt.KeyboardModifier.NoModifier:
                     if _ce_insert_inline_proposal_line(self):
                         return True
@@ -34387,6 +34981,33 @@ def _install_full_line_extension():
             base_x = int(self.contentOffset().x() + 4)
             for idx, ln in enumerate(lines[1:], 1):
                 p.drawText(QPointF(base_x, y0 + idx * line_h), ln)
+
+            # Кольоровий бейдж ролі + перемикання альтернатив і для багаторядкових підказок
+            badge_x = x0 + fm.horizontalAdvance(lines[0]) + 12
+            badge_h = 18
+            badge_y = cr.top() + (cr.height() - badge_h) / 2
+            bf = QFont("Segoe UI", 8, QFont.Weight.Bold)
+            p.setFont(bf)
+            bfm = p.fontMetrics()
+            role_tag = getattr(self, "_fl_role_badge", "")
+            cands = getattr(self, "_fl_candidates", None) or []
+            cand_idx = getattr(self, "_fl_cand_idx", 0)
+            nav_hint = f" · {cand_idx + 1}/{len(cands)} (Alt+])" if len(cands) > 1 else ""
+            if role_tag == "inherit":
+                b_str = f"Успадкування (is-a){nav_hint} · Tab · Ctrl+→"
+                b_bg, b_bd, b_fg = "#3a2a1d", "#DD6B20", "#F6AD55"
+            elif role_tag == "standalone":
+                b_str = f"Окремий клас (has-a){nav_hint} · Tab · Ctrl+→"
+                b_bg, b_bd, b_fg = "#1c3326", "#38A169", "#68D391"
+            else:
+                b_str = f"Tab · Ctrl+→{nav_hint}"
+                b_bg, b_bd, b_fg = "#2b2d30", "#4e5157", "#a0a6b2"
+            b_rect = QRectF(badge_x, badge_y, bfm.horizontalAdvance(b_str) + 14, badge_h)
+            p.setBrush(QBrush(QColor(b_bg)))
+            p.setPen(QPen(QColor(b_bd), 1))
+            p.drawRoundedRect(b_rect, 4, 4)
+            p.setPen(QColor(b_fg))
+            p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, b_str)
             p.end()
 
         if saved_active and saved_ghost:
@@ -34624,6 +35245,44 @@ def _install_screens_01_13_extension():
         it = scene.addPolygon(poly, _QPen(_QColor(border), bw), _QBrush(_QColor(bg)))
         items.append(it)
         _add_text(scene, items, text_str, 0, 0, text_color, family, 9.5, True, (x, y, w, h))
+
+    def _measure_text(text, family="Segoe UI", size=9.5, bold=False):
+        fm = _QFontMetrics(_mk_font(family, size, bold))
+        lines = str(text).splitlines() or [""]
+        w = max(fm.horizontalAdvance(ln) for ln in lines)
+        h = len(lines) * fm.lineSpacing()
+        return w, h
+
+    def _add_subprogram_rect(scene, items, x, y, w, h, bg="#EBF8FF", border="#2B6CB0", bw=1.8):
+        _add_rect(scene, items, x, y, w, h, bg=bg, border=border, bw=bw, rx=0.0)
+        _add_line(scene, items, x + 8.0, y, x + 8.0, y + h, color=border, width=bw)
+        _add_line(scene, items, x + w - 8.0, y, x + w - 8.0, y + h, color=border, width=bw)
+
+    def _add_double_rect(scene, items, x, y, w, h, bg="#E9D8FD", border="#6B46C1", bw=1.6, rx=8.0):
+        _add_rect(scene, items, x, y, w, h, bg=bg, border=border, bw=bw, rx=rx)
+        _add_rect(scene, items, x + 3.5, y + 3.5, max(4.0, w - 7.0), max(4.0, h - 7.0),
+                  bg=bg, border=border, bw=max(1.0, bw - 0.3), rx=max(2.0, rx - 2.5))
+
+    def _add_double_arrow(scene, items, x1, y1, x2, y2, color="#2B6CB0", width=1.6):
+        import math as _m
+        dx = x2 - x1
+        dy = y2 - y1
+        dist = _m.hypot(dx, dy)
+        if dist < 1e-6:
+            return
+        ux, uy = dx / dist, dy / dist
+        px, py = -uy * 2.5, ux * 2.5
+        shaft_end_x = x2 - ux * 7.0
+        shaft_end_y = y2 - uy * 7.0
+        _add_line(scene, items, x1 + px, y1 + py, shaft_end_x + px, shaft_end_y + py, color=color, width=width)
+        _add_line(scene, items, x1 - px, y1 - py, shaft_end_x - px, shaft_end_y - py, color=color, width=width)
+        ang = _m.atan2(dy, dx)
+        sz = 9.0
+        p1 = _QPointF(x2 - sz * _m.cos(ang - _m.pi / 6), y2 - sz * _m.sin(ang - _m.pi / 6))
+        p2 = _QPointF(x2 - sz * _m.cos(ang + _m.pi / 6), y2 - sz * _m.sin(ang + _m.pi / 6))
+        poly = _QPolygonF([_QPointF(x2, y2), p1, p2])
+        head = scene.addPolygon(poly, _QPen(_QColor(color), 1.0), _QBrush(_QColor(color)))
+        items.append(head)
 
     def _draw_std_flowchart(scene, items, cx, y, top_text, diamond_text, yes_text, no_text,
                             top_bg="#BEE3F8", top_border="#2B6CB0", top_rx=0.0, top_font="Consolas",
@@ -34897,23 +35556,72 @@ def _install_screens_01_13_extension():
             ho_call_str = f"map(lambda {l_params}: {l_body}, items)"
             in_var = "items"
             out_var = "result"
+            is_sort_key_lambda = False
+            sort_reverse = False
+            in_init_vals = None
+
+            list_inits = {}
+            for n in _ast.walk(tree):
+                if isinstance(n, _ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], _ast.Name):
+                    lv = _safe_lit(n.value)
+                    if isinstance(lv, (list, tuple)):
+                        list_inits[n.targets[0].id] = list(lv)
+
+            def _inspect_lambda_call(call_node, target_name=None):
+                nonlocal ho_func, ho_call_str, in_var, out_var, is_sort_key_lambda, sort_reverse, l_params, l_body, in_init_vals
+                unp = _ast.unparse(call_node)
+                if "lambda" not in unp:
+                    return False
+                ho_call_str = unp
+                if isinstance(call_node.func, _ast.Name):
+                    ho_func = call_node.func.id
+                    for arg in call_node.args:
+                        if isinstance(arg, _ast.Name):
+                            in_var = arg.id
+                        elif isinstance(arg, _ast.Call) and arg.args and isinstance(arg.args[0], _ast.Name):
+                            in_var = arg.args[0].id
+                        else:
+                            lit_arg = _safe_lit(arg)
+                            if isinstance(lit_arg, (list, tuple)):
+                                in_init_vals = list(lit_arg)
+                    if target_name:
+                        out_var = target_name
+                elif isinstance(call_node.func, _ast.Attribute) and call_node.func.attr == "sort":
+                    ho_func = "sort"
+                    if isinstance(call_node.func.value, _ast.Name):
+                        in_var = call_node.func.value.id
+                        out_var = in_var
+                for kw in call_node.keywords:
+                    if kw.arg == "key" and isinstance(kw.value, _ast.Lambda) and ho_func in ("sorted", "sort"):
+                        is_sort_key_lambda = True
+                        l_params = ", ".join(a.arg for a in kw.value.args.args) or "x"
+                        l_body = _ast.unparse(kw.value.body)
+                    elif kw.arg == "reverse":
+                        rv = _safe_lit(kw.value)
+                        if isinstance(rv, bool):
+                            sort_reverse = rv
+                if in_init_vals is None and in_var in list_inits:
+                    in_init_vals = list_inits[in_var]
+                return True
+
+            found_call = False
             for n in _ast.walk(tree):
                 if isinstance(n, _ast.Assign) and isinstance(n.value, _ast.Call):
-                    unp = _ast.unparse(n.value)
-                    if "lambda" in unp:
-                        ho_call_str = unp
-                        out_var = n.targets[0].id if n.targets and isinstance(n.targets[0], _ast.Name) else "result"
-                        if isinstance(n.value.func, _ast.Name):
-                            ho_func = n.value.func.id
-                        for arg in n.value.args:
-                            if isinstance(arg, _ast.Name):
-                                in_var = arg.id
-                            elif isinstance(arg, _ast.Call) and arg.args and isinstance(arg.args[0], _ast.Name):
-                                in_var = arg.args[0].id
+                    t_nm = n.targets[0].id if n.targets and isinstance(n.targets[0], _ast.Name) else "result"
+                    if _inspect_lambda_call(n.value, t_nm):
+                        found_call = True
                         break
+            if not found_call:
+                for n in _ast.walk(tree):
+                    if isinstance(n, _ast.Call) and any(isinstance(sub, _ast.Lambda) for sub in _ast.walk(n)):
+                        if _inspect_lambda_call(n, None):
+                            break
+
             return {"kind": "lambda", "params": l_params, "body": l_body, "ho_func": ho_func,
                     "call_str": ho_call_str, "in_var": in_var, "out_var": out_var,
-                    "lambda_fn": f"lambda {l_params}: {l_body}"}
+                    "lambda_fn": f"lambda {l_params}: {l_body}",
+                    "is_sort_key_lambda": is_sort_key_lambda, "reverse": sort_reverse,
+                    "in_init_vals": in_init_vals}
 
         # 7. Function (def) — пріоритет ООП-візуалізації: методи класів не перехоплюються як окремі функції
         has_oop_classes = any(isinstance(n, _ast.ClassDef) for n in _ast.walk(tree))
@@ -34940,13 +35648,27 @@ def _install_screens_01_13_extension():
                     for p_n, d_node in zip(p_names[len(p_names) - len(fnode.args.defaults):], fnode.args.defaults):
                         d_vals[p_n] = _ast.unparse(d_node)
                 r_expr = None
+                has_return = False
                 for sub in _ast.walk(fnode):
-                    if isinstance(sub, _ast.Return) and sub.value is not None:
-                        r_expr = _ast.unparse(sub.value)
-                        break
+                    if isinstance(sub, _ast.Return):
+                        has_return = True
+                        if sub.value is not None and r_expr is None:
+                            r_expr = _ast.unparse(sub.value)
+                        elif sub.value is None and r_expr is None:
+                            r_expr = "None"
+                body_steps = []
+                for stmt in fnode.body:
+                    if isinstance(stmt, _ast.Expr) and isinstance(stmt.value, _ast.Constant) and isinstance(stmt.value.value, str):
+                        continue
+                    if isinstance(stmt, _ast.Return):
+                        continue
+                    s_txt = _ast.unparse(stmt).splitlines()[0].strip()
+                    if s_txt:
+                        body_steps.append(s_txt)
                 defs_map[fnode.name] = {
                     "name": fnode.name, "params": p_names, "defaults": d_vals,
-                    "ret_expr": r_expr, "lineno": getattr(fnode, "lineno", 0),
+                    "ret_expr": r_expr, "has_return": has_return, "body_steps": body_steps,
+                    "lineno": getattr(fnode, "lineno", 0),
                 }
 
             all_calls = []
@@ -35207,16 +35929,107 @@ def _install_screens_01_13_extension():
             yes_flow = "Збіг не знайдено (None)"
         if len(yes_flow) > 36:
             yes_flow = yes_flow[:33] + "..."
-        ny = _draw_std_flowchart(
-            scene, items, cx, y,
-            top_text=f"re.{func}({repr(pat[:20])})",
-            diamond_text="Збіг знайдено?",
-            yes_text=yes_flow,
-            no_text=f"{tvar} = None",
-            yes_bg="#C6F6D5" if matches else "#EDF2F7",
-            yes_border="#2F855A" if matches else "#718096",
-            no_bg="#FED7D7", no_border="#C53030", no_text_color="#C53030",
-        )
+        if func == "sub":
+            try:
+                res_s = _re.sub(pat, repl, txt)
+            except Exception:
+                res_s = str(variables.get(tvar, txt))
+            in_lbl = f"{txt_var}: {repr(txt)}" if txt_var else f"Вхід: {repr(txt)}"
+            if len(in_lbl) > 30:
+                in_lbl = in_lbl[:27] + "..."
+            diam_lbl = f'Збіг r"{pat}"?'
+            if len(diam_lbl) > 26:
+                diam_lbl = diam_lbl[:23] + '..."?'
+            rep_lbl = 'Видалити збіг ("" )' if repl == "" else f"Заміна на {repr(repl)}"
+            if len(rep_lbl) > 26:
+                rep_lbl = rep_lbl[:23] + "..."
+            out_lbl = f"{tvar} = {repr(res_s)}" if tvar and tvar != "результат" else f"Результат: {repr(res_s)}"
+            if len(out_lbl) > 30:
+                out_lbl = out_lbl[:27] + "..."
+
+            in_tw, in_th = _measure_text(in_lbl, "Consolas", 9.0, True)
+            in_w, in_h = max(130.0, in_tw + 24.0), max(40.0, in_th + 18.0)
+
+            fm_d = _QFontMetrics(_mk_font("Segoe UI", 9.5, True))
+            dw = max(155.0, fm_d.horizontalAdvance(diam_lbl) + 58.0)
+            dh = max(60.0, fm_d.height() + 32.0)
+
+            rep_tw, rep_th = _measure_text(rep_lbl, "Segoe UI", 9.0, True)
+            rep_w, rep_h = max(135.0, rep_tw + 24.0), max(40.0, rep_th + 18.0)
+
+            out_tw, out_th = _measure_text(out_lbl, "Consolas", 9.0, True)
+            out_w, out_h = max(140.0, out_tw + 24.0), max(40.0, out_th + 18.0)
+
+            g1, g2, g3 = 28.0, 44.0, 28.0
+            total_w = in_w + g1 + dw + g2 + rep_w + g3 + out_w
+            sx = cx - total_w / 2.0
+            row_cy = y + max(in_h, dh, rep_h, out_h) / 2.0 + 6.0
+
+            # 1) Блок вхідного рядка
+            _add_rect(scene, items, sx, row_cy - in_h / 2.0, in_w, in_h, bg="#BEE3F8", border="#2B6CB0", bw=1.8, rx=6.0)
+            _add_text(scene, items, in_lbl, 0, 0, "#1A202C", "Consolas", 9.0, True, (sx, row_cy - in_h / 2.0, in_w, in_h))
+
+            dx = sx + in_w + g1 + dw / 2.0
+            _add_arrow(scene, items, sx + in_w, row_cy, dx - dw / 2.0, row_cy, color="#1A202C", width=1.8)
+
+            # 2) Умова збігу за шаблоном
+            poly = _QPolygonF([
+                _QPointF(dx, row_cy - dh / 2.0),
+                _QPointF(dx + dw / 2.0, row_cy),
+                _QPointF(dx, row_cy + dh / 2.0),
+                _QPointF(dx - dw / 2.0, row_cy),
+            ])
+            it_d = scene.addPolygon(poly, _QPen(_QColor("#B7791F"), 2.0), _QBrush(_QColor("#FEFCBF")))
+            items.append(it_d)
+            _add_text(scene, items, diam_lbl, 0, 0, "#1A202C", "Segoe UI", 9.5, True, (dx - dw / 2.0, row_cy - dh / 2.0, dw, dh))
+
+            # 3) Гілка «Так» праворуч (заміна / видалення)
+            rep_x = dx + dw / 2.0 + g2
+            _add_arrow(scene, items, dx + dw / 2.0, row_cy, rep_x, row_cy, color="#2F855A", width=2.0)
+            _add_text(scene, items, "Так", dx + dw / 2.0 + g2 / 2.0 - 12.0, row_cy - 22.0, "#276749", "Segoe UI", 9.0, True)
+            _add_rect(scene, items, rep_x, row_cy - rep_h / 2.0, rep_w, rep_h, bg="#FEFCBF" if repl == "" else "#C6F6D5",
+                      border="#B7791F" if repl == "" else "#2F855A", bw=1.8, rx=6.0)
+            _add_text(scene, items, rep_lbl, 0, 0, "#1A202C", "Segoe UI", 9.0, True, (rep_x, row_cy - rep_h / 2.0, rep_w, rep_h))
+
+            # 4) Блок результуючого рядка
+            out_x = rep_x + rep_w + g3
+            _add_arrow(scene, items, rep_x + rep_w, row_cy, out_x, row_cy, color="#2F855A", width=2.0)
+            _add_rect(scene, items, out_x, row_cy - out_h / 2.0, out_w, out_h, bg="#C6F6D5", border="#2F855A", bw=1.8, rx=6.0)
+            _add_text(scene, items, out_lbl, 0, 0, "#22543D", "Consolas", 9.0, True, (out_x, row_cy - out_h / 2.0, out_w, out_h))
+
+            # 5) Гілка «Ні» вниз (символ без змін)
+            nc_lbl = "Символ без змін"
+            nc_tw, nc_th = _measure_text(nc_lbl, "Segoe UI", 9.0, True)
+            nc_w, nc_h = max(145.0, nc_tw + 26.0), max(38.0, nc_th + 16.0)
+            nc_y = row_cy + dh / 2.0 + 34.0
+            _add_arrow(scene, items, dx, row_cy + dh / 2.0, dx, nc_y, color="#C53030", width=2.0)
+            _add_text(scene, items, "Ні", dx + 8.0, row_cy + dh / 2.0 + 6.0, "#C53030", "Segoe UI", 9.0, True)
+            _add_rect(scene, items, dx - nc_w / 2.0, nc_y, nc_w, nc_h, bg="#EDF2F7", border="#718096", bw=1.8, rx=6.0)
+            _add_text(scene, items, nc_lbl, 0, 0, "#1A202C", "Segoe UI", 9.0, True, (dx - nc_w / 2.0, nc_y, nc_w, nc_h))
+
+            # 6) Зворотна стрілка знизу від блоку заміни до блоку «без змін» із підписом (наступний символ)
+            ret_start_x = rep_x + rep_w / 2.0
+            ret_start_y = row_cy + rep_h / 2.0
+            ret_mid_y = nc_y + nc_h / 2.0
+            _add_line(scene, items, ret_start_x, ret_start_y, ret_start_x, ret_mid_y, color="#2B6CB0", width=1.8)
+            _add_arrow(scene, items, ret_start_x, ret_mid_y, dx + nc_w / 2.0, ret_mid_y, color="#2B6CB0", width=1.8)
+            next_lbl = "(наступний символ)"
+            nl_w, _ = _measure_text(next_lbl, "Segoe UI", 8.5, False)
+            nl_cx = (dx + nc_w / 2.0 + ret_start_x) / 2.0 - nl_w / 2.0
+            _add_text(scene, items, next_lbl, nl_cx, ret_mid_y + 4.0, "#2B6CB0", "Segoe UI", 8.5, False)
+
+            ny = nc_y + nc_h + 24.0
+        else:
+            ny = _draw_std_flowchart(
+                scene, items, cx, y,
+                top_text=f"re.{func}({repr(pat[:20])})",
+                diamond_text="Збіг знайдено?",
+                yes_text=yes_flow,
+                no_text=f"{tvar} = None",
+                yes_bg="#C6F6D5" if matches else "#EDF2F7",
+                yes_border="#2F855A" if matches else "#718096",
+                no_bg="#FED7D7", no_border="#C53030", no_text_color="#C53030",
+            )
         _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
     def _draw_def_screen(widget, adv, variables, cx, y, meta_info=None):
@@ -35333,15 +36146,148 @@ def _install_screens_01_13_extension():
             _add_text(scene, items, stack_str[:76], 0, 0, "#2B6CB0", "Consolas", 8.5, True, (cx - 285, y, 570, 26))
             y += 34
 
-        yes_flow = f"Повернути {repr(ret_val)}" + (f" → {tvar}" if tvar else "") if ret_val is not None else "return None"
-        ny = _draw_std_flowchart(
-            scene, items, cx, y,
-            top_text=f"Виклик {fname}({c_args})",
-            diamond_text="Є інструкція return?",
-            yes_text=yes_flow[:34],
-            no_text="return None",
-            no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
-        )
+        has_params_call_return = bool(params) and bool(calls) and bool(fdef.get("has_return", ret_expr is not None))
+        if has_params_call_return:
+            # Дві колонки: ліворуч [ ГОЛОВНА ПРОГРАМА ], праворуч [ КАПСУЛА ФУНКЦІЇ: <назва> ]
+            hdr_left = "[ ГОЛОВНА ПРОГРАМА ]"
+            hdr_right = f"[ КАПСУЛА ФУНКЦІЇ: {fname} ]"
+
+            call_txt = f"{fname}({c_args})"
+            assign_txt = f"{tvar} = {repr(ret_val)}" if (tvar and ret_val is not None) else (
+                f"{tvar} = результат" if tvar else (f"Результат: {repr(ret_val)}" if ret_val is not None else "Отримано результат")
+            )
+            if len(assign_txt) > 32:
+                assign_txt = assign_txt[:29] + "..."
+
+            # Вимірювання ширини лівої колонки
+            l_texts = [
+                ("Початок", "Segoe UI", 9.5, True, 36.0),
+                (call_txt, "Consolas", 9.5, True, 44.0),
+                (assign_txt, "Consolas", 9.0, True, 28.0),
+                ("Кінець", "Segoe UI", 9.5, True, 36.0),
+                (hdr_left, "Segoe UI", 9.0, True, 20.0),
+            ]
+            left_w = max(180.0, max(_measure_text(t, fam, sz, bld)[0] + pad for t, fam, sz, bld, pad in l_texts))
+
+            # Дані правої колонки (капсула)
+            in_sec_txt = "ВХІД: " + (", ".join(loc_pairs) if loc_pairs else ", ".join(params))
+            body_steps = fdef.get("body_steps") or []
+            ret_step_txt = f"return {ret_expr}" + (f" → {repr(ret_val)}" if ret_val is not None else "")
+            if len(ret_step_txt) > 36:
+                ret_step_txt = ret_step_txt[:33] + "..."
+
+            r_candidates = [
+                _measure_text(hdr_right, "Segoe UI", 9.0, True)[0] + 24.0,
+                _measure_text(in_sec_txt, "Consolas", 9.0, True)[0] + 36.0,
+                _measure_text(ret_step_txt, "Consolas", 9.0, True)[0] + 52.0,
+            ]
+            for st_s in body_steps[:5]:
+                st_disp = st_s if len(st_s) <= 36 else st_s[:33] + "..."
+                r_candidates.append(_measure_text(st_disp, "Consolas", 8.8, False)[0] + 52.0)
+            right_w = max(235.0, max(r_candidates))
+
+            # Подвійні стрілки між колонками
+            arg_lbl = f"аргументи ({c_args})"
+            if len(arg_lbl) > 28:
+                arg_lbl = arg_lbl[:25] + "..."
+            res_lbl = f"результат ({repr(ret_val)})" if ret_val is not None else f"результат ({ret_expr})"
+            if len(res_lbl) > 28:
+                res_lbl = res_lbl[:25] + "..."
+            gap_w = max(120.0, _measure_text(arg_lbl, "Segoe UI", 8.5, True)[0] + 28.0,
+                        _measure_text(res_lbl, "Segoe UI", 8.5, True)[0] + 28.0)
+
+            tot_cols_w = left_w + gap_w + right_w
+            lx_col = cx - tot_cols_w / 2.0
+            rx_col = lx_col + left_w + gap_w
+
+            # Заголовки колонок
+            _add_text(scene, items, hdr_left, 0, 0, "#2D3748", "Segoe UI", 9.0, True, (lx_col, y, left_w, 22))
+            _add_text(scene, items, hdr_right, 0, 0, "#2B6CB0", "Segoe UI", 9.0, True, (rx_col, y, right_w, 22))
+            col_y = y + 28.0
+
+            # Права колонка: ВХІД + тіло + return
+            in_h = max(32.0, _measure_text(in_sec_txt, "Consolas", 9.0, True)[1] + 14.0)
+            step_h = 32.0
+            step_gap = 16.0
+            ret_h = max(34.0, _measure_text(ret_step_txt, "Consolas", 9.0, True)[1] + 14.0)
+
+            # Ліва колонка Y-позиції (вирівняні з капсулою)
+            h_start, h_call, h_assign, h_end = 34.0, 42.0, 38.0, 34.0
+            v_gap_l = 22.0
+            y_start_b = col_y
+            y_call_b = y_start_b + h_start + v_gap_l
+
+            # Верх капсули вирівняний так, щоб ВХІД був на рівні блоку виклику
+            cap_y = y_call_b - 6.0
+            y_in_sec = cap_y
+            cur_ry = y_in_sec + in_h + 18.0
+            step_rects = []
+            for st_s in body_steps[:5]:
+                st_disp = st_s if len(st_s) <= 36 else st_s[:33] + "..."
+                sh = max(step_h, _measure_text(st_disp, "Consolas", 8.8, False)[1] + 12.0)
+                step_rects.append((st_disp, cur_ry, sh))
+                cur_ry += sh + step_gap
+            y_ret_b = max(cur_ry, y_call_b + h_call + 24.0)
+            cap_h = (y_ret_b + ret_h + 14.0) - cap_y
+
+            # Ліва колонка: присвоєння результату на рівні return
+            y_assign_b = y_ret_b + (ret_h - h_assign) / 2.0
+            y_end_b = y_assign_b + h_assign + v_gap_l
+
+            # Малювання лівої колонки
+            _add_rect(scene, items, lx_col + (left_w - 130.0) / 2.0, y_start_b, 130.0, h_start, bg="#EDF2F7", border="#4A5568", bw=1.6, rx=16.0)
+            _add_text(scene, items, "Початок", 0, 0, "#1A202C", "Segoe UI", 9.5, True, (lx_col, y_start_b, left_w, h_start))
+            _add_arrow(scene, items, lx_col + left_w / 2.0, y_start_b + h_start, lx_col + left_w / 2.0, y_call_b, color="#1A202C", width=1.8)
+
+            _add_subprogram_rect(scene, items, lx_col, y_call_b, left_w, h_call, bg="#EBF8FF", border="#2B6CB0", bw=1.8)
+            _add_text(scene, items, call_txt, 0, 0, "#1A202C", "Consolas", 9.5, True, (lx_col + 10.0, y_call_b, left_w - 20.0, h_call))
+            _add_arrow(scene, items, lx_col + left_w / 2.0, y_call_b + h_call, lx_col + left_w / 2.0, y_assign_b, color="#1A202C", width=1.8)
+
+            _add_rect(scene, items, lx_col, y_assign_b, left_w, h_assign, bg="#C6F6D5", border="#2F855A", bw=1.8, rx=4.0)
+            _add_text(scene, items, assign_txt, 0, 0, "#22543D", "Consolas", 9.0, True, (lx_col, y_assign_b, left_w, h_assign))
+            _add_arrow(scene, items, lx_col + left_w / 2.0, y_assign_b + h_assign, lx_col + left_w / 2.0, y_end_b, color="#1A202C", width=1.8)
+
+            _add_rect(scene, items, lx_col + (left_w - 130.0) / 2.0, y_end_b, 130.0, h_end, bg="#EDF2F7", border="#4A5568", bw=1.6, rx=16.0)
+            _add_text(scene, items, "Кінець", 0, 0, "#1A202C", "Segoe UI", 9.5, True, (lx_col, y_end_b, left_w, h_end))
+
+            # Малювання правої колонки (Капсула функції)
+            _add_rect(scene, items, rx_col, cap_y, right_w, cap_h, bg="#F7FAFC", border="#2B6CB0", bw=2.0, rx=14.0)
+            _add_rect(scene, items, rx_col, y_in_sec, right_w, in_h, bg="#BEE3F8", border="#2B6CB0", bw=1.6, rx=10.0)
+            _add_text(scene, items, in_sec_txt, 0, 0, "#1A202C", "Consolas", 9.0, True, (rx_col + 8.0, y_in_sec, right_w - 16.0, in_h))
+
+            prev_ry = y_in_sec + in_h
+            inner_w = right_w - 32.0
+            inner_x = rx_col + 16.0
+            for st_disp, sy_b, sh in step_rects:
+                _add_arrow(scene, items, rx_col + right_w / 2.0, prev_ry, rx_col + right_w / 2.0, sy_b, color="#2B6CB0", width=1.6)
+                _add_rect(scene, items, inner_x, sy_b, inner_w, sh, bg="#FFFFFF", border="#4A5568", bw=1.4, rx=4.0)
+                _add_text(scene, items, st_disp, 0, 0, "#1A202C", "Consolas", 8.8, False, (inner_x, sy_b, inner_w, sh))
+                prev_ry = sy_b + sh
+
+            _add_arrow(scene, items, rx_col + right_w / 2.0, prev_ry, rx_col + right_w / 2.0, y_ret_b, color="#B7791F", width=1.8)
+            _add_rect(scene, items, inner_x, y_ret_b, inner_w, ret_h, bg="#FEFCBF", border="#B7791F", bw=1.8, rx=6.0)
+            _add_text(scene, items, ret_step_txt, 0, 0, "#1A202C", "Consolas", 9.0, True, (inner_x, y_ret_b, inner_w, ret_h))
+
+            # Подвійні стрілки між колонками
+            arr1_y = y_call_b + h_call / 2.0
+            _add_double_arrow(scene, items, lx_col + left_w, arr1_y, rx_col, arr1_y, color="#2B6CB0", width=1.6)
+            _add_text(scene, items, arg_lbl, 0, 0, "#2B6CB0", "Segoe UI", 8.5, True, (lx_col + left_w, arr1_y - 24.0, gap_w, 20.0))
+
+            arr2_y = y_assign_b + h_assign / 2.0
+            _add_double_arrow(scene, items, rx_col, arr2_y, lx_col + left_w, arr2_y, color="#2F855A", width=1.6)
+            _add_text(scene, items, res_lbl, 0, 0, "#276749", "Segoe UI", 8.5, True, (lx_col + left_w, arr2_y - 24.0, gap_w, 20.0))
+
+            ny = max(y_end_b + h_end, cap_y + cap_h) + 18.0
+        else:
+            yes_flow = f"Повернути {repr(ret_val)}" + (f" → {tvar}" if tvar else "") if ret_val is not None else "return None"
+            ny = _draw_std_flowchart(
+                scene, items, cx, y,
+                top_text=f"Виклик {fname}({c_args})",
+                diamond_text="Є інструкція return?",
+                yes_text=yes_flow[:34],
+                no_text="return None",
+                no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
+            )
         _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
     def _draw_lambda_screen(widget, adv, variables, cx, y, meta_info=None):
@@ -35353,10 +36299,14 @@ def _install_screens_01_13_extension():
         in_var = adv.get("in_var", "items")
         out_var = adv.get("out_var", "result")
 
+        is_sort_key_lam = bool(adv.get("is_sort_key_lambda", False))
+        sort_rev = bool(adv.get("reverse", False))
         in_vals = variables.get(in_var)
+        if is_sort_key_lam and ho_func == "sort" and adv.get("in_init_vals"):
+            in_vals = adv.get("in_init_vals")
         if not isinstance(in_vals, (list, tuple)) or not in_vals:
-            in_vals = [1, 2, 3, 4]
-        out_vals = variables.get(out_var)
+            in_vals = adv.get("in_init_vals") or [1, 2, 3, 4]
+        out_vals = variables.get(out_var) if not (is_sort_key_lam and ho_func == "sort") else None
         fn = None
         try:
             fn = eval(adv.get("lambda_fn", f"lambda {l_params}: {l_body}"))
@@ -35367,7 +36317,7 @@ def _install_screens_01_13_extension():
             if fn:
                 try:
                     if ho_func == "filter": out_vals = [v for v in in_vals if fn(v)]
-                    elif ho_func == "sorted": out_vals = sorted(in_vals, key=fn)
+                    elif ho_func in ("sorted", "sort"): out_vals = sorted(in_vals, key=fn, reverse=sort_rev)
                     else: out_vals = [fn(v) for v in in_vals]
                 except Exception:
                     out_vals = list(in_vals)
@@ -35437,16 +36387,136 @@ def _install_screens_01_13_extension():
             yes_t = f"λ({act_in}) = {out_v}"
             diam_t = f"Є наступний {l_params}?"
 
-        ny = _draw_std_flowchart(
-            scene, items, cx, y,
-            top_text=call_str,
-            diamond_text=diam_t,
-            yes_text=yes_t,
-            no_text=str(list(out_vals)[:6]),
-            top_bg="#E9D8FD", top_border="#6B46C1", top_rx=12,
-            no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
-            loop_back=True,
-        )
+        if is_sort_key_lam:
+            pipe_in = list(in_vals)[:6]
+            pipe_keys = []
+            for el in pipe_in:
+                try:
+                    kv = fn(el) if fn else el
+                except Exception:
+                    kv = el
+                pipe_keys.append(kv)
+            try:
+                sorted_pairs = sorted(zip(pipe_in, pipe_keys), key=lambda p: p[1], reverse=sort_rev)
+            except Exception:
+                sorted_pairs = list(zip(pipe_in, pipe_keys))
+            pipe_out = [p[0] for p in sorted_pairs]
+
+            # Розрахунок ширини кожної колонки через QFontMetrics
+            col_ws = []
+            in_lbls = [repr(v) for v in pipe_in]
+            lam_lbls = [f"λ({repr(v)})" for v in pipe_in]
+            key_lbls = [f"ключ: {repr(kv)}" for kv in pipe_keys]
+            out_lbls = [repr(v) for v in pipe_out]
+
+            for il, ll, kl, ol in zip(in_lbls, lam_lbls, key_lbls, out_lbls):
+                w_col = max(
+                    76.0,
+                    _measure_text(il, "Consolas", 9.0, True)[0] + 22.0,
+                    _measure_text(ll, "Consolas", 8.8, True)[0] + 24.0,
+                    _measure_text(kl, "Consolas", 8.8, True)[0] + 22.0,
+                    _measure_text(ol, "Consolas", 9.0, True)[0] + 22.0,
+                )
+                col_ws.append(w_col)
+
+            col_gap = 16.0
+            inner_cols_w = sum(col_ws) + col_gap * max(0, len(col_ws) - 1)
+            box_pad_x = 18.0
+            frame_w = max(260.0, inner_cols_w + 2 * box_pad_x)
+            frame_x = cx - frame_w / 2.0
+
+            # 1) Верхня рамка «Вхідний список:» із капсулами елементів
+            in_title = f"Вхідний список ({in_var}):" if in_var else "Вхідний список:"
+            in_frame_h = 68.0
+            _add_rect(scene, items, frame_x, y, frame_w, in_frame_h, bg="#F7FAFC", border="#2B6CB0", bw=1.8, rx=8.0)
+            _add_text(scene, items, in_title, frame_x + 12.0, y + 5.0, "#2B6CB0", "Segoe UI", 9.0, True)
+
+            col_cxs = []
+            cur_cx = cx - inner_cols_w / 2.0
+            pill_h = 30.0
+            pill_y = y + 29.0
+            for cw_i, il in zip(col_ws, in_lbls):
+                col_cxs.append(cur_cx + cw_i / 2.0)
+                _add_rect(scene, items, cur_cx, pill_y, cw_i, pill_h, bg="#BEE3F8", border="#2B6CB0", bw=1.5, rx=12.0)
+                _add_text(scene, items, il, 0, 0, "#1A202C", "Consolas", 9.0, True, (cur_cx, pill_y, cw_i, pill_h))
+                cur_cx += cw_i + col_gap
+
+            # 2) Стрілки вниз у мікро-вузли λ із подвійною рамкою
+            lam_y = y + in_frame_h + 26.0
+            lam_h = 38.0
+            for ccx, cw_i, ll in zip(col_cxs, col_ws, lam_lbls):
+                _add_arrow(scene, items, ccx, y + in_frame_h, ccx, lam_y, color="#6B46C1", width=1.6)
+                _add_double_rect(scene, items, ccx - cw_i / 2.0, lam_y, cw_i, lam_h, bg="#E9D8FD", border="#6B46C1", bw=1.6, rx=8.0)
+                _add_text(scene, items, ll, 0, 0, "#1A202C", "Consolas", 8.8, True, (ccx - cw_i / 2.0, lam_y, cw_i, lam_h))
+
+            # Праворуч виноска «Мікро-вузол лямбда-виразу»
+            if col_cxs:
+                last_right = col_cxs[-1] + col_ws[-1] / 2.0
+                callout_txt = "Мікро-вузол лямбда-виразу"
+                co_tw, co_th = _measure_text(callout_txt, "Segoe UI", 8.5, True)
+                co_w, co_h = co_tw + 18.0, co_th + 12.0
+                co_x = last_right + 20.0
+                co_y = lam_y + (lam_h - co_h) / 2.0
+                _add_line(scene, items, last_right, lam_y + lam_h / 2.0, co_x, lam_y + lam_h / 2.0, color="#6B46C1", width=1.4, dash=True)
+                _add_rect(scene, items, co_x, co_y, co_w, co_h, bg="#FAF5FF", border="#6B46C1", bw=1.2, rx=6.0, dash=True)
+                _add_text(scene, items, callout_txt, 0, 0, "#553C9A", "Segoe UI", 8.5, True, (co_x, co_y, co_w, co_h))
+
+            # 3) Стрілки вниз у блоки «ключ: <значення>»
+            key_y = lam_y + lam_h + 24.0
+            key_h = 34.0
+            for ccx, cw_i, kl in zip(col_cxs, col_ws, key_lbls):
+                _add_arrow(scene, items, ccx, lam_y + lam_h, ccx, key_y, color="#B7791F", width=1.6)
+                _add_rect(scene, items, ccx - cw_i / 2.0, key_y, cw_i, key_h, bg="#FEFCBF", border="#B7791F", bw=1.5, rx=5.0)
+                _add_text(scene, items, kl, 0, 0, "#1A202C", "Consolas", 8.8, True, (ccx - cw_i / 2.0, key_y, cw_i, key_h))
+
+            # 4) Збірна горизонтальна лінія
+            collect_y = key_y + key_h + 16.0
+            for ccx in col_cxs:
+                _add_line(scene, items, ccx, key_y + key_h, ccx, collect_y, color="#4A5568", width=1.6)
+            if len(col_cxs) > 1:
+                _add_line(scene, items, col_cxs[0], collect_y, col_cxs[-1], collect_y, color="#4A5568", width=1.8)
+
+            # 5) Блок «Сортування за ключами:» із ланцюжком порівняння ключів
+            cmp_op = " ≥ " if sort_rev else " ≤ "
+            chain_str = cmp_op.join(repr(p[1]) for p in sorted_pairs)
+            sort_hdr = "Сортування за ключами:"
+            s_tw1, s_th1 = _measure_text(sort_hdr, "Segoe UI", 9.0, True)
+            s_tw2, s_th2 = _measure_text(chain_str, "Consolas", 9.0, True)
+            sort_w = max(frame_w * 0.72, s_tw1 + 32.0, s_tw2 + 32.0)
+            sort_h = s_th1 + s_th2 + 18.0
+            sort_y = collect_y + 20.0
+            _add_arrow(scene, items, cx, collect_y, cx, sort_y, color="#4A5568", width=1.8)
+            _add_rect(scene, items, cx - sort_w / 2.0, sort_y, sort_w, sort_h, bg="#EDF2F7", border="#4A5568", bw=1.8, rx=6.0)
+            _add_text(scene, items, sort_hdr, 0, 0, "#2D3748", "Segoe UI", 9.0, True, (cx - sort_w / 2.0, sort_y + 4.0, sort_w, s_th1 + 4.0))
+            _add_text(scene, items, chain_str, 0, 0, "#1A202C", "Consolas", 9.0, True, (cx - sort_w / 2.0, sort_y + s_th1 + 8.0, sort_w, s_th2 + 6.0))
+
+            # 6) Нижня рамка «Результат:» із відсортованими капсулами
+            res_y = sort_y + sort_h + 22.0
+            res_frame_h = 68.0
+            _add_arrow(scene, items, cx, sort_y + sort_h, cx, res_y, color="#2F855A", width=1.8)
+            res_title = f"Результат ({out_var}):" if out_var else "Результат:"
+            _add_rect(scene, items, frame_x, res_y, frame_w, res_frame_h, bg="#F0FFF4", border="#2F855A", bw=1.8, rx=8.0)
+            _add_text(scene, items, res_title, frame_x + 12.0, res_y + 5.0, "#276749", "Segoe UI", 9.0, True)
+
+            cur_cx = cx - inner_cols_w / 2.0
+            res_pill_y = res_y + 29.0
+            for cw_i, ol in zip(col_ws, out_lbls):
+                _add_rect(scene, items, cur_cx, res_pill_y, cw_i, pill_h, bg="#C6F6D5", border="#2F855A", bw=1.5, rx=12.0)
+                _add_text(scene, items, ol, 0, 0, "#1A202C", "Consolas", 9.0, True, (cur_cx, res_pill_y, cw_i, pill_h))
+                cur_cx += cw_i + col_gap
+
+            ny = res_y + res_frame_h + 16.0
+        else:
+            ny = _draw_std_flowchart(
+                scene, items, cx, y,
+                top_text=call_str,
+                diamond_text=diam_t,
+                yes_text=yes_t,
+                no_text=str(list(out_vals)[:6]),
+                top_bg="#E9D8FD", top_border="#6B46C1", top_rx=12,
+                no_bg="#EDF2F7", no_border="#718096", no_text_color="#1A202C",
+                loop_back=True,
+            )
         _draw_events_process_panel(scene, items, cx, ny + 6, variables, meta_info)
 
     def _draw_param_grid(scene, items, gx, gy, params_list, title_color="#276749"):
