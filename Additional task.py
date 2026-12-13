@@ -2994,23 +2994,24 @@ print("Remaining numbers:", numbers)
         except Exception:
             pass
 
-    pp_untitled = os.path.join(pp_dir, "untitled.py")
-    if not os.path.exists(pp_untitled):
+    pp_arrays = os.path.join(pp_dir, "arrays_demo.py")
+    if not os.path.exists(pp_arrays):
         try:
-            with open(pp_untitled, "w", encoding="utf-8") as f:
-                f.write("""n = int(input("Enter number of elements: "))
-arr = []
-for i in range(n):
-    val = int(input(f"Enter element {i + 1}: "))
-    arr.append(val)
-print("Original array:", arr)
-for i in range(len(arr)):
-    arr[i] = arr[i] * 2
-print("Doubled array:", arr)
-if arr:
-    removed = arr.pop()
-    print("Popped element:", removed)
-print("Final array:", arr)
+            with open(pp_arrays, "w", encoding="utf-8") as f:
+                f.write("""def transform_array(values):
+    if not values:
+        return [], None
+    doubled = [v * 2 for v in values]
+    removed = doubled.pop()
+    return doubled, removed
+
+
+if __name__ == "__main__":
+    arr = [4, 9, 2, 12, 7]
+    final_arr, removed_item = transform_array(arr)
+    print("Original array:", arr)
+    print("Popped element:", removed_item)
+    print("Final array:", final_arr)
 """)
         except Exception:
             pass
@@ -33809,10 +33810,13 @@ class FullLineCompletionEngine:
         return "python"
 
     @staticmethod
-    def _extract_python_context(code: str, cursor_line: int) -> dict:
+    def _extract_python_context(code: str, cursor_line: int, filepath: str = "") -> dict:
         ctx = {
             "vars": [],
+            "local_vars": [],
             "lists": [],
+            "matrices": [],
+            "tuples": [],
             "dicts": [],
             "sets": [],
             "strings": [],
@@ -33828,25 +33832,66 @@ class FullLineCompletionEngine:
             "class_init_params": {},
             "class_methods": {},
             "var_types": {},
+            "list_elem_types": {},
             "current_class": None,
             "current_init_params": [],
             "current_assigned_self": set(),
+            "prev_line": "",
         }
         all_lines = code.splitlines()
         before_lines = all_lines[: max(0, cursor_line - 1)]
         text_before = "\n".join(before_lines)
+        for bl in reversed(before_lines):
+            if bl.strip():
+                ctx["prev_line"] = bl
+                break
 
+        local_import_mods = []
         for line in all_lines:
             s = line.strip()
             if s.startswith("import "):
                 for part in s[7:].split(","):
-                    ctx["imports"].add(part.strip().split(" as ")[0].split(".")[0])
+                    m_tok = part.strip().split(" as ")[0].split(".")[0]
+                    ctx["imports"].add(m_tok)
+                    local_import_mods.append(m_tok)
             elif s.startswith("from ") and " import " in s:
-                mod = s[5:].split(" import ")[0].strip()
+                mod = s[5:].split(" import ")[0].strip().lstrip(".")
                 ctx["imports"].add(mod)
+                if mod:
+                    local_import_mods.append(mod.split(".")[0])
                 names = s.split(" import ", 1)[1]
                 for part in names.split(","):
                     ctx["imports"].add(part.strip().split(" as ")[0])
+
+        # Міжфайловий контекст: підтягуємо класи та функції з локальних імпортованих .py файлів поруч
+        if filepath and local_import_mods:
+            base_dir = os.path.dirname(filepath)
+            for mod_name in dict.fromkeys(local_import_mods):
+                cand_py = os.path.join(base_dir, f"{mod_name}.py")
+                if os.path.isfile(cand_py) and os.path.abspath(cand_py) != os.path.abspath(filepath):
+                    try:
+                        if os.path.getsize(cand_py) <= 200_000:
+                            with open(cand_py, "r", encoding="utf-8", errors="ignore") as _ef:
+                                ext_txt = _ef.read()
+                            ext_cms = list(re.finditer(r'^([ \t]*)class\s+([A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:', ext_txt, re.MULTILINE))
+                            for e_i, e_cm in enumerate(ext_cms):
+                                ec_name = e_cm.group(2)
+                                ec_par = (e_cm.group(3) or "").split(",")[0].strip()
+                                if ec_name not in ctx["class_defs"]:
+                                    ctx["class_defs"].append(ec_name)
+                                ctx["class_parents"][ec_name] = ec_par if (ec_par and ec_par.lower() != "object") else ""
+                                eb_end = ext_cms[e_i + 1].start() if e_i + 1 < len(ext_cms) else len(ext_txt)
+                                eb_slice = ext_txt[e_cm.end():eb_end]
+                                e_init = re.search(r'def\s+__init__\s*\(\s*self\s*(?:,\s*([^)]*))?\)', eb_slice)
+                                if e_init:
+                                    rp = (e_init.group(1) or "").strip()
+                                    ctx["class_init_params"][ec_name] = [p.split("=")[0].split(":")[0].strip() for p in rp.split(",") if p.strip() and not p.strip().startswith("*")]
+                                ctx["class_methods"][ec_name] = [(mm.group(1), mm.group(2).strip()) for mm in re.finditer(r'^\s+def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)', eb_slice, re.MULTILINE)]
+                            for ef in re.finditer(r'^def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)', ext_txt, re.MULTILINE):
+                                e_args = [a.strip().split(":")[0].split("=")[0].strip() for a in ef.group(2).split(",") if a.strip() and a.strip() != "self"]
+                                ctx["funcs"].append((ef.group(1), e_args))
+                    except Exception:
+                        pass
 
         # Завжди витягаємо ієрархію класів, параметри __init__ і методи regex-ом (працює навіть при неповному синтаксисі)
         class_matches = list(re.finditer(
@@ -33896,18 +33941,68 @@ class FullLineCompletionEngine:
                     for sm in re.finditer(r'\bself\.([A-Za-z_]\w*)\s*=', init_body):
                         ctx["current_assigned_self"].add(sm.group(1))
 
-        # Витягуємо типи змінних (var = ClassName(...)), множини (set) та рядки (str) з коду вище
+        # Витягуємо типи змінних (var = ClassName(...)), списки об'єктів, матриці, кортежі, множини, рядки, цикли та анотації
         for m_asg in re.finditer(r'^[ \t]*([A-Za-z_]\w*)\s*=\s*(.+)$', text_before, re.MULTILINE):
             vn, rhs = m_asg.group(1), m_asg.group(2).strip()
             m_inst = re.match(r'^([A-Za-z_]\w*)\s*\(', rhs)
             if m_inst and m_inst.group(1) in ctx["class_defs"]:
                 ctx["var_types"][vn] = m_inst.group(1)
+            if rhs.startswith("["):
+                if vn not in ctx["lists"]:
+                    ctx["lists"].append(vn)
+                if rhs.startswith("[["):
+                    if vn not in ctx["matrices"]:
+                        ctx["matrices"].append(vn)
+                # Визначення типу елементів списку (напр. pets = [Dog(...), Cat(...)])
+                m_el = re.search(r'\[\s*([A-Za-z_]\w*)\s*\(', rhs)
+                if m_el and m_el.group(1) in ctx["class_defs"]:
+                    el_cls = m_el.group(1)
+                    ctx["list_elem_types"][vn] = ctx["class_parents"].get(el_cls) or el_cls
+            elif rhs.startswith("tuple(") or (rhs.startswith("(") and "," in rhs):
+                if vn not in ctx["tuples"]:
+                    ctx["tuples"].append(vn)
             if rhs.startswith("set(") or (rhs.startswith("{") and ":" not in rhs and rhs != "{}"):
                 if vn not in ctx["sets"]:
                     ctx["sets"].append(vn)
             if rhs.startswith(('"', "'", 'f"', "f'", 'r"', "r'")):
                 if vn not in ctx["strings"]:
                     ctx["strings"].append(vn)
+
+        # Виведення типу ітератора в циклах for pet in pets:
+        for m_for in re.finditer(r'^[ \t]*for\s+([A-Za-z_]\w*)\s+in\s+([A-Za-z_]\w*)\s*:', text_before, re.MULTILINE):
+            it_v, src_l = m_for.group(1), m_for.group(2)
+            if src_l in ctx["list_elem_types"]:
+                ctx["var_types"][it_v] = ctx["list_elem_types"][src_l]
+
+        # Локальна область видимості (поточна функція + типові анотації параметрів)
+        def_matches = list(re.finditer(r'^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)', text_before, re.MULTILINE))
+        if def_matches:
+            last_def = def_matches[-1]
+            def_indent = len(last_def.group(1).expandtabs(4))
+            def_body = text_before[last_def.end():]
+            raw_sig = last_def.group(3)
+            loc_vars = []
+            for p_raw in raw_sig.split(","):
+                p_clean = p_raw.strip()
+                if not p_clean or p_clean == "self":
+                    continue
+                if ":" in p_clean:
+                    pn, pt = p_clean.split(":", 1)
+                    pn = pn.strip()
+                    pt = pt.split("=")[0].strip()
+                    if pt in ctx["class_defs"]:
+                        ctx["var_types"][pn] = pt
+                else:
+                    pn = p_clean.split("=")[0].strip()
+                if pn and pn not in loc_vars:
+                    loc_vars.append(pn)
+            for m_la in re.finditer(r'^[ \t]+([A-Za-z_]\w*)\s*=', def_body, re.MULTILINE):
+                lv = m_la.group(1)
+                if lv not in loc_vars:
+                    loc_vars.append(lv)
+            ctx["local_vars"] = loc_vars
+            ctx["in_func"] = last_def.group(2)
+            ctx["func_args"] = loc_vars[:6]
 
         try:
             tree = ast.parse(code)
@@ -33986,7 +34081,7 @@ class FullLineCompletionEngine:
                 return sugg, None
             return "", None
 
-        ctx = cls._extract_python_context(code, cursor_line)
+        ctx = cls._extract_python_context(code, cursor_line, filepath=filepath)
         cands = cls._suggest_python_candidates(line_prefix, ctx, multiline, line_suffix=line_suffix)
         if not cands:
             sugg, auto_imp = cls._suggest_python(line_prefix, ctx, multiline, line_suffix=line_suffix)
@@ -34016,8 +34111,6 @@ class FullLineCompletionEngine:
         if not line_prefix:
             return []
         stripped = line_prefix.lstrip()
-        if not stripped:
-            return []
         indent = line_prefix[: len(line_prefix) - len(stripped)]
         indent_len = len(indent.expandtabs(4))
         suf_stripped = (line_suffix or "").strip()
@@ -34032,34 +34125,151 @@ class FullLineCompletionEngine:
         dicts = ctx.get("dicts") or []
         sets = ctx.get("sets") or []
         lists = ctx.get("lists") or []
+        matrices = ctx.get("matrices") or []
+        tuples = ctx.get("tuples") or []
         strings = ctx.get("strings") or []
+        local_vars = ctx.get("local_vars") or []
         str_var = strings[0] if strings else "text"
         list_var = lists[0] if lists else (ctx["vars"][0] if ctx["vars"] else "items")
+        dict_var = dicts[0] if dicts else "data"
+        active_var = local_vars[-1] if local_vars else (ctx["vars"][-1] if ctx["vars"] else "x")
+
+        # 0. PyCharm-style покроковий Next-Line Chain (Tab -> Enter -> Tab -> Enter) на порожньому рядку з відступом
+        if not stripped and indent_len > 0 and not suf_stripped:
+            prev_ln = ctx.get("prev_line") or ""
+            prev_s = prev_ln.strip()
+            prev_ind = len(prev_ln[: len(prev_ln) - len(prev_ln.lstrip())].expandtabs(4))
+            cur_c = ctx.get("current_class")
+
+            # 0a. Рядок одразу після двокрапки (indent_len > prev_ind)
+            if prev_s.endswith(":") and indent_len > prev_ind:
+                m_wo = re.match(r"^with\s+open\([^)]*\)\s+as\s+([A-Za-z_]\w*)\s*:$", prev_s)
+                if m_wo:
+                    fv = m_wo.group(1)
+                    return [(f"content = {fv}.read()", None, ""), (f"lines = {fv}.readlines()", None, "")]
+
+                m_cls_p = re.match(r"^class\s+([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)\s*:$", prev_s)
+                if m_cls_p and m_cls_p.group(2) in class_defs:
+                    cur_cn, par = m_cls_p.group(1), m_cls_p.group(2)
+                    par_params = class_init_params.get(par, [])
+                    # Шукаємо сусідній дочірній клас того ж батька (як Developer -> Programmer у PyCharm)
+                    sib_params = None
+                    for c_other in reversed(class_defs):
+                        if c_other != cur_cn and class_parents.get(c_other) == par and class_init_params.get(c_other):
+                            sib_params = class_init_params[c_other]
+                            break
+                    out_cands = []
+                    if sib_params and sib_params != par_params:
+                        sig_sib = f"self, {', '.join(sib_params)}"
+                        out_cands.append((f"def __init__({sig_sib}):", None, "inherit"))
+                    sig_par = f"self, {', '.join(par_params)}" if par_params else "self"
+                    out_cands.append((f"def __init__({sig_par}):", None, "inherit"))
+                    return out_cands
+
+                m_cls_s = re.match(r"^class\s+([A-Za-z_]\w*)\s*:$", prev_s)
+                if m_cls_s:
+                    return [("def __init__(self, name):", None, "standalone")]
+
+                m_def_init = re.match(r"^def\s+__init__\s*\(\s*self\s*(?:,\s*([^)]*))?\)\s*:$", prev_s)
+                if m_def_init:
+                    if cur_c and cur_c[1] and cur_c[1] in class_defs:
+                        p_str = ", ".join(class_init_params.get(cur_c[1], []))
+                        return [(f"super().__init__({p_str})", None, "inherit")]
+                    raw_p = (m_def_init.group(1) or "").strip()
+                    p0 = raw_p.split(",")[0].split("=")[0].split(":")[0].strip() if raw_p else ""
+                    if p0:
+                        return [(f"self.{p0} = {p0}", None, "standalone")]
+
+                m_def_m = re.match(r"^def\s+([A-Za-z_]\w*)\s*\(\s*self[^)]*\)\s*:$", prev_s)
+                if m_def_m and cur_c:
+                    mname = m_def_m.group(1)
+                    c_par = cur_c[1]
+                    if c_par and c_par in class_defs:
+                        par_m_names = [m[0] for m in class_methods.get(c_par, [])]
+                        if mname in par_m_names:
+                            p_list = ctx.get("current_init_params") or class_init_params.get(c_par, [])
+                            f_attr = p_list[0] if p_list else "name"
+                            return [
+                                (f"return super().{mname}()", None, "inherit"),
+                                (f'return f"{{self.{f_attr}}}"', None, "inherit"),
+                            ]
+
+                m_for_ln = re.match(r"^for\s+([A-Za-z_]\w*)\s+in\s+(.+):$", prev_s)
+                if m_for_ln:
+                    fv, fsrc = m_for_ln.group(1), m_for_ln.group(2).strip()
+                    if matrices and fv == "i" and f"len({matrices[0]})" in fsrc:
+                        return [(f"for j in range(len({matrices[0]}[i])):", None, "")]
+                    if fv in var_types:
+                        v_cls = var_types[fv]
+                        m_list = class_methods.get(v_cls, [])
+                        pub_m = next((m[0] for m in m_list if not m[0].startswith("__")), None)
+                        if pub_m:
+                            return [(f"print({fv}.{pub_m}())", None, "")]
+                    return [(f"print({fv})", None, "")]
+
+                if prev_s.startswith("except") and " as " in prev_s:
+                    ev = prev_s.split(" as ")[-1].rstrip(":").strip()
+                    return [(f'print(f"Помилка: {{{ev}}}")', None, "")]
+
+                if prev_s.startswith(("def ", "async def ")):
+                    return [(f"return {active_var}", None, ""), ("pass", None, "")]
+
+            # 0b. Покрокове продовження всередині класу (навіть коли prev_line НЕ закінчується на ':')
+            if cur_c and indent_len > cur_c[2]:
+                c_name, c_parent, cls_ind, c_meths = cur_c
+                is_inh = bool(c_parent and c_parent in class_defs)
+                assigned = ctx.get("current_assigned_self") or set()
+                cur_init_p = ctx.get("current_init_params") or []
+                par_init_p = set(class_init_params.get(c_parent, [])) if is_inh else set()
+
+                # Усередині тіла методу __init__ (відступ >= cls_ind + 8): наступний self.param = param
+                if indent_len >= cls_ind + 8 and ctx.get("in_func") == "__init__":
+                    for p in cur_init_p:
+                        if p not in assigned and (not is_inh or p not in par_init_p):
+                            return [(f"self.{p} = {p}", None, "inherit" if is_inh else "standalone")]
+                    if not is_inh and class_defs:
+                        other_c = next((c for c in class_defs if c != c_name), "")
+                        if other_c:
+                            col_n = f"{other_c.lower()}s"
+                            if col_n not in assigned:
+                                return [(f"self.{col_n} = []", None, "standalone")]
+
+                # На рівні тіла класу (відступ == cls_ind + 4): наступний метод (def work(self): або def add_...)
+                if indent_len == cls_ind + 4:
+                    if is_inh:
+                        par_meths = class_methods.get(c_parent, [])
+                        missing = [m for m in par_meths if m[0] not in c_meths and not m[0].startswith("__")]
+                        if missing:
+                            return [(f"def {m[0]}({m[1] or 'self'}):", None, "inherit") for m in missing]
+                    else:
+                        if "__init__" not in c_meths:
+                            return [("def __init__(self, name):", None, "standalone")]
+                        other_c = next((c for c in class_defs if c != c_name), "")
+                        if other_c:
+                            ev = other_c.lower()
+                            add_m = f"add_{ev}"
+                            if add_m not in c_meths:
+                                return [(f"def {add_m}(self, {ev}):", None, "standalone")]
+            return []
+
+        if not stripped:
+            return []
 
         cands = []
 
-        # 1. ООП-альтернативи: Успадкування (is-a) vs Окремий клас (has-a)
+        # 1. ООП-альтернативи: Успадкування (is-a) vs Окремий клас (has-a) — покроковий 1-рядковий заголовок як у PyCharm
         if class_defs and not suf_stripped:
             parent_cls = base_classes[0] if base_classes else class_defs[0]
             all_parents = base_classes + [c for c in class_defs if c not in base_classes]
             has_standalone_already = len(base_classes) >= 2
             ready_for_standalone = (child_counts.get(parent_cls, 0) >= 2 and not has_standalone_already)
 
-            def _init_stub(par: str) -> str:
-                p_list = class_init_params.get(par, [])
-                p_str = ", ".join(p_list)
-                sig = f"self, {p_str}" if p_str else "self"
-                return f"\n{indent}    def __init__({sig}):\n{indent}        super().__init__({p_str})"
-
-            def _standalone_stub(par: str) -> str:
-                return f"\n{indent}    def __init__(self, name):\n{indent}        self.name = name\n{indent}        self.{par.lower()}s = []"
-
             m_cls_name = re.match(r"^class\s+([A-Za-z_]\w*)$", stripped)
             if m_cls_name and m_cls_name.group(1) not in class_defs:
                 cur_child = m_cls_name.group(1)
                 target_par = next((c for c in all_parents if c != cur_child), parent_cls)
-                inh_opt = (f"({target_par}):" + (_init_stub(target_par) if multiline else ""), None, "inherit")
-                std_opt = (":" + (_standalone_stub(parent_cls) if multiline else ""), None, "standalone")
+                inh_opt = (f"({target_par}):", None, "inherit")
+                std_opt = (":", None, "standalone")
                 return [std_opt, inh_opt] if ready_for_standalone else [inh_opt, std_opt]
 
             if indent_len == 0 and (stripped in ("cl", "cla", "clas", "class") or re.match(r"^class\s+$", line_prefix)):
@@ -34069,11 +34279,110 @@ class FullLineCompletionEngine:
                     idx += 1
                     next_sub = f"Sub{parent_cls}{idx}"
                 cut = len("class ") if re.match(r"^class\s+$", line_prefix) else len(stripped)
-                inh_hdr = f"class {next_sub}({parent_cls}):"[cut:] + (_init_stub(parent_cls) if multiline else "")
-                std_hdr = f"class {parent_cls}Container:"[cut:] + (_standalone_stub(parent_cls) if multiline else "")
+                inh_hdr = f"class {next_sub}({parent_cls}):"[cut:]
+                std_hdr = f"class {parent_cls}Container:"[cut:]
                 inh_opt = (inh_hdr, None, "inherit")
                 std_opt = (std_hdr, None, "standalone")
                 return [std_opt, inh_opt] if ready_for_standalone else [inh_opt, std_opt]
+
+        # 1.2. Живий багаторядковий конструктор def __init__(self, ...) — працює під будь-який клас і параметри
+        m_init_live = re.match(r"^def\s+__init__\s*\(\s*self\s*(?:,\s*(.*))?$", stripped)
+        if m_init_live and (not suf_stripped or suf_stripped in (")", "):")):
+            cur_c = ctx.get("current_class")
+            is_inh = bool(cur_c and cur_c[1] and cur_c[1] in class_defs)
+            par_params = class_init_params.get(cur_c[1], []) if is_inh else []
+            par_set = set(par_params)
+            role_tag = "inherit" if is_inh else "standalone"
+            raw_inside = m_init_live.group(1) or ""
+            body_ind = indent + "    "
+
+            def _build_init_body(params_list: list) -> str:
+                lines_b = []
+                if is_inh:
+                    lines_b.append(f"{body_ind}super().__init__({', '.join(par_params)})")
+                for pn in params_list:
+                    if not pn or (is_inh and pn in par_set):
+                        continue
+                    lines_b.append(f"{body_ind}self.{pn} = {pn}")
+                if not lines_b:
+                    lines_b.append(f"{body_ind}pass")
+                # Додаємо заголовок наступного методу з контексту наявних класів файлу (як у PyCharm)
+                next_m_sig = None
+                if is_inh and cur_c:
+                    for mn, mp in class_methods.get(cur_c[1], []):
+                        if not mn.startswith("__") and mn not in cur_c[3]:
+                            next_m_sig = f"def {mn}({mp or 'self'}):"
+                            break
+                elif cur_c:
+                    for oc in class_defs:
+                        if oc == cur_c[0]:
+                            continue
+                        for mn, mp in class_methods.get(oc, []):
+                            if not mn.startswith("__") and mn not in cur_c[3]:
+                                next_m_sig = f"def {mn}({mp or 'self'}):"
+                                break
+                        if next_m_sig:
+                            break
+                if next_m_sig:
+                    lines_b.append(f"{indent}{next_m_sig}")
+                return "\n" + "\n".join(lines_b)
+
+            parts = [p.strip() for p in raw_inside.split(",")] if raw_inside else []
+            existing_params = []
+            for p_item in parts[:-1] if (parts and raw_inside.rstrip().endswith(",")) else parts:
+                pn = p_item.split("=")[0].split(":")[0].strip()
+                if pn and re.match(r"^[A-Za-z_]\w*$", pn):
+                    existing_params.append(pn)
+
+            # Динамічний пул параметрів: спершу реальні параметри з інших класів/функцій файлу, потім універсальні імена
+            file_param_pool = []
+            for cp_list in class_init_params.values():
+                for cp in cp_list:
+                    if cp not in file_param_pool:
+                        file_param_pool.append(cp)
+            for _, f_args in ctx.get("funcs") or []:
+                for fa in f_args:
+                    if fa not in file_param_pool:
+                        file_param_pool.append(fa)
+            universal_pool = [
+                "description", "value", "items", "status", "name", "title", "price", "rate",
+                "release_date", "redactor", "role", "rating", "size", "speed", "color", "category",
+                "author", "address", "email", "phone", "score", "level", "mode", "age",
+                "weight", "height", "width", "length", "limit", "index", "key", "label",
+                "text", "message", "path", "url", "config", "owner", "group", "version", "active",
+            ]
+            param_pool = file_param_pool + [p for p in universal_pool if p not in file_param_pool]
+
+            # Випадок А: користувач поставив кому `def __init__(self, param1, ` -> пропонуємо наступний параметр + усе тіло
+            if raw_inside.rstrip().endswith(","):
+                sp = "" if line_prefix.endswith(" ") else " "
+                for cand_p in param_pool:
+                    if cand_p not in existing_params:
+                        full_p = existing_params + [cand_p]
+                        tail = f"{sp}{cand_p}):" + (_build_init_body(full_p) if multiline else "")
+                        cands.append((tail, None, role_tag))
+                        if len(cands) >= 6:
+                            break
+                if cands:
+                    return cands
+
+            # Випадок Б: користувач друкує параметр/префікс `def __init__(self, p1, r` -> живе доповнення параметра + перебудова тіла
+            elif existing_params:
+                last_p = existing_params[-1]
+                prev_params = existing_params[:-1]
+                # Якщо останній параметр схожий на незавершений префікс (збігається з довшим параметром у пулі)
+                if not raw_inside.rstrip().endswith(("=", ")")):
+                    matched_params = [
+                        p for p in param_pool
+                        if p not in prev_params and p.lower().startswith(last_p.lower()) and len(p) > len(last_p)
+                    ]
+                    for mp in matched_params[:5]:
+                        full_p = prev_params + [mp]
+                        tail = f"{mp[len(last_p):]}):" + (_build_init_body(full_p) if multiline else "")
+                        cands.append((tail, None, role_tag))
+                # Також завжди додаємо варіант закриття рівно того імені, яке ввів користувач
+                cands.append(("):" + (_build_init_body(existing_params) if multiline else ""), None, role_tag))
+                return cands
 
         # 2. Доповнення після крапки: obj.method() / dict.method() / set.method()
         m_dot = re.search(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)?$", line_prefix)
@@ -34143,6 +34452,84 @@ class FullLineCompletionEngine:
                 if cands:
                     return cands
 
+            # 2d. Список (list)
+            if obj_name in lists:
+                l_methods = [
+                    ("append", f"append(item{close_p}"),
+                    ("sort", f"sort(key=lambda x: x{close_p}"),
+                    ("pop", f"pop({close_p}"),
+                    ("copy", f"copy({close_p}"),
+                    ("reverse", f"reverse({close_p}"),
+                ]
+                for mn, full_call in l_methods:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((full_call[len(mem_pref):], None, ""))
+                if cands:
+                    return cands
+
+            # 2e. Кортеж (tuple)
+            if obj_name in tuples:
+                t_methods = [
+                    ("count", f"count(item{close_p}"),
+                    ("index", f"index(item{close_p}"),
+                ]
+                for mn, full_call in t_methods:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((full_call[len(mem_pref):], None, ""))
+                if cands:
+                    return cands
+
+            # 2f. Рядок (str)
+            if obj_name in strings:
+                str_methods = [
+                    ("split", f"split({close_p}"),
+                    ("strip", f"strip({close_p}"),
+                    ("replace", f'replace("old", "new"{close_p}'),
+                    ("lower", f"lower({close_p}"),
+                    ("upper", f"upper({close_p}"),
+                ]
+                for mn, full_call in str_methods:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((full_call[len(mem_pref):], None, ""))
+                if cands:
+                    return cands
+
+            # 2g. Бібліотечні шаблони (plt. / tk. / pygame.)
+            if obj_name == "plt":
+                lib_m = [
+                    ("plot", f"plot({list_var}{close_p}"),
+                    ("show", f"show({close_p}"),
+                    ("title", f'title("Графік"{close_p}'),
+                    ("xlabel", f'xlabel("X"{close_p}'),
+                ]
+                for mn, fc in lib_m:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((fc[len(mem_pref):], "import matplotlib.pyplot as plt", ""))
+                if cands:
+                    return cands
+            if obj_name == "tk":
+                lib_m = [
+                    ("Tk", f"Tk({close_p}"),
+                    ("Label", f'Label(root, text="Текст").pack({close_p}'),
+                    ("Button", f'Button(root, text="OK", command=on_click).pack({close_p}'),
+                ]
+                for mn, fc in lib_m:
+                    if not mem_pref or mn.lower().startswith(mem_pref.lower()):
+                        cands.append((fc[len(mem_pref):], "import tkinter as tk", ""))
+                if cands:
+                    return cands
+            if obj_name == "pygame":
+                lib_m = [
+                    ("init", f"init({close_p}"),
+                    ("display", f"display.set_mode((800, 600){close_p}"),
+                    ("draw", f"draw.rect(screen, (0, 200, 255), rect{close_p}"),
+                ]
+                for mn, fc in lib_m:
+                    if not mem_pref or mn.startswith(mem_pref.lower()):
+                        cands.append((fc[len(mem_pref):], "import pygame", ""))
+                if cands:
+                    return cands
+
         # 3. Лямбда / сортування / map / filter із реальним списком
         close_p = "" if suf_stripped.startswith(")") else ")"
         if stripped.endswith("sorted("):
@@ -34164,6 +34551,52 @@ class FullLineCompletionEngine:
             return [(f'r"\\w+", {str_var}{close_p}', "import re", "")]
         if stripped.endswith("re.search("):
             return [(f'r"\\d+", {str_var}{close_p}', "import re", "")]
+
+        # 5. Вкладений 2D-цикл for j (коли вище є матриця)
+        if matrices and re.match(r"^for\s+j\s*$", stripped) and not suf_stripped:
+            sp = "" if line_prefix.endswith(" ") else " "
+            return [(f"{sp}in range(len({matrices[0]}[i])):", None, "")]
+
+        # 6. Comprehensions і f-рядки
+        if re.match(r"^[A-Za-z_]\w*\s*=\s*\[$", stripped):
+            close_b = "" if suf_stripped.startswith("]") else "]"
+            return [(f"x for x in {list_var} if x > 0{close_b}", None, "")]
+        if re.match(r"^[A-Za-z_]\w*\s*=\s*\{$", stripped) and dicts:
+            close_c = "" if suf_stripped.startswith("}") else "}"
+            return [(f"k: v for k, v in {dict_var}.items() if v > 0{close_c}", None, "")]
+        if stripped.endswith('print(f"'):
+            return [(f'{{{active_var}}}")', None, "")]
+
+        # 7. Декоратори та async/await
+        if stripped == "@" and not suf_stripped:
+            return [
+                ("dataclass", "from dataclasses import dataclass", ""),
+                ("property", None, ""),
+                ("staticmethod", None, ""),
+                ("classmethod", None, ""),
+            ]
+        if stripped in ("async", "async ") and not suf_stripped:
+            sp = "" if line_prefix.endswith(" ") else " "
+            tail = f"{sp}def fetch_data():" + (f"\n{indent}    await asyncio.sleep(0.1)" if multiline else "")
+            return [(tail, "import asyncio", "")]
+        if stripped in ("await", "await ") and not suf_stripped:
+            sp = "" if line_prefix.endswith(" ") else " "
+            return [(f"{sp}asyncio.sleep(0.1)", "import asyncio", "")]
+
+        # 8. Присвоєння екземпляра класу (var = -> ClassName(params) з перемиканням по Alt+])
+        m_asg_cls = re.match(r"^([A-Za-z_]\w*)\s*=\s*$", stripped)
+        if m_asg_cls and class_defs and not suf_stripped:
+            vn_low = m_asg_cls.group(1).lower()
+            skip_kw = ("list", "items", "arr", "nums", "res", "result", "dict", "map", "cfg", "config", "data", "count", "total", "idx", "sum", "name", "text", "msg", "title", "path", "flag", "is_", "has_", "ok")
+            if not any(k in vn_low for k in skip_kw):
+                sp = "" if line_prefix.endswith(" ") else " "
+                ordered_cls = [c for c in class_defs if class_parents.get(c)] + [c for c in class_defs if not class_parents.get(c)]
+                for cname in ordered_cls:
+                    p_str = ", ".join(class_init_params.get(cname, []))
+                    r_tag = "inherit" if class_parents.get(cname) else "standalone"
+                    cands.append((f"{sp}{cname}({p_str})", None, r_tag))
+                if cands:
+                    return cands
 
         return []
 
@@ -34225,7 +34658,11 @@ class FullLineCompletionEngine:
         indent = line_prefix[: len(line_prefix) - len(stripped)]
         indent_len = len(indent.expandtabs(4))
         suf_stripped = (line_suffix or "").strip()
-        first_var = ctx["vars"][0] if ctx["vars"] else (ctx["func_args"][0] if ctx["func_args"] else "x")
+        local_vars = ctx.get("local_vars") or []
+        first_var = (
+            local_vars[-1] if (ctx.get("in_func") and local_vars and indent_len > 0)
+            else (ctx["vars"][0] if ctx["vars"] else (ctx["func_args"][0] if ctx["func_args"] else "x"))
+        )
         iterable = ctx["lists"][0] if ctx["lists"] else (ctx["dicts"][0] if ctx["dicts"] else "range(10)")
 
         # 1. Порожній відступ після двокрапки (новий рядок всередині блоку)
@@ -34797,10 +35234,31 @@ def _install_full_line_extension():
         auto_imp = getattr(self, "_fl_auto_import", None)
         cur = self.textCursor()
         start_pos = cur.position()
+        # Поглинаємо автозакриту дужку ')' або '):' праворуч від курсора, щоб не дублювати ')))'
+        blk_txt = cur.block().text()
+        col_i = cur.positionInBlock()
+        after_txt = blk_txt[col_i:]
+        first_sugg_ln = sugg.split("\n", 1)[0]
+        if first_sugg_ln.endswith("):") and after_txt.startswith("):"):
+            cur.setPosition(start_pos + 2, QTextCursor.MoveMode.KeepAnchor)
+        elif first_sugg_ln.endswith("):") and after_txt.startswith(")"):
+            cur.setPosition(start_pos + 1, QTextCursor.MoveMode.KeepAnchor)
+        elif first_sugg_ln.endswith(")") and after_txt.startswith(")"):
+            cur.setPosition(start_pos + 1, QTextCursor.MoveMode.KeepAnchor)
         cur.insertText(sugg)
         self.setTextCursor(cur)
         if auto_imp:
             _ce_apply_auto_import(self, auto_imp)
+            start_pos += len(auto_imp) + 1
+        # Snippet Tab-Stop: автовиділення першого плейсхолдера для миттєвої заміни
+        for ph in ('"key"', '"old"', '"data.txt"', '"Графік"', '"Текст"', "item"):
+            ph_idx = sugg.find(ph)
+            if ph_idx != -1:
+                sel_cur = self.textCursor()
+                sel_cur.setPosition(start_pos + ph_idx)
+                sel_cur.setPosition(start_pos + ph_idx + len(ph), QTextCursor.MoveMode.KeepAnchor)
+                self.setTextCursor(sel_cur)
+                break
         self._fl_last_accepted = (start_pos, sugg)
         self.ghost_text = ""
         self.ghost_active = False
@@ -34871,6 +35329,7 @@ def _install_full_line_extension():
         self._fl_timer.setInterval(30)
         self._fl_timer.timeout.connect(lambda: _ce_update_ghost_fl(self, force=False))
         self.textChanged.connect(lambda: self._fl_timer.start())
+        self.cursorPositionChanged.connect(lambda: self._fl_timer.start())
 
     def _ce_matches_accept_key(self, event) -> bool:
         cfg = _ce_get_fl_config(self)
@@ -34931,9 +35390,6 @@ def _install_full_line_extension():
 
     def _ce_key_press_fl(self, event):
         if event.key() == Qt.Key.Key_Backspace and getattr(self, "_fl_last_accepted", None):
-            cur = self.textCursor()
-            blk_pref = cur.block().text()[:cur.positionInBlock()]
-            self._fl_suppressed.add(blk_pref)
             self._fl_last_accepted = None
         _orig_ce_key_fl(self, event)
         if hasattr(self, "_fl_timer"):
@@ -34974,13 +35430,31 @@ def _install_full_line_extension():
             fm = self.fontMetrics()
             cr = self.cursorRect(self.textCursor())
             lines = saved_ghost.split("\n")
-            x0 = cr.right() + 4
+            x0 = cr.right() + 1
             y0 = cr.top() + fm.ascent()
+            # Маскуємо автозакриту ')' праворуч від курсора, щоб 1-й рядок ghost-тексту не накладався на неї
+            cur_blk = self.textCursor().block().text()
+            cur_col = self.textCursor().positionInBlock()
+            if cur_blk[cur_col:].strip() in (")", "):"):
+                mask_w = max(fm.horizontalAdvance(lines[0]) + 10, fm.horizontalAdvance(cur_blk[cur_col:]) + 10)
+                p.fillRect(QRectF(x0 - 1, cr.top(), mask_w, cr.height()), self.highlight_current_line_color)
             p.drawText(QPointF(x0, y0), lines[0])
             line_h = fm.lineSpacing()
             base_x = int(self.contentOffset().x() + 4)
-            for idx, ln in enumerate(lines[1:], 1):
-                p.drawText(QPointF(base_x, y0 + idx * line_h), ln)
+            # Напівпрозора темна підкладка під додаткові рядки, щоб ghost-текст не зливався з кодом нижче
+            extra_lines = lines[1:]
+            if extra_lines:
+                max_ew = max(fm.horizontalAdvance(ln) for ln in extra_lines)
+                box_x = max(2, base_x - 4)
+                box_y = cr.bottom() + 2
+                box_w = max_ew + 16
+                box_h = len(extra_lines) * line_h + 6
+                p.setBrush(QBrush(QColor(30, 32, 36, 232)))
+                p.setPen(QPen(QColor("#4e5157"), 1))
+                p.drawRoundedRect(QRectF(box_x, box_y, box_w, box_h), 5, 5)
+                p.setPen(QColor(175, 180, 190, 215))
+                for idx, ln in enumerate(extra_lines, 1):
+                    p.drawText(QPointF(base_x, y0 + idx * line_h + 2), ln)
 
             # Кольоровий бейдж ролі + перемикання альтернатив і для багаторядкових підказок
             badge_x = x0 + fm.horizontalAdvance(lines[0]) + 12
