@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Кабінет студента — Мої ВК, дисципліни та розклад</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }
+        .sidebar { position: fixed; top: 0; left: 0; width: 225px; height: 100vh; border-right: 1px solid #e2e8f0; padding: 20px 0; background: #fff; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; }
+        .sidebar-item { padding: 11px 18px; display: flex; align-items: center; gap: 8px; color: #475569; text-decoration: none; font-size: 14px; font-weight: 500; }
+        .sidebar-item:hover { background: #f1f5f9; color: #0f172a; }
+        .sidebar-item.active { background: #dcfce7; color: #15803d; font-weight: 700; border-left: 3px solid #16a34a; }
+        .auth-box { padding: 14px 16px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; }
+        .role-badge { display: inline-block; background: #dcfce7; color: #15803d; font-weight: 700; padding: 2px 7px; border-radius: 4px; margin: 4px 0 8px 0; font-size: 11px; }
+        .btn-logout { width: 100%; padding: 7px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 12px; }
+
+        .main { margin-left: 245px; padding: 24px 32px; max-width: 1320px; }
+        h1 { margin: 0 0 6px 0; font-size: 24px; }
+        .subtitle { color: #64748b; font-size: 13px; margin-bottom: 18px; }
+        .readonly-note { display: inline-block; background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 6px; font-size: 12px; margin-bottom: 16px; }
+
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 22px; }
+        @media (max-width: 960px) { .info-grid { grid-template-columns: 1fr; } }
+        .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+        .card h3 { margin: 0 0 12px 0; font-size: 15px; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; }
+        .row-item { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; margin-bottom: 6px; font-size: 12px; gap: 10px; }
+
+        .bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+        .week-btn { text-decoration: none; padding: 7px 16px; border-radius: 6px; color: #fff; font-weight: 700; font-size: 13px; }
+        .w1 { background: #f87171; } .w1.active { background: #dc2626; }
+        .w2 { background: #4ade80; } .w2.active { background: #16a34a; }
+        .btn-excel { background: #0284c7; color: #fff; text-decoration: none; padding: 8px 16px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+
+        table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; }
+        th, td { border: 1px solid #e2e8f0; padding: 9px; font-size: 12px; vertical-align: top; }
+        th { background: #f8fafc; text-align: center; color: #475569; }
+        .lesson { background: #f0fdf4; border-left: 4px solid #16a34a; border-radius: 5px; padding: 7px 9px; margin-bottom: 6px; }
+        .lesson.vk { background: #eff6ff; border-left-color: #2563eb; }
+        .badge { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 3px; font-weight: 700; margin-right: 4px; }
+        .b-vk { background: #dbeafe; color: #1d4ed8; }
+        .b-ok { background: #dcfce7; color: #15803d; }
+        .b-stream { background: #fef08a; color: #854d0e; }
+    </style>
+</head>
+<body>
+    <div class="sidebar">
+        <div>
+            <a href="/portal/student/" class="sidebar-item active">🎓 Кабінет студента</a>
+            <a href="/time-table/student/" class="sidebar-item">📅 Розклад груп</a>
+            <a href="/time-table/teacher/" class="sidebar-item">👨‍🏫 Розклад викладачів</a>
+            {% if is_admin %}
+                <a href="/portal/admin/" class="sidebar-item">⚙️ Панель адміна</a>
+            {% endif %}
+        </div>
+        <div class="auth-box">
+            <div><strong>{{ request.user.username }}</strong></div>
+            <div class="role-badge">{{ role_label }}</div>
+            <form method="POST" action="{% url 'logout' %}" style="margin:0;">
+                {% csrf_token %}
+                <button type="submit" class="btn-logout">Вийти</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="main">
+        <h1>Кабінет студента{% if student %}: {{ student.full_name }}{% endif %}</h1>
+        <div class="subtitle">
+            {% if student %}
+                Група: <strong>{{ student.group_name }}</strong> • {{ student.faculty }} • {{ student.course }} курс • Пар на {{ current_week }}-му тижні: {{ lessons_count }}
+            {% else %}
+                Профіль студента не прив’язано до акаунта.
+            {% endif %}
+        </div>
+        <div class="readonly-note">🔒 Режим лише перегляду: студенти переглядають свої ВК, дисципліни та розклад без права редагування.</div>
+
+        <!-- 1. Мої вибіркові (ВК) та 2. Усі мої дисципліни (лише перегляд) -->
+        <div class="info-grid">
+            <div class="card">
+                <h3>✨ Мої вибіркові компоненти (ВК)</h3>
+                {% for subj in enrolled_electives %}
+                <div class="row-item">
+                    <span>
+                        <span class="badge b-vk">ВК</span>
+                        <strong>{{ subj.title }}</strong>
+                    </span>
+                    <span style="color:#64748b; font-size:11px;">{{ subj.get_level_display }}{% if subj.specialty %} • {{ subj.specialty }}{% endif %}</span>
+                </div>
+                {% empty %}
+                <div style="color:#94a3b8; font-size:12px;">Для вас поки не призначено вибіркових компонентів (ВК).</div>
+                {% endfor %}
+            </div>
+
+            <div class="card">
+                <h3>📚 Мої дисципліни (ОК + ВК)</h3>
+                <div style="max-height: 185px; overflow-y: auto;">
+                {% for entry in my_subjects %}
+                <div class="row-item">
+                    <span>
+                        {% if entry.subject.is_elective %}<span class="badge b-vk">ВК</span>{% else %}<span class="badge b-ok">ОК</span>{% endif %}
+                        <strong>{{ entry.subject.title }}</strong>
+                    </span>
+                    <span style="color:#64748b; font-size:11px;">{{ entry.teachers_str }}</span>
+                </div>
+                {% empty %}
+                <div style="color:#94a3b8; font-size:12px;">Дисципліни з’являться після наповнення розкладу вашої групи.</div>
+                {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <!-- 3. Персональний розклад -->
+        <div class="bar">
+            <div style="display:flex; gap:10px;">
+                <a href="/portal/student/?week=1" class="week-btn w1 {% if current_week == 1 %}active{% endif %}">1 тиждень</a>
+                <a href="/portal/student/?week=2" class="week-btn w2 {% if current_week == 2 %}active{% endif %}">2 тиждень</a>
+            </div>
+            {% if student %}
+                <a href="/export/group/?group={{ student.group_name }}&week={{ current_week }}" class="btn-excel">📥 Завантажити розклад групи (Excel)</a>
+            {% endif %}
+        </div>
+
+        <table>
+            <thead>
+                <tr>
+                    <th style="width:85px;">Пара</th>
+                    {% for d_en, d_ua in days_order %}
+                        <th>{{ d_ua }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in periods %}
+                <tr>
+                    <td style="text-align:center; font-weight:700; background:#f8fafc;">{{ p }} пара</td>
+                    {% for d_en, d_ua in days_order %}
+                    <td>
+                        {% if d_en == "Monday" and p == 8 %}
+                            <div style="text-align:center; color:#cbd5e1;">—</div>
+                        {% else %}
+                            {% for p_key, day_dict in grid.items %}
+                                {% if p_key == p %}
+                                    {% for day_key, slot_items in day_dict.items %}
+                                        {% if day_key == d_en %}
+                                            {% for item in slot_items %}
+                                                <div class="lesson {% if item.subject.is_elective %}vk{% endif %}">
+                                                    {% if item.subject.is_elective %}<span class="badge b-vk">ВК</span>{% else %}<span class="badge b-ok">ОК</span>{% endif %}
+                                                    {% if item.is_stream %}<span class="badge b-stream">ПОТІК</span>{% endif %}
+                                                    <div style="font-weight:700; color:#0f172a;">{{ item.subject.title }}</div>
+                                                    <div style="color:#475569; font-size:11px; margin-top:2px;">
+                                                        {{ item.teacher.name }}{% if item.room %} • ауд. {{ item.room.number }}{% endif %}
+                                                    </div>
+                                                </div>
+                                            {% empty %}
+                                                <div style="text-align:center; color:#cbd5e1; font-size:11px; padding:8px;">Вікно</div>
+                                            {% endfor %}
+                                        {% endif %}
+                                    {% endfor %}
+                                {% endif %}
+                            {% endfor %}
+                        {% endif %}
+                    </td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</body>
+</html>
